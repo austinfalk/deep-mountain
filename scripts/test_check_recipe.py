@@ -14,6 +14,7 @@ spec.loader.exec_module(cr)
 
 H40, H64 = "a" * 40, "b" * 64
 PATCH = b"--- a/x\n+++ b/x\n"
+PACK = b"abc  model.safetensors\n"
 
 
 def recipe():
@@ -24,8 +25,11 @@ def recipe():
                     "deps": {"zig": {"version": "0.17.0", "sha256": H64}, "libllama": {"sha256": H64}}},
          "weights": {"source": {"ref": f"thinkingmachines/Inkling-2-Mini@{H40}", "manifest": "config/source.sha256"},
                      "draft": {"ref": f"incoai/Inkling-2-Mini-DFlash2@{H40}", "manifest": "config/draft.sha256"},
-                     "pack": {"id": "Inkling-2-Mini-Uncensored-8bit", "make": "scripts/merge.py"}},
+                     "pack": {"id": "Inkling-2-Mini-Uncensored-8bit", "make": "scripts/merge.py",
+                              "manifest": "config/pack.sha256",
+                              "manifest_sha256": hashlib.sha256(PACK).hexdigest()}},
          "launch": {"args": {"--ctx-size": "262144", "--warmup-full": None}, "env": {"MLX_MAX_OPS_PER_BUFFER": "100"}},
+         "needs": None,
          "bench": {"series": "inkling", "noise": "bench/noise.json"},
          "evidence": {"release": "r6", "windows": ["w1"], "instrument": None, "kld": None, "gates": None,
                       "decision_card": "PR #1"},
@@ -38,9 +42,10 @@ class Recipe(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
-        for f in ("config/source.sha256", "config/draft.sha256", "scripts/merge.py", "bench/noise.json"):
+        for f in ("config/source.sha256", "config/draft.sha256", "config/pack.sha256", "scripts/merge.py", "bench/noise.json"):
             (self.repo / f).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / f).write_text("x\n")
+        (self.repo / "config/pack.sha256").write_bytes(PACK)
         (self.repo / "patches").mkdir()
         (self.repo / "patches/p.patch").write_bytes(PATCH)
 
@@ -80,13 +85,19 @@ class Recipe(unittest.TestCase):
         self.assertIn("recipe.weights.source: lacks manifest", self.fails(r))
 
     def test_serve_owns_model_host_port_and_key(self):
-        for flag in ("--model", "--host", "--port", "--api-key-env"):
+        for flag in ("--model", "--model-dir", "--host", "--port", "--api-key", "--api-key-env", "--api-key-file"):
             r = recipe()
             r["launch"]["args"][flag] = "x"
             self.assertTrue(any("is not allowed" in f for f in self.fails(r)), flag)
         r = recipe()
-        r["launch"]["env"]["MLX_SERVE_API_KEY"] = "x"
-        self.assertTrue(any("is not allowed" in f for f in self.fails(r)))
+        r["launch"]["args"]["--mtp-depth"] = "3"
+        r["launch"]["env"]["MLX_KEYWORDS"] = "x"  # KEY as a word part only
+        r["launch_sha256"] = cr.launch_sha256(r)
+        self.assertEqual(self.fails(r), [])
+        for name in ("MLX_SERVE_API_KEY", "HF_TOKEN", "SECRET"):
+            r = recipe()
+            r["launch"]["env"][name] = "x"
+            self.assertTrue(any("is not allowed" in f for f in self.fails(r)), name)
 
     def test_no_personal_path_or_token(self):
         r = recipe()
@@ -103,6 +114,26 @@ class Recipe(unittest.TestCase):
         r["withdrawn"] = {"src": "PR #9"}
         self.assertTrue(any("withdrawn" in f for f in self.fails(r)))
 
+    def test_a_built_pack_has_a_manifest(self):
+        r = recipe()
+        del r["weights"]["pack"]["manifest"]
+        self.assertTrue(any("weights.pack" in f for f in self.fails(r)))
+        (self.repo / "config/pack.sha256").write_bytes(PACK + b"x")
+        self.assertIn("weights.pack: config/pack.sha256 does not hash to its manifest_sha256", self.fails(recipe()))
+
+    def test_patterns_match_the_whole_string(self):
+        r = recipe()
+        r["engine"]["commit"] += "\n"
+        self.assertTrue(any("does not match" in f for f in self.fails(r)))
+        r = recipe()
+        r["launch"]["args"]["--model\n"] = "x"
+        self.assertTrue(any("does not match" in f for f in self.fails(r)))
+
+    def test_model_is_in_the_registry(self):
+        r = recipe()
+        r["model"] = "inklng"
+        self.assertTrue(any("not in recipes.json" in f for f in self.fails(r)))
+
     def test_unknown_fields_and_schema_version(self):
         r = recipe()
         r["proof"] = []
@@ -112,6 +143,12 @@ class Recipe(unittest.TestCase):
         self.assertTrue(any("must be 'local-ai/recipe/v1'" in f for f in self.fails(r)))
 
     def test_needs_are_measured(self):
+        r = recipe()
+        del r["needs"]
+        self.assertIn("recipe: lacks needs", self.fails(r))  # null until measured, never left out
+        r = recipe()
+        r["needs"] = {"memory_gb": float("nan"), "disk_gb": 38, "measured": "x"}
+        self.assertTrue(any("is not a number" in f for f in self.fails(r)))
         r = recipe()
         r["needs"] = {"memory_gb": 41.5, "disk_gb": 38, "measured": "memwatch of window w1"}
         self.assertEqual(self.fails(r), [])
@@ -135,6 +172,10 @@ class Recipe(unittest.TestCase):
             self.assertEqual(cr.main(["--repo", str(self.repo)]), 0)
             self.assertEqual(cr.main(["--hash", str(path)]), 0)
         self.assertEqual(out.getvalue().splitlines()[1], recipe()["launch_sha256"])
+        path.write_text("[1]")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cr.main(["--repo", str(self.repo)]), 1)
+        self.assertIn("a recipe is a JSON object", out.getvalue())
 
 
 class Registry(unittest.TestCase):
@@ -149,7 +190,12 @@ class Registry(unittest.TestCase):
         bad = copy.deepcopy(ok)
         bad["recipes"]["qwen4-35b-a3b"] = {"repo": "o/r@r1", "tag": "r 1"}
         self.assertEqual(len(cr.check_registry(bad)), 2)
+        for tag in (5, True):
+            bad["recipes"]["qwen4-35b-a3b"] = {"repo": "o/r", "tag": tag}
+            self.assertEqual(len(cr.check_registry(bad)), 1, tag)
         self.assertTrue(cr.check_registry({"schema": "local-ai/recipes/v1", "recipes": {}}))
+        self.assertTrue(cr.check_registry({"schema": "local-ai/recipes/v1", "recipes": []}))
+        self.assertTrue(cr.check_registry([]))
 
 
 if __name__ == "__main__":

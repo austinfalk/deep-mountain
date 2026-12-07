@@ -28,7 +28,7 @@ fi
 sh_files=$(git ls-files '*.sh')
 # shellcheck disable=SC2086 # one path a word: tracked paths have no spaces
 [ -z "$sh_files" ] || run shellcheck -x -s sh $sh_files
-for t in $(git ls-files '*test_*.py'); do
+for t in $(git ls-files 'test_*.py' '*/test_*.py'); do
 	run python3 "$t"
 done
 run sh "$D/check-public.sh"

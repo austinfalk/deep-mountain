@@ -18,7 +18,7 @@
 #     `noreply@anthropic.com` and `*@example.com`. `alice@github`, Tailscale's
 #     user form, has no domain and is not an email address.
 #
-# POSIX sh, and it sources nothing from lib.sh, so it also runs on Linux.
+# POSIX sh, and it sources nothing, so it also runs on Linux.
 set -u
 # Byte-wise: in a UTF-8 locale grep misses a match on a line with an invalid byte.
 export LC_ALL=C
@@ -50,8 +50,11 @@ add() {
 
 search -E -e '/(Users|home)/[A-Za-z0-9][A-Za-z0-9._-]*' | add "home directory path"
 
-# The shapes local-ai-recipe-kit's validator rejects, and GitHub's token prefixes.
-search -E -e '(^|[^A-Za-z0-9_-])(hf_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})' | add "token"
+# Hugging Face and OpenAI-style token shapes (as a public recipe kit's validator
+# rejects them) and GitHub's token prefixes. Only the prefix is printed, never the
+# token. check-recipe.py scans for the same shapes.
+search -E -e '(^|[^A-Za-z0-9_-])(hf_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9]{20,}|sk-(proj|ant|svcacct|admin)-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})' \
+	| sed -E 's/^([^:]*:[^:]*:).*(hf_|sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]*$/\1\2.../' | add "token"
 
 search -i -E -e '[A-Za-z0-9<>._-]+\.ts\.net' \
 	| grep -v ':<machine>\.<tailnet>\.ts\.net$' | add "tailnet name"

@@ -10,7 +10,7 @@ The launch hash is the sha256 of the canonical JSON (sorted keys, no spaces, UTF
 every bench run records it, so a result is bound to the whole launch, not only the binary. Exits 1 with a FAIL
 line for each problem. Standard library only.
 """
-import argparse, hashlib, json, re, subprocess, sys
+import argparse, hashlib, json, math, re, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,7 +18,9 @@ SCHEMA = ROOT / "schema" / "recipe.v1.json"
 REGISTRY = ROOT / "recipes.json"
 HASHED = ("engine", "weights", "launch")
 PERSONAL = re.compile(r"/(Users|home)/[A-Za-z0-9][A-Za-z0-9._-]*")
-TOKEN = re.compile(r"(^|[^A-Za-z0-9_-])(hf_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{36,})")
+# The shapes check-public.sh scans for.
+TOKEN = re.compile(r"(^|[^A-Za-z0-9_-])(hf_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9]{20,}|sk-(proj|ant|svcacct|admin)-[A-Za-z0-9_-]{20,}"
+                   r"|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})")
 TYPES = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float), "boolean": bool,
          "null": type(None)}
 
@@ -57,11 +59,14 @@ def validate(v, s, root, where="recipe"):
     if t and not any(is_type(v, x) for x in ([t] if isinstance(t, str) else t)):
         return [f"{where}: must be {t}, not {type(v).__name__}"]
     if isinstance(v, str):
-        if "pattern" in s and not re.search(s["pattern"], v):
+        # JSON Schema's $ ends the string; Python's also matches before a final newline.
+        if "pattern" in s and not re.search(s["pattern"].replace("$", r"\Z"), v):
             errs.append(f"{where}: {v!r} does not match {s['pattern']}")
         if len(v) < s.get("minLength", 0):
             errs.append(f"{where}: is empty")
-    if isinstance(v, (int, float)) and not isinstance(v, bool) and "minimum" in s and v < s["minimum"]:
+    if isinstance(v, float) and not math.isfinite(v):
+        errs.append(f"{where}: {v} is not a number")
+    elif isinstance(v, (int, float)) and not isinstance(v, bool) and "minimum" in s and v < s["minimum"]:
         errs.append(f"{where}: below {s['minimum']}")
     if isinstance(v, list) and "items" in s:
         for i, x in enumerate(v):
@@ -97,6 +102,9 @@ def check(recipe, repo=None):
     """FAIL lines for a parsed recipe; with repo, its files are checked too."""
     root = json.loads(SCHEMA.read_text(encoding="utf-8"))
     fails = validate(recipe, root, root)
+    models = json.loads(REGISTRY.read_text(encoding="utf-8")).get("recipes") or {}
+    if isinstance(recipe, dict) and isinstance(recipe.get("model"), str) and recipe["model"] not in models:
+        fails.append(f"model {recipe['model']!r} is not in recipes.json ({', '.join(models)})")
     for s in strings(recipe):
         if PERSONAL.search(s):
             fails.append(f"a personal path: {PERSONAL.search(s).group(0)}: use a path in the repo or ~")
@@ -114,6 +122,10 @@ def check(recipe, repo=None):
                 fails.append(f"engine.patches: {p['path']} is not in the repo")
             elif hashlib.sha256(f.read_bytes()).hexdigest() != p["sha256"]:
                 fails.append(f"engine.patches: {p['path']} does not hash to its sha256")
+        pack = recipe["weights"]["pack"]
+        if "manifest_sha256" in pack and (repo / pack["manifest"]).is_file() \
+                and hashlib.sha256((repo / pack["manifest"]).read_bytes()).hexdigest() != pack["manifest_sha256"]:
+            fails.append(f"weights.pack: {pack['manifest']} does not hash to its manifest_sha256")
         named = [recipe["bench"]["noise"]] + [w[k] for w in recipe["weights"].values() for k in ("manifest", "make")
                                               if k in w]
         fails += [f"{n} is not in the repo" for n in named if not (repo / n).is_file()]
@@ -121,6 +133,8 @@ def check(recipe, repo=None):
 
 
 def check_registry(reg):
+    if not isinstance(reg, dict) or not isinstance(reg.get("recipes", {}), dict):
+        return ["recipes.json: must be an object whose recipes is an object"]
     fails = []
     if reg.get("schema") != "local-ai/recipes/v1":
         fails.append("recipes.json: schema must be local-ai/recipes/v1")
@@ -132,7 +146,7 @@ def check_registry(reg):
             continue
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", str(e["repo"])):
             fails.append(f"recipes.json: {model}: repo {e['repo']!r} is not OWNER/NAME")
-        if e["tag"] is not None and not re.fullmatch(r"[\w.+-]+", str(e["tag"])):
+        if e["tag"] is not None and not (isinstance(e["tag"], str) and re.fullmatch(r"[\w.+-]+", e["tag"])):
             fails.append(f"recipes.json: {model}: tag {e['tag']!r} is not a tag")
     if not reg.get("recipes"):
         fails.append("recipes.json: no recipes")
@@ -147,7 +161,10 @@ def main(argv=None):
     p.add_argument("--registry", nargs="?", const=str(REGISTRY), help="check recipes.json instead")
     a = p.parse_args(argv)
     if a.registry:
-        fails = check_registry(json.loads(Path(a.registry).read_text(encoding="utf-8")))
+        try:
+            fails = check_registry(json.loads(Path(a.registry).read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            fails = [f"{a.registry}: {e}"]
         what = f"recipes.json: {a.registry}"
     else:
         repo = Path(a.repo) if a.repo else Path(subprocess.run(["git", "rev-parse", "--show-toplevel"],
@@ -157,6 +174,9 @@ def main(argv=None):
             recipe = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             print(f"FAIL {path}: {e}")
+            return 1
+        if not isinstance(recipe, dict):
+            print(f"FAIL {path}: a recipe is a JSON object")
             return 1
         if a.hash:
             print(launch_sha256(recipe))

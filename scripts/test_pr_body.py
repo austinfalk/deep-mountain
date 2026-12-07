@@ -147,6 +147,8 @@ class FromQwen4(unittest.TestCase):
         self.assertEqual(self.code("None", "- Nothing is pending."), 0)
         self.assertEqual(self.code("None", "```\n## Scope\n```\n- Pending: the gates."), 1)
         self.assertEqual(self.code("None", "```\n<!-- x\n```\n- Pending: the gates."), 1)
+        self.assertEqual(self.code("- KV row A\n- costs", "- Pending: A - costs"), 1)  # one item repeats it, not two
+        self.assertEqual(self.code("- the row\n  and its window", "- Pending: the row and its window"), 0)
 
     def test_only_verification_is_read_for_pending(self):
         body = "## Tradeoffs\nNone\n\n## Scope\n- Pending upstream's fix.\n\n## Verification\n- The tests pass.\n"
@@ -159,6 +161,15 @@ class FromQwen4(unittest.TestCase):
         self.assertTrue(trade.startswith("## Tradeoffs\n- Costs 2% on c4"))
         self.assertEqual(caveats.splitlines()[-2:], ["The count is a floor: 30 of 100 read.",
                                                       "Inferred, not measured: the cost."])
+
+    def test_card_skips_comments_and_reads_code_blocks_as_text(self):
+        body = "## Tradeoffs\n<!-- What this costs. -->\n- a\n```\n## x\n<!-- y\n```\n- b, pending.\n\n## Why\nz\n"
+        trade, caveats = sh("decision-card.sh", body, "-").stdout.split("\n## Caveats\n")
+        self.assertEqual(trade, "## Tradeoffs\n\n- a\n```\n## x\n<!-- y\n```\n- b, pending.\n\n")
+        self.assertEqual(caveats, "- b, pending.\n")
+
+    def test_a_fenced_tradeoffs_section_has_text(self):
+        self.assertEqual(sh("check-tradeoffs.sh", "## Tradeoffs\n```\n| cost | 2% |\n```\n").returncode, 0)
 
     def test_card_usage(self):
         self.assertEqual(sh("decision-card.sh", "").returncode, 2)

@@ -3,7 +3,7 @@
   "$id": "local-ai/recipe/v1",
   "title": "A model repo's recipe: what one released build serves, and the evidence that qualified it",
   "type": "object",
-  "required": ["schema", "model", "variant", "machine", "engine", "weights", "launch", "launch_sha256", "bench", "evidence", "withdrawn"],
+  "required": ["schema", "model", "variant", "machine", "engine", "weights", "launch", "launch_sha256", "needs", "bench", "evidence", "withdrawn"],
   "additionalProperties": false,
   "properties": {
     "schema": {"const": "local-ai/recipe/v1"},
@@ -63,12 +63,13 @@
             {"$ref": "#/$defs/hf"},
             {
               "type": "object",
-              "required": ["id", "make"],
+              "required": ["id", "make", "manifest", "manifest_sha256"],
               "additionalProperties": false,
               "properties": {
                 "id": {"type": "string", "pattern": "^[\\w.-]+$"},
                 "make": {"$ref": "#/$defs/relpath"},
                 "manifest": {"$ref": "#/$defs/relpath"},
+                "manifest_sha256": {"$ref": "#/$defs/hex64", "description": "Binds the built pack's bytes into launch_sha256"},
                 "convert": {"type": "object", "description": "The converter's own pins"}
               }
             }
@@ -84,20 +85,20 @@
       "properties": {
         "args": {
           "type": "object",
-          "propertyNames": {"pattern": "^--[a-z0-9][a-z0-9-]*$", "not": {"enum": ["--model", "--host", "--port", "--api-key", "--api-key-env", "--api-key-strict"]}},
+          "propertyNames": {"pattern": "^--[a-z0-9][a-z0-9-]*$", "not": {"pattern": "^--(model|model-dir|host|port|api-key(-[a-z-]+)?)$"}},
           "additionalProperties": {"type": ["string", "null"], "description": "null for a flag that takes no value"}
         },
         "env": {
           "type": "object",
-          "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]*$", "not": {"pattern": "KEY|TOKEN|SECRET"}},
+          "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]*$", "not": {"pattern": "(^|_)(KEY|TOKEN|SECRET)(_|$)"}},
           "additionalProperties": {"type": "string"}
         }
       }
     },
     "launch_sha256": {"$ref": "#/$defs/hex64", "description": "sha256 of the canonical JSON of {engine, weights, launch}: the identity every bench run records"},
     "needs": {
-      "type": "object",
-      "description": "What the launch takes, measured from the machine's memory while it served, not from file sizes",
+      "type": ["object", "null"],
+      "description": "What the launch takes, measured from the machine's memory while it served, not from file sizes; null until measured",
       "required": ["memory_gb", "disk_gb", "measured"],
       "additionalProperties": false,
       "properties": {
@@ -155,7 +156,7 @@
       "properties": {
         "ref": {"type": "string", "pattern": "^[\\w.-]+/[\\w.-]+@[0-9a-f]{40}$", "description": "A Hugging Face repo at a commit"},
         "manifest": {"$ref": "#/$defs/relpath", "description": "Every file at that commit with its size and sha256"},
-        "file": {"type": "string"},
+        "file": {"$ref": "#/$defs/relpath"},
         "scale": {"type": "number"}
       }
     }
