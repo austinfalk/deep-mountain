@@ -170,6 +170,13 @@ class FromQwen4(unittest.TestCase):
 
     def test_a_fenced_tradeoffs_section_has_text(self):
         self.assertEqual(sh("check-tradeoffs.sh", "## Tradeoffs\n```\n| cost | 2% |\n```\n").returncode, 0)
+        commented = "## Tradeoffs\n<!--\ne.g.\n```\nslower\n```\n-->\n"
+        self.assertEqual(sh("check-tradeoffs.sh", commented).returncode, 1)  # a fence inside a comment is no text
+
+    def test_every_tradeoffs_section_is_searched(self):
+        body = ("## Tradeoffs\n- a\n- b\n- the soak run\n\n## Verification\n- Pending: the soak run\n\n"
+                "## Tradeoffs\n- c\n")
+        self.assertEqual(sh("check-tradeoffs.sh", body).returncode, 0)
 
     def test_card_usage(self):
         self.assertEqual(sh("decision-card.sh", "").returncode, 2)

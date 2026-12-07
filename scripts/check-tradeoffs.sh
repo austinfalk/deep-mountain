@@ -25,12 +25,12 @@ function opener(line,    low, p, after) {
 	return after
 }
 { sub(/\r$/, "") }
-/^[[:space:]]*(```|~~~)/ { fence = !fence; next }
+/^[[:space:]]*(```|~~~)/ && !c { fence = !fence; next }
 # A section is a ## heading; a deeper heading named Verification alone is one too. Any other deeper heading
 # (such as "### Verification notes") stays inside its section.
 !fence && (/^## / || tolower($0) ~ /^###+[[:space:]]+verification[[:space:]]*:?[[:space:]]*$/) {
 	close_item(); t = 0; v = 0; para = 1
-	if ($0 ~ /^## Tradeoffs([[:space:]:]|$)/) { t = 1; found = 1; sub(/^## Tradeoffs[[:space:]:]*/, ""); if ($0 ~ /[^[:space:]]/) text = 1; ti = 1; trade[ti] = $0; next }
+	if ($0 ~ /^## Tradeoffs([[:space:]:]|$)/) { t = 1; found = 1; sub(/^## Tradeoffs[[:space:]:]*/, ""); if ($0 ~ /[^[:space:]]/) text = 1; trade[++ti] = $0; next }
 	if (tolower($0) ~ /^## verification([[:space:]:]|$)/ || tolower($0) ~ /^###+[[:space:]]+verification[[:space:]]*:?[[:space:]]*$/) { v = 1; next }
 }
 {
