@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "local-ai/recipe/v1",
+  "$id": "deep-mountain/recipe/v1",
   "title": "A model repo's recipe: what one released build serves, and the evidence that qualified it",
   "type": "object",
   "required": ["schema", "model", "variant", "machine", "engine", "weights", "launch", "launch_sha256", "needs", "bench", "evidence", "withdrawn"],
   "additionalProperties": false,
   "properties": {
-    "schema": {"const": "local-ai/recipe/v1"},
+    "schema": {"const": "deep-mountain/recipe/v1"},
     "model": {"$ref": "#/$defs/name", "description": "The model, as recipes.json names it"},
     "variant": {"$ref": "#/$defs/name", "description": "Which pack of the model, such as uncensored-8bit"},
     "machine": {

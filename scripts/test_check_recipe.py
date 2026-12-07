@@ -18,7 +18,7 @@ PACK = b"abc  model.safetensors\n"
 
 
 def recipe():
-    r = {"schema": "local-ai/recipe/v1", "model": "inkling-2-mini", "variant": "uncensored-8bit",
+    r = {"schema": "deep-mountain/recipe/v1", "model": "inkling-2-mini", "variant": "uncensored-8bit",
          "machine": {"chip": "apple-m1-max", "memory_gb": 64},
          "engine": {"name": "mlx-serve", "git": "https://github.com/ddalcu/mlx-serve.git", "tag": "v26.12.2",
                     "commit": H40, "patches": [{"path": "patches/p.patch", "sha256": hashlib.sha256(PATCH).hexdigest()}],
@@ -139,8 +139,8 @@ class Recipe(unittest.TestCase):
         r["proof"] = []
         self.assertIn("recipe: unknown field proof", self.fails(r))
         r = recipe()
-        r["schema"] = "local-ai/recipe/v2"
-        self.assertTrue(any("must be 'local-ai/recipe/v1'" in f for f in self.fails(r)))
+        r["schema"] = "deep-mountain/recipe/v2"
+        self.assertTrue(any("must be 'deep-mountain/recipe/v1'" in f for f in self.fails(r)))
 
     def test_needs_are_measured(self):
         r = recipe()
@@ -185,7 +185,7 @@ class Registry(unittest.TestCase):
             self.assertEqual(cr.main(["--registry"]), 0, out.getvalue())
 
     def test_entries(self):
-        ok = {"schema": "local-ai/recipes/v1", "recipes": {"qwen4-35b-a3b": {"repo": "o/r", "tag": None}}}
+        ok = {"schema": "deep-mountain/recipes/v1", "recipes": {"qwen4-35b-a3b": {"repo": "o/r", "tag": None}}}
         self.assertEqual(cr.check_registry(ok), [])
         bad = copy.deepcopy(ok)
         bad["recipes"]["qwen4-35b-a3b"] = {"repo": "o/r@r1", "tag": "r 1"}
@@ -193,8 +193,8 @@ class Registry(unittest.TestCase):
         for tag in (5, True):
             bad["recipes"]["qwen4-35b-a3b"] = {"repo": "o/r", "tag": tag}
             self.assertEqual(len(cr.check_registry(bad)), 1, tag)
-        self.assertTrue(cr.check_registry({"schema": "local-ai/recipes/v1", "recipes": {}}))
-        self.assertTrue(cr.check_registry({"schema": "local-ai/recipes/v1", "recipes": []}))
+        self.assertTrue(cr.check_registry({"schema": "deep-mountain/recipes/v1", "recipes": {}}))
+        self.assertTrue(cr.check_registry({"schema": "deep-mountain/recipes/v1", "recipes": []}))
         self.assertTrue(cr.check_registry([]))
 
 

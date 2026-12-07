@@ -1,5 +1,5 @@
 {
-  "schema": "local-ai/recipes/v1",
+  "schema": "deep-mountain/recipes/v1",
   "recipes": {
     "inkling-2-mini": {"repo": "austinfalk/inkling-2-mini-m1-max", "tag": null},
     "qwen4-35b-a3b": {"repo": "austinfalk/qwen4-35b-a3b-m1-max", "tag": null}

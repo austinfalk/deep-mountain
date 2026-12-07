@@ -35,7 +35,7 @@ function opener(line,    low, p, after) {
 }
 {
 	line = $0
-	# A comment opener inside a code block opens no comment; the block's text still counts as Tradeoffs text.
+	# A comment opener inside a code block opens no comment; the text of the block still counts as Tradeoffs text.
 	if (fence) { if (t && line ~ /[^[:space:]]/) text = 1; next }
 	if (c) { if (i = index(line, "-->")) { line = substr(line, i + 3); c = 0 } else line = "" }
 	while (i = index(line, "<!--")) {

@@ -1,4 +1,4 @@
-# local-ai
+# deep-mountain
 
 One harness and one recipe format for serving a local model with
 [mlx-serve](https://github.com/ddalcu/mlx-serve) on an Apple Silicon Mac.
@@ -11,16 +11,15 @@ repos share:
 - the bench harness that qualifies a build (added next);
 - serve/, which builds and installs a recipe (planned, see below).
 
-This project is unaffiliated with other projects of a similar name. It
-installs no `local-ai` command, keeps no `~/.local-ai` folder and reads no
-`LOCAL_AI_*` variables. Everything it writes goes under `~/.mlx-serve/`,
-the folder mlx-serve already uses.
+Its own state goes under `~/.deep-mountain/` and its variables start
+`DEEP_MOUNTAIN_`. Bench results stay where mlx-serve's other files are,
+in `~/.mlx-serve/bench/<series>/`.
 
 ## Recipes
 
 A model repo keeps `recipe.json` at its root. It is read at a released tag,
 so a recipe always describes a build that was qualified. Its schema is
-`local-ai/recipe/v1`, in [`schema/recipe.v1.json`](schema/recipe.v1.json).
+`deep-mountain/recipe/v1`, in [`schema/recipe.v1.json`](schema/recipe.v1.json).
 
 | Field | What it holds |
 |---|---|
@@ -37,8 +36,8 @@ so a recipe always describes a build that was qualified. Its schema is
 
 Check a recipe from its repo's top level:
 
-    python3 local-ai/scripts/check-recipe.py           # the schema, the hash, the files it names
-    python3 local-ai/scripts/check-recipe.py --hash recipe.json
+    python3 deep-mountain/scripts/check-recipe.py      # the schema, the hash, the files it names
+    python3 deep-mountain/scripts/check-recipe.py --hash recipe.json
 
 A changed engine, weights or launch changes `launch_sha256`, and the
 evidence starts over.
@@ -48,7 +47,7 @@ evidence starts over.
 `scripts/check.sh` runs what CI runs: shellcheck, every tracked
 `test_*.py`, the public scan, the recipe check and the repo's own
 `scripts/check-*.sh`. A model repo runs it as
-`sh local-ai/scripts/check.sh origin/main`.
+`sh deep-mountain/scripts/check.sh origin/main`.
 
 | Script | What it checks |
 |---|---|

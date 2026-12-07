@@ -136,8 +136,8 @@ def check_registry(reg):
     if not isinstance(reg, dict) or not isinstance(reg.get("recipes", {}), dict):
         return ["recipes.json: must be an object whose recipes is an object"]
     fails = []
-    if reg.get("schema") != "local-ai/recipes/v1":
-        fails.append("recipes.json: schema must be local-ai/recipes/v1")
+    if reg.get("schema") != "deep-mountain/recipes/v1":
+        fails.append("recipes.json: schema must be deep-mountain/recipes/v1")
     for model, e in (reg.get("recipes") or {}).items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", model):
             fails.append(f"recipes.json: {model!r} is not a model name")

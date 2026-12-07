@@ -1,7 +1,7 @@
 # The default model: Inkling 2 Mini or Qwen4-35B-A3B
 
 This file and `scripts/check-default-model.py`, which checks both
-models' ledgers against it, live in local-ai, the harness both model
+models' ledgers against it, live in deep-mountain, the harness both model
 repos share (inkling-2-mini-m1-max and qwen4-35b-a3b-m1-max).
 
 The question: which model the clients (OpenCode, pi) get by default on

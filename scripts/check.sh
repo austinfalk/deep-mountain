@@ -1,11 +1,11 @@
 #!/bin/sh
-# Run every check CI runs on a repo's tree and commits: local-ai itself, or a
-# model repo that holds local-ai as a submodule. Run it from the repo's top
+# Run every check CI runs on a repo's tree and commits: deep-mountain itself, or a
+# model repo that holds deep-mountain as a submodule. Run it from the repo's top
 # level before each commit. CI also scans the PR's title and body and requires
 # its ## Tradeoffs section (check-tradeoffs.sh).
 #
-#     sh scripts/check.sh [BASE]             # in local-ai
-#     sh local-ai/scripts/check.sh [BASE]    # in a model repo
+#     sh scripts/check.sh [BASE]                 # in deep-mountain
+#     sh deep-mountain/scripts/check.sh [BASE]    # in a model repo
 #
 # It runs, on the repo the working directory is in:
 #   - shellcheck on the tracked shell scripts
