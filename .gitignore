@@ -1,0 +1,10 @@
+.DS_Store
+__pycache__/
+
+# Never commit an API key or a token
+api-key*
+token
+*.pem
+*.key
+*.p12
+id_*

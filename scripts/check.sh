@@ -1,0 +1,44 @@
+#!/bin/sh
+# Run every check CI runs on a repo's tree and commits: deep-mountain itself, or a
+# model repo that holds deep-mountain as a submodule. Run it from the repo's top
+# level before each commit. CI also scans the PR's title and body and requires
+# its ## Tradeoffs section (check-tradeoffs.sh).
+#
+#     sh scripts/check.sh [BASE]                 # in deep-mountain
+#     sh deep-mountain/scripts/check.sh [BASE]    # in a model repo
+#
+# It runs, on the repo the working directory is in:
+#   - shellcheck on the tracked shell scripts
+#   - every tracked test_*.py
+#   - check-public.sh, the scan for identifying details and tokens
+#   - check-recipe.py on recipe.json, when the repo has one
+#   - the repo's own scripts/check-*.sh, given BASE (check-rules.sh, ...)
+# With BASE (origin/main for a branch), also the commit messages since BASE.
+set -u
+D=$(cd "$(dirname "$0")" && pwd) || exit 1
+cd "$(git rev-parse --show-toplevel)" || exit 1
+rc=0
+run() { "$@" || { printf 'FAIL: %s\n' "$*"; rc=1; }; }
+# The scans read tracked files only, so an untracked new file passes here and fails in CI.
+new=$(git ls-files --others --exclude-standard)
+if [ -n "$new" ]; then
+	printf 'FAIL: untracked, so not scanned: %s. git add them first.\n' "$(echo "$new" | tr '\n' ' ')"
+	rc=1
+fi
+sh_files=$(git ls-files '*.sh')
+# shellcheck disable=SC2086 # one path a word: tracked paths have no spaces
+[ -z "$sh_files" ] || run shellcheck -x -s sh $sh_files
+for t in $(git ls-files ':(glob)**/test_*.py'); do
+	run python3 "$t"
+done
+run sh "$D/check-public.sh"
+[ ! -f recipe.json ] || run python3 "$D/check-recipe.py" --repo .
+# The repo's own checks; these three are the shared ones, run above or by CI on the PR body.
+for c in $(git ls-files 'scripts/check-*.sh'); do
+	case $c in scripts/check.sh | scripts/check-public.sh | scripts/check-tradeoffs.sh) continue ;; esac
+	run sh "$c" "$@"
+done
+if [ $# -gt 0 ]; then
+	git log --format=%B "$1"..HEAD | sh "$D/check-public.sh" --stdin || { echo 'FAIL: commit messages'; rc=1; }
+fi
+exit $rc

@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "deep-mountain/recipe/v1",
+  "title": "A model repo's recipe: what one released build serves, and the evidence that qualified it",
+  "type": "object",
+  "required": ["schema", "model", "variant", "machine", "engine", "weights", "launch", "launch_sha256", "needs", "bench", "evidence", "withdrawn"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "deep-mountain/recipe/v1"},
+    "model": {"$ref": "#/$defs/name", "description": "The model, as recipes.json names it"},
+    "variant": {"$ref": "#/$defs/name", "description": "Which pack of the model, such as uncensored-8bit"},
+    "machine": {
+      "type": "object",
+      "required": ["chip", "memory_gb"],
+      "additionalProperties": false,
+      "properties": {
+        "chip": {"$ref": "#/$defs/name"},
+        "memory_gb": {"type": "integer", "minimum": 1}
+      }
+    },
+    "engine": {
+      "type": "object",
+      "required": ["name", "git", "tag", "commit", "patches", "deps"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "git": {"type": "string", "pattern": "^https://[^\\s]+\\.git$"},
+        "tag": {"type": "string", "pattern": "^[\\w.+-]+$"},
+        "commit": {"$ref": "#/$defs/hex40"},
+        "patches": {
+          "type": "array",
+          "description": "Applied in order to the source at commit; paths are in the model repo",
+          "items": {
+            "type": "object",
+            "required": ["path", "sha256"],
+            "additionalProperties": false,
+            "properties": {"path": {"$ref": "#/$defs/relpath"}, "sha256": {"$ref": "#/$defs/hex64"}}
+          }
+        },
+        "deps": {
+          "type": "object",
+          "description": "What the engine's build downloads, each pinned by checksum",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["sha256"],
+            "additionalProperties": false,
+            "properties": {"version": {"type": "string"}, "sha256": {"$ref": "#/$defs/hex64"}}
+          }
+        }
+      }
+    },
+    "weights": {
+      "type": "object",
+      "required": ["source", "pack"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"$ref": "#/$defs/hf"},
+        "adapter": {"$ref": "#/$defs/hf"},
+        "draft": {"$ref": "#/$defs/hf"},
+        "pack": {
+          "description": "The folder the engine serves: a Hugging Face repo, or one this repo builds from the others",
+          "anyOf": [
+            {"$ref": "#/$defs/hf"},
+            {
+              "type": "object",
+              "required": ["id", "make", "manifest", "manifest_sha256"],
+              "additionalProperties": false,
+              "properties": {
+                "id": {"type": "string", "pattern": "^[\\w.-]+$"},
+                "make": {"$ref": "#/$defs/relpath"},
+                "manifest": {"$ref": "#/$defs/relpath"},
+                "manifest_sha256": {"$ref": "#/$defs/hex64", "description": "Binds the built pack's bytes into launch_sha256"},
+                "convert": {"type": "object", "description": "The converter's own pins"}
+              }
+            }
+          ]
+        }
+      }
+    },
+    "launch": {
+      "type": "object",
+      "description": "The engine's flags and environment. serve/ adds the model path, host, port and key, never written here",
+      "required": ["args", "env"],
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "type": "object",
+          "propertyNames": {"pattern": "^--[a-z0-9][a-z0-9-]*$", "not": {"pattern": "^--(model|model-dir|host|port|api-key(-[a-z-]+)?)$"}},
+          "additionalProperties": {"type": ["string", "null"], "description": "null for a flag that takes no value"}
+        },
+        "env": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]*$", "not": {"pattern": "(^|_)(KEY|TOKEN|SECRET)(_|$)"}},
+          "additionalProperties": {"type": "string"}
+        }
+      }
+    },
+    "launch_sha256": {"$ref": "#/$defs/hex64", "description": "sha256 of the canonical JSON of {engine, weights, launch}: the identity every bench run records"},
+    "needs": {
+      "type": ["object", "null"],
+      "description": "What the launch takes, measured from the machine's memory while it served, not from file sizes; null until measured",
+      "required": ["memory_gb", "disk_gb", "measured"],
+      "additionalProperties": false,
+      "properties": {
+        "memory_gb": {"type": "number", "minimum": 0},
+        "disk_gb": {"type": "number", "minimum": 0},
+        "measured": {"type": "string", "minLength": 1, "description": "Where the numbers come from"}
+      }
+    },
+    "bench": {
+      "type": "object",
+      "required": ["series", "noise"],
+      "additionalProperties": false,
+      "properties": {
+        "series": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The results folder, ~/.mlx-serve/bench/<series>"},
+        "noise": {"$ref": "#/$defs/relpath"}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "description": "Pointers to what qualified this build: each a release, window, file or PR, never the numbers themselves",
+      "required": ["release", "windows", "instrument", "kld", "gates", "decision_card"],
+      "additionalProperties": false,
+      "properties": {
+        "release": {"type": ["string", "null"]},
+        "windows": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "instrument": {"type": ["string", "null"]},
+        "kld": {"type": ["string", "null"]},
+        "gates": {"type": ["string", "null"]},
+        "refusals": {"type": ["string", "null"]},
+        "decision_card": {"type": ["string", "null"]}
+      }
+    },
+    "withdrawn": {
+      "description": "null, or why this build was pulled; the recipe stays as history",
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["src", "reason"],
+          "additionalProperties": false,
+          "properties": {"src": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}}
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
+    "hex40": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "hex64": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "relpath": {"type": "string", "pattern": "^(?!/)(?!.*\\.\\./)[\\w./-]+$"},
+    "hf": {
+      "type": "object",
+      "required": ["ref", "manifest"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"type": "string", "pattern": "^[\\w.-]+/[\\w.-]+@[0-9a-f]{40}$", "description": "A Hugging Face repo at a commit"},
+        "manifest": {"$ref": "#/$defs/relpath", "description": "Every file at that commit with its size and sha256"},
+        "file": {"$ref": "#/$defs/relpath"},
+        "scale": {"type": "number"}
+      }
+    }
+  }
+}
