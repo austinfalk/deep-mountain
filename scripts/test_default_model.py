@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Tests for scripts/check-default-model.py on made-up ledgers: no GPU, no server.
+
+  python3 scripts/test_default_model.py
+"""
+import contextlib, importlib.util, io, json, tempfile, unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("check_default_model", HERE / "check-default-model.py")
+cdm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cdm)
+
+SOURCE = 'THINK = ["a", "b"]\nTHINKDEF = THINK + ["c"]\nPREFILL_CHARS = {"p3k": 10600, "p10k": 36500, "p30k": 108000}\n'
+HEAD = "| " + " | ".join(cdm.COLUMNS) + " |\n|" + "---|" * len(cdm.COLUMNS) + "\n"
+SETUP = {"inkling": ("26.12.2-r6", "Inkling-2-Mini"), "qwen4": ("26.12.2-stock", "Qwen4-35B-A3B-8bit")}
+
+
+def ledger_row(model, t, rate, window, **kw):
+    build, pack = SETUP[model]
+    return {"name": "prod", "t": t, "window": window, "flags": [], "thinkdef_chars_med": rate, "p3k_med": 700.0,
+            "p3k_tokens": 3500, "cfg": {"argv": [f"/b/{build}/mlx-serve", "--model", f"/m/{pack}"]},
+            "prov": {"harness": "abc123def456"}, **kw}
+
+
+def comparison(model, value, role="best", n=3, **kw):
+    build, pack = SETUP[model]
+    c = {"model": model, "role": role, "metric": "thinkdef_chars_med", "unit": "chars/s", "value": str(value),
+         "build": build, "pack": pack, "effort": "default", "harness": "abc123def456", "n": str(n),
+         "window": f"w-{model}" if role == "best" else "conf", "config": "prod"}
+    return {**c, **kw}
+
+
+# Best runs in each model's own window, 10% apart; a confirmation window alternating A B A B, 2% apart.
+LEDGERS = {"inkling": [ledger_row("inkling", t, v, "w-inkling") for t, v in (("1", 200.0), ("2", 210.0), ("3", 205.0))]
+           + [ledger_row("inkling", t, v, "conf") for t, v in (("7", 200.0), ("9", 202.0))],
+           "qwen4": [ledger_row("qwen4", t, v, "w-qwen4") for t, v in (("4", 180.0), ("5", 182.0), ("6", 186.0))]
+           + [ledger_row("qwen4", t, v, "conf") for t, v in (("8", 197.0), ("10", 198.0))]}
+SOURCES = {(m, "abc123def456"): SOURCE for m in cdm.MODELS}
+BEST = [comparison("inkling", 205.0), comparison("qwen4", 182.0)]
+CONFIRM = [comparison("inkling", 201.0, "confirm", 2), comparison("qwen4", 197.5, "confirm", 2)]
+
+
+class Check(unittest.TestCase):
+    def fails(self, rows, ledgers=LEDGERS, sources=SOURCES):
+        return cdm.check(rows, ledgers, sources)
+
+    def test_the_doc_parses(self):
+        """The doc in this checkout has the header the check reads, and its rows parse."""
+        cdm.table(cdm.DOC.read_text(encoding="utf-8"))
+
+    def test_rows_that_hold(self):
+        self.assertEqual(self.fails(BEST), [])
+        self.assertEqual(self.fails(BEST + CONFIRM), [])
+        prefill = round(700.0 * 10600 / 3500, 1)
+        rows = [comparison(m, prefill, metric="p3k_chars_s") for m in cdm.MODELS]
+        rows += [comparison(m, prefill, "confirm", 2, metric="p3k_chars_s") for m in cdm.MODELS]
+        self.assertEqual(self.fails(rows), [])
+
+    def test_each_rule(self):
+        for change, why in (({"unit": "tok/s"}, "unit tok/s, not chars/s"), ({"value": "206.0"}, "the rows' median is 205.0"),
+                            ({"n": "2"}, "n 2; 3 or more"), ({"n": "4"}, "3 ledger rows of prod"),
+                            ({"harness": "fff"}, "0 ledger rows"), ({"effort": "low"}, "effort low"),
+                            ({"build": "26.12.1-stock"}, "both models run mlx-serve 26.12.2"),
+                            ({"metric": "thinkdef_med"}, "metric one of"), ({"role": "h2h"}, "role one of")):
+            got = self.fails([{**BEST[0], **change}, BEST[1]])
+            self.assertTrue(any(why in f for f in got), (change, got))
+        self.assertIn("best thinkdef_chars_med: only qwen4; the comparison needs both models", self.fails([BEST[1]]))
+
+    def test_a_gap_under_the_drift_bar_needs_a_confirmation(self):
+        close = dict(LEDGERS, qwen4=[{**r, "thinkdef_chars_med": r["thinkdef_chars_med"] + 20} if r["window"] == "w-qwen4"
+                                     else r for r in LEDGERS["qwen4"]])
+        rows = [BEST[0], comparison("qwen4", 202.0)]
+        self.assertTrue(any("1.5%, under the 3.7% drift bar" in f for f in self.fails(rows, close)))
+        self.assertEqual(self.fails(rows + CONFIRM, close), [])
+
+    def test_the_confirmation_alternates(self):
+        led = dict(LEDGERS, qwen4=[{**r, "t": {"8": "11", "10": "12"}.get(r["t"], r["t"])} for r in LEDGERS["qwen4"]])
+        self.assertIn("confirm thinkdef_chars_med: the runs do not alternate A B A B", self.fails(BEST + CONFIRM, led))
+        self.assertTrue(any("one window, the same count each" in f
+                            for f in self.fails(BEST + [CONFIRM[0], {**CONFIRM[1], "window": "w-qwen4", "n": "3",
+                                                                     "value": "182.0", "role": "confirm"}])))
+
+    def test_void_effort_and_prompts(self):
+        led = dict(LEDGERS, inkling=[{**LEDGERS["inkling"][0], "flags": ["IO_BUSY"]}] + LEDGERS["inkling"][1:])
+        self.assertTrue(any("void row" in f for f in self.fails(BEST, led)))
+        led = dict(LEDGERS, qwen4=[{**r, "panel_effort": {"thinkdef": "low"}} for r in LEDGERS["qwen4"]])
+        self.assertTrue(any("sent effort low" in f for f in self.fails(BEST, led)))
+        led = dict(LEDGERS, qwen4=[{**r, "panel_effort": {"thinkdef": None}} for r in LEDGERS["qwen4"]])
+        self.assertEqual(self.fails(BEST, led), [])
+        src = {**SOURCES, ("qwen4", "abc123def456"): SOURCE.replace('["c"]', '["d"]')}
+        self.assertIn("best thinkdef_chars_med: the harnesses' THINKDEF differ", self.fails(BEST, sources=src))
+
+    def test_review_cases(self):
+        """A row with no window, or another window, matches no claimed window; a start above load 4 is void; a cell
+        that is no number fails; the gap is the same whichever model is faster; a confirmation must rerun the best
+        config in another window; a dirty tree's rows fail; Inkling's one panel effort, a string, counts only on the
+        workloads it is sent to; nan is no number; a load of null is none."""
+        led = dict(LEDGERS, inkling=[{k: v for k, v in r.items() if k != "window"} for r in LEDGERS["inkling"]])
+        self.assertTrue(any("0 ledger rows" in f for f in self.fails(BEST, led)))
+        self.assertTrue(any("0 ledger rows" in f for f in self.fails([{**BEST[0], "window": "made-up"}, BEST[1]])))
+        led = dict(LEDGERS, inkling=[{**LEDGERS["inkling"][0], "env0": {"load1": 11.8}}] + LEDGERS["inkling"][1:])
+        self.assertTrue(any("started at load 11.8" in f for f in self.fails(BEST, led)))
+        self.assertTrue(any("value 205,0 is not a number" in f for f in self.fails([{**BEST[0], "value": "205,0"}, BEST[1]])))
+        up = dict(LEDGERS, qwen4=[{**r, "thinkdef_chars_med": r["thinkdef_chars_med"] * 205.0 / 182.0 * 1.036}
+                                  if r["window"] == "w-qwen4" else r for r in LEDGERS["qwen4"]])
+        v = round(205.0 * 1.036, 1)
+        self.assertTrue(any("under the 3.7% drift bar" in f for f in self.fails([BEST[0], comparison("qwen4", v)], up)))
+        led = dict(LEDGERS, qwen4=LEDGERS["qwen4"] + [{**r, "name": "other"} for r in LEDGERS["qwen4"] if r["window"] == "conf"])
+        self.assertTrue(any("confirms config other, not its best, prod" in f
+                            for f in self.fails(BEST + [CONFIRM[0], {**CONFIRM[1], "config": "other"}], led)))
+        led = dict(LEDGERS, qwen4=[{**r, "prov": {"harness": "abc123def456", "harness_dirty": True}} for r in LEDGERS["qwen4"]])
+        self.assertTrue(any("uncommitted changes" in f for f in self.fails(BEST, led)))
+        led = dict(LEDGERS, inkling=[{**r, "panel_effort": "minimal"} for r in LEDGERS["inkling"]])
+        self.assertEqual(self.fails(BEST, led), [])  # Inkling sends its one effort to neither thinkdef nor prefill
+        self.assertEqual(cdm.effort_of({"panel_effort": "minimal"}, "greedy"), "minimal")
+        self.assertTrue(any("value nan is not a number" in f for f in self.fails([{**BEST[0], "value": "nan"}, BEST[1]])))
+        led = dict(LEDGERS, inkling=[{**r, "env0": {"load1": None}} for r in LEDGERS["inkling"]])
+        self.assertEqual(self.fails(BEST, led), [])
+
+    def test_command(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            doc = d / "doc.md"
+            doc.write_text("## The comparison\n\n" + HEAD + "| " + " | ".join(BEST[0].values())
+                           + " |\n\n<!-- end of comparison -->\n")
+            (d / "led.jsonl").write_text("".join(json.dumps(r) + "\n" for r in LEDGERS["inkling"]))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = cdm.main(["--doc", str(doc), "--repo", f"inkling={d}", "--ledger", f"inkling={d / 'led.jsonl'}"])
+            self.assertEqual(code, 1)
+            self.assertIn("no THINKDEF and PREFILL_CHARS in bench/bench.py at abc123def456", out.getvalue())
+            doc.write_text("## The comparison\n\n" + HEAD + "\n<!-- end of comparison -->\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cdm.main(["--doc", str(doc)]), 0)
+            self.assertIn("0 row(s) hold", out.getvalue())
+
+    def test_ledger_defaults_to_the_results_folder(self):
+        """With no --ledger, a model's ledger is its bench results folder's, never the checkout's bench/out."""
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "inkling").mkdir()
+            (d / "inkling" / "ledger.jsonl").write_text("".join(json.dumps(r) + "\n" for r in LEDGERS["inkling"]))
+            doc = d / "doc.md"
+            doc.write_text("## The comparison\n\n" + HEAD + "| " + " | ".join(BEST[0].values())
+                           + " |\n\n<!-- end of comparison -->\n")
+            old = cdm.LEDGER
+            cdm.LEDGER = str(d / "{model}" / "ledger.jsonl")
+            try:
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    cdm.main(["--doc", str(doc), "--repo", f"inkling={d}"])
+            finally:
+                cdm.LEDGER = old
+            self.assertIn("no THINKDEF and PREFILL_CHARS in bench/bench.py at abc123def456", out.getvalue())
+            self.assertEqual(old, "~/.mlx-serve/bench/{model}/ledger.jsonl")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

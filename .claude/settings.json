@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "ask": [
+      "Bash(gh release create*)",
+      "Bash(gh -R * release create*)",
+      "Bash(gh --repo * release create*)",
+      "Bash(gh --repo=* release create*)",
+      "Bash(gh pr merge*)",
+      "Bash(gh -R * pr merge*)",
+      "Bash(gh --repo * pr merge*)",
+      "Bash(gh --repo=* pr merge*)"
+    ]
+  }
+}
