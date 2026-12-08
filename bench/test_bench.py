@@ -3586,6 +3586,26 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
         other = [{**q_row("d", greedy_med=v), "cfg": {"argv": ["/b/26.12.2-stock/mlx-serve"]}} for v in (63.0, 63.0, 63.0)]
         self.assertEqual(b.noise_of(rows_ + other), {"greedy_med": (round(math.sqrt(2 * (1 / 53) ** 2 / 4), 3), 6)})
 
+    def test_one_setup_across_harnesses(self):
+        """Runs of one setup pool whatever form an older harness wrote: a word or the dict it expands to for the
+        efforts, and the server's flags in either order. Another effort, flag value or environment is another setup."""
+        use(inkling_settings(), inkling_noise())
+        old = {"name": "c", "panel_effort": "minimal",
+               "cfg": {"argv": ["/b/x/mlx-serve", "--model", "/m/P", "--api-key-env", "K", "--api-key-strict",
+                                "--host", "127.0.0.1", "--port", "8001", "--ctx-size", "262144"], "env": {"A": "1"}}}
+        new = {"name": "c", "panel_effort": dict(WL),
+               "cfg": {"argv": ["/b/x/mlx-serve", "--model", "/m/P", "--host", "127.0.0.1", "--port", "8001",
+                                "--api-key-env", "K", "--api-key-strict", "--ctx-size", "262144"], "env": {"A": "1"}}}
+        self.assertEqual(b.setup(old), b.setup(new))
+        for change in ({"panel_effort": {**WL, "think": "high"}},
+                       {"cfg": {**new["cfg"], "argv": new["cfg"]["argv"][:-1] + ["131072"]}},
+                       {"cfg": {**new["cfg"], "env": {"A": "2"}}},
+                       {"cfg": {**new["cfg"], "argv": new["cfg"]["argv"] + ["--no-mtp"]}}):
+            self.assertNotEqual(b.setup(old), b.setup({**new, **change}), change)
+        scored = lambda r, v: {**r, "greedy": requests(v), "t1": requests(v), "greedy_med": v}
+        rows_ = [scored(old, 52.0), scored(new, 53.0), scored(old, 54.0)]
+        self.assertEqual(b.noise_of(rows_)["greedy_med"], (round(1 / 53, 3), 3))  # one setup of three runs
+
     def test_noise_prints_the_replacement(self):
         """`bench.py noise` over control rows of two windows prints a series entry for bench/noise.json: their
         noise, the key of the dimensions every row records, and their windows. A row that names no window takes

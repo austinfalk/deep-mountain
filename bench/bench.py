@@ -1731,12 +1731,26 @@ def effort_label(row):
     return e if isinstance(e, str) else " ".join(f"{w}={x or 'default'}" for w, x in sorted(e.items()))
 
 
+def flag_map(argv):
+    """A server command as its binary and its sorted flags, each with its values in order: two orders of one command,
+    such as an older harness's --host and --port after the key flags, are one command."""
+    if not isinstance(argv, list) or not argv:
+        return argv
+    flags, i = {}, 1
+    while i < len(argv):
+        nxt = argv[i + 1] if i + 1 < len(argv) else None
+        value = nxt if isinstance(nxt, str) and not nxt.startswith("--") else None
+        flags.setdefault(str(argv[i]), []).append(value)
+        i += 1 if value is None else 2
+    return [argv[0], sorted(flags.items())]
+
+
 def setup(row):
-    """What runs of one setup share: the server's command and environment, and the panel's efforts. Not the harness
-    commit, which changes with every merge: runs of one setup in two windows pool, so the drift between the windows
-    stays in the noise."""
+    """What runs of one setup share: the server's command (flag order aside) and environment, and what each workload
+    sent (a word, a dict or nothing, as row_efforts reads it). Not the harness commit, which changes with every
+    merge: runs of one setup in two windows pool, so the drift between the windows stays in the noise."""
     cfg = row.get("cfg") or {}
-    return json.dumps([cfg.get("argv"), cfg.get("env"), effort_label(row)])
+    return json.dumps([flag_map(cfg.get("argv")), cfg.get("env"), row_efforts(row)], sort_keys=True)
 
 
 
