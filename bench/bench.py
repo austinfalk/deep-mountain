@@ -860,7 +860,8 @@ def give_back_lock():
 
 
 def holder():
-    """(what, pid, where) of the lock's holder from the marker it wrote: window.sh, refusal-judge.py or bench.py;
+    """(what, pid, where) of the lock's holder from the marker it wrote: window.sh, refusal-judge.py, bench.py or
+    migrate-home.sh;
     (None, None, None) for a lock with no marker; None when nothing holds the lock."""
     if not LOCK.exists():
         return None
@@ -873,6 +874,9 @@ def holder():
     m = lock_marker()
     if m:
         return "bench.py", m[1], m[2] or f"the checkout with {m[0]}"
+    h = (LOCK / "migrate-home").read_text().split("\n") if (LOCK / "migrate-home").is_file() else []
+    if h and h[0].isdigit():
+        return "migrate-home.sh", int(h[0]), h[1] if len(h) > 1 else "?"
     return None, None, None
 
 
@@ -885,8 +889,8 @@ def held():
                 + ("; wait for it to end" if alive(pid) else
                    f", which no longer runs. Run `python3 deep-mountain/bench/bench.py stop` in that checkout, then "
                    f"rm -r {LOCK}"))
-    if what == "refusal-judge.py":
-        return (f"another GPU job holds {LOCK}: refusal-judge.py pid {pid} in {where}"
+    if what in ("refusal-judge.py", "migrate-home.sh"):
+        return (f"another GPU job holds {LOCK}: {what} pid {pid} in {where}"
                 + ("; wait for it to end" if alive(pid) else f", which no longer runs. rm -r {LOCK}"))
     if what == "bench.py" and pid is not None and alive(pid):
         return (f"another GPU job holds {LOCK}: bench.py pid {pid} (a serve, probe or kldref) in {where}. "

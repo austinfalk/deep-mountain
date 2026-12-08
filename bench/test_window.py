@@ -584,6 +584,55 @@ class MigrateHome(Fixture):
         self.assertEqual(r.returncode, 1)
         self.assertIn("is a link, but not to", r.stdout)
 
+    def test_a_signal_stops_it_and_frees_only_its_own_lock(self):
+        """TERM during the move exits 1 and frees the lock, and a rerun finishes; a lock another job took over in the
+        meantime survives the exit."""
+        old = self.old_results()
+        _, new = self.homes()
+        (self.d / "bin" / "mv").write_text('#!/bin/sh\nsleep 2\nexec /bin/mv "$@"\n')
+        (self.d / "bin" / "mv").chmod(0o755)
+        for swap in (False, True):
+            p = subprocess.Popen(["sh", str(self.dm / "bench" / "migrate-home.sh")], cwd=self.model, env=self.env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            mark = self.lock / "migrate-home"
+            for _ in range(100):
+                if mark.exists() and mark.read_text().split("\n")[0] == str(p.pid):
+                    break
+                time.sleep(0.05)
+            if swap:  # another job's marker in the lock
+                mark.write_text("1\nelsewhere\n")
+            p.send_signal(signal.SIGTERM)
+            out, _ = p.communicate(timeout=30)
+            self.assertEqual(p.returncode, 1, out)
+            self.assertIn("stopped: run this again to finish", out)
+            self.assertEqual(self.lock.exists(), swap)
+            if swap:
+                shutil.rmtree(self.lock)
+                break
+            r = self.run_sh("migrate-home.sh")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue(old.is_symlink() and (new / "ledger.jsonl").exists(), r.stdout)
+            old.unlink()
+            os.rename(new, old)  # back, for the second round
+
+    def test_a_dangling_old_link_and_files_under_the_lock(self):
+        old = self.old_results()
+        _, new = self.homes()
+        new.mkdir(parents=True)
+        (new / "x").write_text("x")
+        self.lock.mkdir(parents=True)  # the lock first: no check of the new home runs while a job may write there
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the GPU lock is held", r.stdout)
+        self.lock.rmdir()
+        shutil.rmtree(new)
+        shutil.rmtree(old)
+        os.symlink(new, old)  # names the new home, which is gone
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"{new} is missing", r.stdout)
+        self.assertFalse(self.lock.exists())
+
     def test_no_old_home_makes_no_link(self):
         _, new = self.homes()
         new.mkdir(parents=True)

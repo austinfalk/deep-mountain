@@ -376,15 +376,15 @@ def alive(pid: int) -> bool:
 
 
 def held() -> str:
-    """Who holds the lock and what to do, from the markers window.sh, bench.py and this script write."""
+    """Who holds the lock and what to do, from the markers window.sh, bench.py, migrate-home.sh and this script write."""
     def marker(name):
         p = LOCK / name
         return p.read_text().split("\n") if p.is_file() else None
 
-    for name in ("window", MARK):  # pid, then checkout
+    for name in ("window", MARK, "migrate-home"):  # pid, then checkout
         m = marker(name)
         if m and m[0].isdigit():
-            what = "window.sh" if name == "window" else name
+            what = {"window": "window.sh", "migrate-home": "migrate-home.sh"}.get(name, name)
             where = m[1] if len(m) > 1 else "?"
             if alive(int(m[0])):
                 return f"{what} pid {m[0]} in {where}: wait for it to end"

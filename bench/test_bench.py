@@ -1101,6 +1101,10 @@ class Steps(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), str(HOME / ".deep-mountain" / "bench" / "fixture"))
         self.assertIn("warning:", r.stderr)  # what reads `where` writes there: say so
         self.assertIn("migrate-out.sh", r.stderr)
+        r = subprocess.run([sys.executable, str(HERE / "corpus.py")], capture_output=True, text=True,
+                           env=child_env(DEEP_MOUNTAIN_REPO=str(b.REPO)), cwd=TMP.name)
+        self.assertNotEqual(r.returncode, 0)  # corpus.py writes to the results home: it waits for the migration
+        self.assertIn("migrate-out.sh", r.stderr)
 
     def test_stop_finds_a_pidfile_left_in_the_old_home(self):
         """A serve started before the results home moved left its pidfile in ~/.mlx-serve/bench/SERIES: stop reads
