@@ -3427,11 +3427,12 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
         self.assertIn("think=none", b.series({**r, "panel_effort": {**b.PANEL["efforts"], "think": "none"}})["effort"])
         self.assertEqual(b.series({**r, "panel_effort": "minimal"})["effort"], "minimal")  # a word as it stands
         self.assertIsNone(b.series({**r, "prov": {"harness": "b3b56a8f60f3", "harness_dirty": True}})["harness"])
+        self.assertIsNone(b.series({**r, "prov": {"harness": "b3b56a8f60f3", "repo_dirty": True}})["harness"])
 
     def test_harness_in_series(self):
         """A harness commit is in the series when the key names it, descends from one the key names, or
-        harness_also names it: later commits stay in; an earlier one, a branch's, an unrecorded one or a dirty tree
-        do not. A row whose harness is deep-mountain's is looked up in deep-mountain's history, else in the model
+        harness_also names it: later commits stay in; an earlier one, a branch's, an unrecorded one, a dirty harness
+        or a dirty model repo do not. A row whose harness is deep-mountain's is looked up in deep-mountain's history, else in the model
         repo's."""
         h = history(self.repo)
         dm = Path(tempfile.mkdtemp(dir=TMP.name))
@@ -3446,6 +3447,12 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
         self.assertEqual(b.outside_series(at(None), key), f"harness unrecorded, not from {h['base']}")
         self.assertEqual(b.outside_series(at(h["after"], harness_dirty=True), key),
                          f"harness {h['after']} (uncommitted), not from {h['base']}")
+        # a clean harness run from a model repo with uncommitted settings, configs or edit files
+        self.assertEqual(b.outside_series(at(d["after"], harness_repo="deep-mountain", repo="abc123", repo_dirty=True),
+                                          {"harness": [d["base"]]}),
+                         f"model repo abc123 (uncommitted), not from {d['base']}")
+        self.assertIsNone(b.outside_series(at(d["after"], harness_repo="deep-mountain", repo="abc123",
+                                              repo_dirty=False), {"harness": [d["base"]]}))
         dm_key = {"harness": [d["base"]]}
         self.assertIsNone(b.outside_series(at(d["after"], harness_repo="deep-mountain"), dm_key))
         self.assertIsNotNone(b.outside_series(at(d["after"]), dm_key))  # not in the model repo's history

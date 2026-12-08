@@ -2083,12 +2083,12 @@ def pack_of(r):
 
 def series(row):
     """What a row's noise depends on, DIMS: the pack's folder, the release its binary was built from, the binary's
-    folder, the panel, the panel's efforts and the harness commit. A row from a tree with uncommitted changes has no
-    commit to name."""
+    folder, the panel, the panel's efforts and the harness commit. A row from a harness or model repo with
+    uncommitted changes has no commit to name."""
     prov = row.get("prov") or {}
     return {"model": pack_of(row), "release": row_engine(row), "build": build_of((row.get("cfg") or {}).get("argv")),
             "panel": panel_of(row), "effort": effort_label(row),
-            "harness": None if prov.get("harness_dirty") else prov.get("harness")}
+            "harness": None if prov.get("harness_dirty") or prov.get("repo_dirty") else prov.get("harness")}
 
 
 DESCENDS = {}
@@ -2126,6 +2126,8 @@ def outside_series(r, key):
         named = " or ".join(bases or also)
         if h and prov.get("harness_dirty"):
             return f"harness {h} (uncommitted), not from {named}"
+        if prov.get("repo_dirty"):  # its settings, configs or edit files may be in no commit
+            return f"model repo {prov.get('repo') or 'unrecorded'} (uncommitted), not from {named}"
         repo = DM if prov.get("harness_repo") == "deep-mountain" else REPO
         if not h or not (h in also or h in bases or any(descends(h, base, repo) for base in bases)):
             return f"harness {h or 'unrecorded'}, not from {named}"
