@@ -274,8 +274,8 @@ out, above`. A metric is left out when:
   metrics; `plan` warns of the same first.
 - **the arms asked it at different efforts.** A row records what each
   workload sent: a dict in new rows, one word for the low-effort workloads
-  in older rows, and nothing in the oldest (settings' `panel.legacy_efforts`
-  says what they sent). `compare` lists the rows at each effort and leaves
+  in older rows, and nothing in the oldest (settings' frozen `panel.legacy`
+  says what they sent, so a new panel never relabels them). `compare` lists the rows at each effort and leaves
   out each workload whose effort differs. A difference at the low effort
   also leaves out the mechanism shares the server log sums over the whole
   run (`drafted_per_round`, `copy_per_round`, `plain_share`; not the plain
@@ -398,7 +398,7 @@ it does not know or a value of the wrong type. Paths may start with `~`.
 | `src` | The mlx-serve source tree: upstream's `tests/inkling2_kld.py`, the corpora's upstream text, and the tree `build.sh` builds production in |
 | `reference` | The weights `kldref` scores, or `null` for no `kldref` |
 | `python` | `mlxlm` (mlx-lm's, for `kldref`), `tokenizer` (one with `tokenizers`, for every token count) and `mlx` (one with MLX, for `probe`), each a path or `null` |
-| `panel` | `name`, recorded in each new row (a row without one reads as this); `efforts`, what each speed workload sends; `legacy_efforts`, what a row that records none sent; `edits`, the edit workload's files (`commit`, or `null` to read them as they stand, and `files`, `[path, old name, new name]` each); `corpus`, what `corpus.py` builds the frozen texts from |
+| `panel` | `name`, recorded in each new row; `efforts`, what each speed workload sends, recorded in each new row; `legacy`, frozen, how rows from older harnesses read: `name`, the panel of a row that records none, `panel_effort`, what a row that records none sent (a word or a dict), and `efforts`, what the other workloads sent when a row records a word (its low-effort entries are not read). Never edit `legacy` when the panel changes; `edits`, the edit workload's files (`commit`, or `null` to read them as they stand, and `files`, `[path, old name, new name]` each); `corpus`, what `corpus.py` builds the frozen texts from |
 | `efforts` | The only `reasoning_effort` words the harness may send, or `null` for any |
 | `gates` | `needle` (`effort`, `reply`, `tokens_per_target`), `graded` (two efforts), `followtools` (one effort), `bounds_provisional` |
 | `drafter` | Which log lines prove drafting: `dflash`, `mtp`, or `null` |

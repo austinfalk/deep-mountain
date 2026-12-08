@@ -253,11 +253,14 @@ PARTS = ("short", "long")
 #   python.mlxlm         str|null     a python with mlx-lm (requirements-mlxlm.txt), for kldref
 #   python.tokenizer     str          a python with `tokenizers` (requirements.txt): every run counts tokens with it
 #   python.mlx           str|null     a python with MLX, for probe; BENCH_MLX_PY names another
-#   panel.name           str          the speed panel a new row records; a row with no `panel` reads as this one
+#   panel.name           str          the speed panel a new row records
 #   panel.efforts        {w: w|null}  the reasoning_effort each of the nine workloads sends, null for none sent;
 #                                     a new row records this dict as panel_effort
-#   panel.legacy_efforts str|{w: ..}  what a row with no panel_effort sent: a word (the low-effort workloads' effort,
-#                                     the rest at panel.efforts) or a dict like panel.efforts
+#   panel.legacy         {name, panel_effort, efforts}  frozen: how rows from older harnesses read, never changed
+#                                     with the panel. name: the panel of a row with no `panel`; panel_effort: what a
+#                                     row with none recorded would have (a word or a dict like panel.efforts);
+#                                     efforts: what the other workloads sent when a row records a word, which is
+#                                     the low-effort workloads' effort (its low-effort entries are not read)
 #   panel.edits          {commit, files}  the edit workload's files [[path, old word, new word], ...] in the model
 #                                     repo, read at commit; a null commit reads them as they stand
 #   panel.corpus         {gate, grow, kld}  corpus.py's spec. gate: {from: "repo"|"src", commit, files}, the files
@@ -287,7 +290,8 @@ TEXT_BARS = ("map", ("greedy", "t1", "edit", "think", "thinkdef"), ("tuple", flo
 SETTINGS_SPEC = {
     "model": str, "port": int, "bin": str, "pack": str, "src": str, "reference": WORD_OR_NULL,
     "python": {"mlxlm": WORD_OR_NULL, "tokenizer": str, "mlx": WORD_OR_NULL},
-    "panel": {"name": str, "efforts": EFFORT_MAP, "legacy_efforts": ("or", str, EFFORT_MAP),
+    "panel": {"name": str, "efforts": EFFORT_MAP,
+              "legacy": {"name": str, "panel_effort": ("or", str, EFFORT_MAP), "efforts": EFFORT_MAP},
               "edits": {"commit": WORD_OR_NULL, "files": ("list", ("tuple", str, str, str))},
               "corpus": {"gate": {"from": ("enum", "repo", "src"), "commit": WORD_OR_NULL, "files": ("list", str)},
                          "grow": {"commit": WORD_OR_NULL},
@@ -366,9 +370,7 @@ def settings_problems(s, where="settings"):
     p, g = s["panel"], s["gates"]
     if not 0 < s["port"] < 65536 or s["port"] == 8000:
         errs.append(f"{where}.port {s['port']} is not a port the bench may use (production's is 8000)")
-    legacy = p["legacy_efforts"]
-    sent = [*p["efforts"].values(), *([legacy] if isinstance(legacy, str) else legacy.values()), *g["graded"],
-            g["followtools"], g["needle"]["effort"]]
+    sent = [*p["efforts"].values(), *g["graded"], g["followtools"], g["needle"]["effort"]]  # panel.legacy: history
     if s["efforts"] is not None:
         errs += [f"{where}: effort {w!r} is not one of efforts ({', '.join(s['efforts'])})"
                  for w in dict.fromkeys(sent) if w is not None and w not in s["efforts"]]
@@ -1704,12 +1706,18 @@ def scores(row):
 
 
 def efforts_of(e):
-    """A panel_effort as {workload: effort}: a word is the low-effort workloads' effort, the others asked at
-    settings.panel.efforts; None is what a row from before panel_effort sent (settings.panel.legacy_efforts)."""
-    e = PANEL["legacy_efforts"] if e is None else e
+    """A panel_effort as {workload: effort}: a word (older rows) is the low-effort workloads' effort, the others asked
+    at settings.panel.legacy.efforts; None is what a row from before panel_effort sent (panel.legacy.panel_effort).
+    Both are frozen, so a change of panel.efforts never relabels an old row."""
+    e = PANEL["legacy"]["panel_effort"] if e is None else e
     if isinstance(e, str):
-        return {w: e if w in LOW_EFFORT else PANEL["efforts"][w] for w in WORKLOADS}
+        return {w: e if w in LOW_EFFORT else PANEL["legacy"]["efforts"][w] for w in WORKLOADS}
     return {w: e.get(w) for w in WORKLOADS}
+
+
+def panel_of(row):
+    """The speed panel a row ran: the one it records, else (an older row) settings.panel.legacy.name."""
+    return row.get("panel") or PANEL["legacy"]["name"]
 
 
 def row_efforts(row):
@@ -1719,7 +1727,7 @@ def row_efforts(row):
 def effort_label(row):
     """A row's panel effort as one label: a word as it stands, a dict as sorted w=e pairs, `default` for none sent."""
     e = row.get("panel_effort")
-    e = PANEL["legacy_efforts"] if e is None else e
+    e = PANEL["legacy"]["panel_effort"] if e is None else e
     return e if isinstance(e, str) else " ".join(f"{w}={x or 'default'}" for w, x in sorted(e.items()))
 
 
@@ -2065,7 +2073,7 @@ def series(row):
     commit to name."""
     prov = row.get("prov") or {}
     return {"model": pack_of(row), "release": row_engine(row), "build": build_of((row.get("cfg") or {}).get("argv")),
-            "panel": row.get("panel") or PANEL["name"], "effort": effort_label(row),
+            "panel": panel_of(row), "effort": effort_label(row),
             "harness": None if prov.get("harness_dirty") else prov.get("harness")}
 
 
@@ -2093,7 +2101,7 @@ def outside_series(r, key):
     b = build_of((r.get("cfg") or {}).get("argv"))
     if "build" in key and b not in key["build"]:
         return f"build {b or 'unknown'}, not {' or '.join(key['build'])}"
-    p = r.get("panel") or PANEL["name"]
+    p = panel_of(r)
     if "panel" in key and p not in key["panel"]:
         return f"panel {p}, not {' or '.join(key['panel'])}"
     if "effort" in key and row_efforts(r) not in [efforts_of(parse_label(e)) for e in key["effort"]]:
@@ -2174,7 +2182,7 @@ def compare(args):
         print("the arms asked the low-effort workloads at different efforts, which time different text from "
               "mlx-serve 26.12.1 (#1400): their metrics are left out")
     skip.update({m: "not comparable: the arms asked it at different efforts" for w in differ for m in METRICS_OF[w]})
-    panels = sorted({r.get("panel") or PANEL["name"] for r in rows})
+    panels = sorted({panel_of(r) for r in rows})
     if len(panels) > 1:
         skip.update({m: "not comparable: the arms ran different panels" for m, _ in METRICS})
         print(f"the arms ran different panels ({', '.join(panels)}): no metric compares")

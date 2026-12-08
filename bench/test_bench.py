@@ -55,7 +55,8 @@ def inkling_settings():
     """An Inkling-like model's settings: DFlash, no effort list, legacy rows at `none`, its own text bars."""
     return {"model": "inkling", "port": 8001, "bin": "~/builds/26.12.2-a/mlx-serve", "pack": "~/models/Pack-8bit",
             "src": "~/src", "reference": None, "python": {"mlxlm": None, "tokenizer": "~/venv/bin/python", "mlx": None},
-            "panel": {"name": "ink-1", "efforts": dict(WL), "legacy_efforts": "none",
+            "panel": {"name": "ink-1", "efforts": dict(WL),
+                      "legacy": {"name": "ink-1", "panel_effort": "none", "efforts": dict(WL)},
                       "edits": {"commit": None, "files": [["scripts/lib.sh", "stop_job", "halt_job"]]},
                       "corpus": {"gate": {"from": "repo", "commit": "754d87d", "files": ["README.md"]},
                                  "grow": {"commit": "2fe9be8"},
@@ -92,7 +93,8 @@ def qwen4_settings():
              text_bar_one={"greedy": [0.75, 0.35], "t1": [1.6, 0.5], "edit": [5.25, 1.5], "think": [1.5, 0.3],
                            "thinkdef": [2.3, 0.75]},
              judge_qualified=["medium", "0" * 64])
-    s["panel"] = {**s["panel"], "name": "qwen4-1", "efforts": q, "legacy_efforts": dict(q),
+    s["panel"] = {**s["panel"], "name": "qwen4-1", "efforts": q,
+                  "legacy": {"name": "qwen4-1", "panel_effort": dict(q), "efforts": dict(q)},
                   "corpus": {"gate": {"from": "src", "commit": None, "files": ["README.md"]}, "grow": {"commit": None},
                              "kld": {"commit": None, "patches": None}}}
     s["gates"] = {"bounds_provisional": True, "graded": ["none", "low"], "followtools": "high",
@@ -596,6 +598,28 @@ class InklingCompare(unittest.TestCase):
         self.assertIn("not comparable: the arms asked it at different efforts", line_of(out, "greedy_med"))
         self.assertIn("(legacy: no sha256)", out)
         self.assertIn("NOISE OUT OF SERIES: old: engine unknown, not 26.12.2", line_of(out, "plain_step_ms"))
+
+    def test_a_new_panel_does_not_relabel_old_rows(self):
+        """Old rows read through settings.panel.legacy, which never changes with the panel: after panel.name and
+        panel.efforts change, a row with no panel, a row with a word and a row with none keep the panel and the
+        per-workload efforts they ran, and their noise series; a new row (a dict) reads as it recorded."""
+        word = make_row("word", "2026-12-01 10:00:00", effort="minimal")
+        bare = make_row("bare", "2026-11-20 10:00:00")
+        new = make_row("new", "2026-12-08 10:00:00", effort=dict(WL), panel="ink-1")
+        use(inkling_settings(), inkling_noise())
+        before = [(b.panel_of(r), b.row_efforts(r), b.series(r), b.outside_series(r, b.NOISE_SERIES[0]["key"]))
+                  for r in (word, bare, new)]
+        s = inkling_settings()
+        s["panel"]["name"] = "ink-2"
+        s["panel"]["efforts"] = {**WL, "think": "high", "thinkdef": "low", "prefill": "minimal"}
+        use(s, inkling_noise())
+        after = [(b.panel_of(r), b.row_efforts(r), b.series(r), b.outside_series(r, b.NOISE_SERIES[0]["key"]))
+                 for r in (word, bare, new)]
+        self.assertEqual(before, after)
+        self.assertEqual(b.row_efforts(word)["think"], "medium")
+        self.assertEqual(b.row_efforts(bare)["greedy"], "none")
+        self.assertEqual(b.panel_of(bare), "ink-1")
+        self.assertEqual(b.panel_of(make_row("x", "2026-12-08 10:00:00", panel="ink-2")), "ink-2")
 
     def test_effort_keys_match_by_expansion(self):
         use(inkling_settings(), inkling_noise())
