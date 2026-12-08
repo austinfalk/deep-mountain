@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check the default-model comparison in docs/default-model.md against both models' ledgers, read where the bench keeps
-them (~/.mlx-serve/bench/MODEL/ledger.jsonl). docs/default-model.md says what it checks.
+them (~/.deep-mountain/bench/MODEL/ledger.jsonl). docs/default-model.md says what it checks.
 
   python3 scripts/check-default-model.py --repo inkling=PATH --repo qwen4=PATH [--ledger MODEL=FILE] [--doc FILE]
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 DM = Path(__file__).resolve().parent.parent  # the deep-mountain checkout this script runs from
 DOC = DM / "docs" / "default-model.md"
-LEDGER = "~/.mlx-serve/bench/{model}/ledger.jsonl"  # the bench's results folder for each model, outside every checkout
+LEDGER = "~/.deep-mountain/bench/{model}/ledger.jsonl"  # the bench's results folder for each model, outside every checkout
 MODELS = ("inkling", "qwen4")
 COLUMNS = ["model", "role", "metric", "unit", "value", "build", "pack", "effort", "harness", "n", "window", "config"]
 PREFILL = ("p3k", "p10k", "p30k")

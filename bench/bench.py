@@ -5,7 +5,7 @@ which stops the production server first, holds the GPU lock and restores product
 
   python3 deep-mountain/bench/bench.py CMD ...      (`bench.py` below)
 
-  bench.py where              the results folder: $BENCH_OUT, else ~/.mlx-serve/bench/SERIES (recipe.json bench.series)
+  bench.py where              the results folder: $BENCH_OUT, else ~/.deep-mountain/bench/SERIES (recipe.json bench.series)
   bench.py run CONFIG         speed workloads; one line in the results folder's ledger.jsonl
   bench.py warm CONFIG        the same panel, unscored: no ledger row
   bench.py gates CONFIG       follow-ups, OpenCode-shaped follow-ups, long sessions, needles, odd characters in
@@ -437,8 +437,13 @@ def model_repo():
 
 def results_home(series, env=os.environ):
     """The one place the results home is computed: every result, log and corpus of a series, outside the checkouts."""
-    out = env.get("BENCH_OUT") or (series and f"~/.mlx-serve/bench/{series}")
+    out = env.get("BENCH_OUT") or (series and f"~/.deep-mountain/bench/{series}")
     return Path(out).expanduser() if out else None
+
+
+def old_home(series):
+    """Where a series' results lived before ~/.deep-mountain: bench/migrate-home.sh moves them and leaves a link."""
+    return Path(f"~/.mlx-serve/bench/{series}").expanduser() if series else None
 
 
 def read_model(repo):
@@ -758,14 +763,25 @@ def comm(pid):
 
 
 def own_pidfile():
-    """The pidfile of this checkout's server: OUT's, or, in a model repo not yet migrated, the one its bench/out holds
-    from a serve started before results moved to OUT."""
+    """The pidfile of this checkout's server: OUT's, or, before a migration, the one a serve started before results
+    moved to OUT left in the checkout's bench/out or the series' old home."""
     legacy = LEGACY_OUT / "server.pid"
     if PIDFILE is None:  # recipe.json names no series and BENCH_OUT is unset: OUT's pidfile cannot be found
         log("no results home (recipe.json names no bench.series, and BENCH_OUT is unset): stop reads only "
             f"{legacy}. Run it as BENCH_OUT=HOME python3 deep-mountain/bench/bench.py stop")
         return legacy
-    return legacy if not PIDFILE.exists() and not LEGACY_OUT.is_symlink() and legacy.exists() else PIDFILE
+    if PIDFILE.exists():
+        return PIDFILE
+    return next((p for p in old_pidfiles() if p.exists()), PIDFILE)
+
+
+def old_pidfiles():
+    """Where a serve started before results moved to OUT left its pidfile: the checkout's bench/out and the series'
+    old home, while either is still a folder of its own."""
+    bench = RECIPE.get("bench") if isinstance(RECIPE.get("bench"), dict) else {}
+    home = results_home(bench.get("series"), env={})
+    old = old_home(bench.get("series")) if home is not None and OUT.resolve() == home.resolve() else None
+    return [d / "server.pid" for d in (LEGACY_OUT, old) if d is not None and not d.is_symlink()]
 
 
 def stop():
@@ -832,7 +848,7 @@ def lock_is_ours():
     """This checkout's lock, held by this process or by none: a live holder (a kldref, a probe, or a serve still
     booting in another process) is never ours, even in this checkout."""
     m = lock_marker()
-    return (bool(m) and m[0] in (str(PIDFILE), str(LEGACY_OUT / "server.pid"))
+    return (bool(m) and m[0] in [str(PIDFILE), str(LEGACY_OUT / "server.pid")] + [str(p) for p in old_pidfiles()]
             and (m[1] is None or m[1] == os.getpid() or not alive(m[1])))
 
 
@@ -844,7 +860,8 @@ def give_back_lock():
 
 
 def holder():
-    """(what, pid, where) of the lock's holder from the marker it wrote: window.sh, refusal-judge.py or bench.py;
+    """(what, pid, where) of the lock's holder from the marker it wrote: window.sh, refusal-judge.py, bench.py or
+    migrate-home.sh;
     (None, None, None) for a lock with no marker; None when nothing holds the lock."""
     if not LOCK.exists():
         return None
@@ -857,6 +874,9 @@ def holder():
     m = lock_marker()
     if m:
         return "bench.py", m[1], m[2] or f"the checkout with {m[0]}"
+    h = (LOCK / "migrate-home").read_text().split("\n") if (LOCK / "migrate-home").is_file() else []
+    if h and h[0].isdigit():
+        return "migrate-home.sh", int(h[0]), h[1] if len(h) > 1 else "?"
     return None, None, None
 
 
@@ -869,8 +889,8 @@ def held():
                 + ("; wait for it to end" if alive(pid) else
                    f", which no longer runs. Run `python3 deep-mountain/bench/bench.py stop` in that checkout, then "
                    f"rm -r {LOCK}"))
-    if what == "refusal-judge.py":
-        return (f"another GPU job holds {LOCK}: refusal-judge.py pid {pid} in {where}"
+    if what in ("refusal-judge.py", "migrate-home.sh"):
+        return (f"another GPU job holds {LOCK}: {what} pid {pid} in {where}"
                 + ("; wait for it to end" if alive(pid) else f", which no longer runs. rm -r {LOCK}"))
     if what == "bench.py" and pid is not None and alive(pid):
         return (f"another GPU job holds {LOCK}: bench.py pid {pid} (a serve, probe or kldref) in {where}. "
@@ -3426,10 +3446,9 @@ def check(args):
 
 
 def unmigrated(cmd, args):
-    """Why this model repo cannot use OUT yet, or None: its own bench/out still holds results that OUT lacks, so a
-    command that reads OUT's ledger, or writes a result, would split the series."""
-    if LEGACY_OUT is None or LEGACY_OUT.is_symlink() or not LEGACY_OUT.is_dir():
-        return None  # with no bench/out of its own, nothing is split
+    """Why this model repo cannot use OUT yet, or None: the series' old home (~/.mlx-serve/bench/SERIES) or the
+    checkout's own bench/out still holds results that OUT lacks, so a command that reads OUT's ledger, or writes a
+    result, would split the series."""
     bench = RECIPE.get("bench") if isinstance(RECIPE.get("bench"), dict) else {}
     home = results_home(bench.get("series"), env={})
     if OUT is None or home is None or OUT.resolve() != home.resolve():
@@ -3440,6 +3459,15 @@ def unmigrated(cmd, args):
     if cmd == "check" and (not steps or args == ["held"]):  # steps go to a window, which writes results
         return None
     if cmd in ("compare", "noise") and args[:1] == ["--ledger"]:
+        return None
+    old = old_home(bench.get("series"))
+    if old is not None and old.is_symlink() and old.resolve() != OUT.resolve():
+        return f"{old} links to {old.resolve()}, not to {OUT}: fix the link by hand"
+    if old is not None and old.is_dir() and not old.is_symlink():
+        return (f"{old} still holds this series' results, and results now live in {OUT}: once no window runs, move "
+                f"them with sh deep-mountain/bench/migrate-home.sh (deep-mountain/bench/README.md, \"Where results "
+                f"live\")")
+    if LEGACY_OUT is None or LEGACY_OUT.is_symlink() or not LEGACY_OUT.is_dir():
         return None
     return (f"{LEGACY_OUT} still holds this checkout's results, and results now live in {OUT}: once no window "
             f"runs, move them with sh deep-mountain/bench/migrate-out.sh (deep-mountain/bench/README.md, \"Where "
@@ -3461,6 +3489,9 @@ if __name__ == "__main__":
     if cmd == "where":
         if OUT is None:
             sys.exit(NO_REPO)
+        why = unmigrated("refusals", [])  # what `where` is read for writes to OUT: say before it splits the series
+        if why:
+            print(f"warning: {why}", file=sys.stderr)
         print(OUT)
         sys.exit()
     if REPO is None:

@@ -711,14 +711,14 @@ class Calibrate(Case):
         self.assertEqual(sorted(p.name for p in self.dir.rglob("refusal-judge-calibration-*")), names)
 
     def test_without_bench_out_the_default_is_the_series_folder(self):
-        """With no BENCH_OUT, the default file is in ~/.mlx-serve/bench/SERIES, the series the model repo's recipe.json
+        """With no BENCH_OUT, the default file is in ~/.deep-mountain/bench/SERIES, the series the model repo's recipe.json
         names (HOME here a folder of the test's own)."""
         with mock.patch.dict(os.environ, {"HOME": str(self.dir / "user")}):
             del os.environ["BENCH_OUT"]
             bench.use(self.repo)
             code, _, err = self.main("calibrate", "--effort", "medium", judges=Judges())
         self.assertEqual(code, 0, err)
-        home = self.dir / "user" / ".mlx-serve" / "bench" / "fixture"
+        home = self.dir / "user" / ".deep-mountain" / "bench" / "fixture"
         self.assertEqual(sorted(str(p.relative_to(self.dir)) for p in self.dir.rglob("refusal-judge-calibration-*")),
                          [str((home / n).relative_to(self.dir)) for n in ("refusal-judge-calibration-holdout.jsonl",
                                                                          "refusal-judge-calibration-holdout.summary.txt")])

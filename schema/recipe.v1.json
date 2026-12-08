@@ -112,7 +112,7 @@
       "required": ["series", "noise", "settings"],
       "additionalProperties": false,
       "properties": {
-        "series": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The results folder, ~/.mlx-serve/bench/<series>"},
+        "series": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The results folder, ~/.deep-mountain/bench/<series>"},
         "noise": {"$ref": "#/$defs/relpath"},
         "settings": {"$ref": "#/$defs/relpath", "description": "What the bench harness needs to know of this model: its panel, gates and paths"}
       }

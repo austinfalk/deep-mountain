@@ -154,7 +154,7 @@ class Check(unittest.TestCase):
             finally:
                 cdm.LEDGER = old
             self.assertIn("no THINKDEF and PREFILL_CHARS in bench/bench.py at abc123def456", out.getvalue())
-            self.assertEqual(old, "~/.mlx-serve/bench/{model}/ledger.jsonl")
+            self.assertEqual(old, "~/.deep-mountain/bench/{model}/ledger.jsonl")
 
 
 def git_repo(path, files):

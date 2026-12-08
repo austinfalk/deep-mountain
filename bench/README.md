@@ -585,11 +585,26 @@ which you run once in a window.
 
 Results, logs, outputs and the corpus from every checkout of a model go to
 one folder outside the repo, the results home: `$BENCH_OUT`, else
-`~/.mlx-serve/bench/SERIES`, SERIES the recipe's `bench.series`
+`~/.deep-mountain/bench/SERIES`, SERIES the recipe's `bench.series`
 (`python3 deep-mountain/bench/bench.py where`). A worktree removed takes no
 ledger with it, and two checkouts write one ledger. Never commit results.
 
-A model repo checkout from before this kept results in its own
+Results lived in `~/.mlx-serve/bench/SERIES` before. While that folder
+is still a folder, not a link, `bench.py` refuses the same commands as
+below. Move it once for each model, when no window runs, from the model
+repo's top level with `BENCH_OUT` unset:
+`sh deep-mountain/bench/migrate-home.sh`. It takes the GPU lock, moves the
+folder to `~/.deep-mountain/bench/SERIES`, leaves a link at the old path
+(so a checkout's `bench/out` link still reads the same files), and counts
+the ledger's rows and the files before and after, through both paths. It
+refuses while the lock is held, when the new home already holds files, and
+when the new home is a link. Run again, it changes nothing, or adds the
+link when a run stopped between the move and the link. Until it has run,
+`corpus.py` and `refusal-judge.py calibrate` refuse too, and `where` warns
+on stderr, since each writes to the new home. Run it before
+`migrate-out.sh`, which refuses until it has.
+
+A model repo checkout from before that kept results in its own
 `bench/out/`. While one does, `bench.py` refuses every command that reads
 the ledger or writes a result in the results home (a `BENCH_OUT` naming it
 included), except `where`, `stop`, `plan`, `check` with no steps or

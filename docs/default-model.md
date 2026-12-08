@@ -77,7 +77,7 @@ metric.
     python3 scripts/check-default-model.py --repo inkling=PATH --repo qwen4=PATH
 
 `PATH` is each model repo's checkout. Its ledger is
-`~/.mlx-serve/bench/MODEL/ledger.jsonl`, the bench's results folder,
+`~/.deep-mountain/bench/MODEL/ledger.jsonl`, the bench's results folder,
 unless `--ledger MODEL=FILE` names another. The check reads
 `THINKDEF` and `PREFILL_CHARS` from `bench/bench.py` at the rows'
 harness commit: in the deep-mountain checkout the script runs from

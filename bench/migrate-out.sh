@@ -8,7 +8,9 @@
 #
 # Run it from the model repo's top level. It refuses while a window or another
 # GPU job holds the lock (a window writes to bench/out), and when the results
-# home already holds files: then merge by hand. Run again, it changes nothing.
+# home already holds files: then merge by hand. Run migrate-home.sh first:
+# it refuses once this has put files in the results home. Run again, this
+# changes nothing.
 set -eu
 H=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=bench/lib.sh
@@ -22,7 +24,16 @@ cd "$R/bench" || {
 	echo "no bench/ in $R"
 	exit 1
 }
-out=$(python3 "$H/bench.py" where)
+# Quiet: where's warning names this script. On a failure, run it again to show why.
+out=$(python3 "$H/bench.py" where 2>/dev/null) || {
+	python3 "$H/bench.py" where >/dev/null
+	exit 1
+}
+old=$HOME/.mlx-serve/bench/$(basename "$out")
+if [ -z "${BENCH_OUT:-}" ] && [ -d "$old" ] && [ ! -L "$old" ]; then
+	echo "$old still holds this series' results: run sh deep-mountain/bench/migrate-home.sh first"
+	exit 1
+fi
 [ ! -L "$out" ] || {
 	echo "$out is itself a link: point BENCH_OUT at the folder it names"
 	exit 1

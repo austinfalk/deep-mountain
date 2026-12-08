@@ -376,15 +376,15 @@ def alive(pid: int) -> bool:
 
 
 def held() -> str:
-    """Who holds the lock and what to do, from the markers window.sh, bench.py and this script write."""
+    """Who holds the lock and what to do, from the markers window.sh, bench.py, migrate-home.sh and this script write."""
     def marker(name):
         p = LOCK / name
         return p.read_text().split("\n") if p.is_file() else None
 
-    for name in ("window", MARK):  # pid, then checkout
+    for name in ("window", MARK, "migrate-home"):  # pid, then checkout
         m = marker(name)
         if m and m[0].isdigit():
-            what = "window.sh" if name == "window" else name
+            what = {"window": "window.sh", "migrate-home": "migrate-home.sh"}.get(name, name)
             where = m[1] if len(m) > 1 else "?"
             if alive(int(m[0])):
                 return f"{what} pid {m[0]} in {where}: wait for it to end"
@@ -814,6 +814,9 @@ def main(argv=None, load_judge=load_mlx_judge) -> int:
         if args.mode != "fetch" and (bench.REPO is None or bench.OUT is None):
             raise refusals.CannotRun("no model repo whose recipe.json names its bench series: run from a model "
                                      "repo's top level, or set DEEP_MOUNTAIN_REPO")
+        why = bench.unmigrated("refusal-judge", []) if args.mode == "calibrate" and not args.out else None
+        if why:
+            raise refusals.CannotRun(why)
         if args.mode == "fetch":
             for name in JUDGE_FILES:
                 ensure(JUDGE_URL + name, JUDGE_FILES[name], judge_dir / name)
