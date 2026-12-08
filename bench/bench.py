@@ -2846,8 +2846,10 @@ def kld_compare(ref, name, engines=None):
                  "NAME_BUILD")
     shas = [json.loads(f.read_text()).get("bin_sha256") if f.is_file() else None
             for f in (OUT / "kld" / f"{n}.prov.json" for n in (ref, name))]
-    why = [w for e in sorted(set(builds)) for w in [instrument_missing(OUT, e, [s for s, b in zip(shas, builds)
-                                                                                 if b == e])] if w]
+    # A capture with no sha256 (from before kld wrote it, named by --engine) is legacy, as a ledger row with none is.
+    why = [w for e in sorted(set(builds))
+           for w in [instrument_missing(OUT, e, [s for s, b in zip(shas, builds) if b == e],
+                                        legacy=not all(s for s, b in zip(shas, builds) if b == e))] if w]
     if why:
         sys.exit("NO VERDICT: " + "; ".join(why))
     got = {}
@@ -3103,7 +3105,14 @@ def instrument_from(args):
            "greedy_repeat": {"config": name, "runs": len(runs), "prompts": len(GREEDY), "identical": len(same),
                              "differ": [i for i in range(len(GREEDY)) if i not in same]}}
     (OUT / "instrument").mkdir(exist_ok=True)
-    (OUT / "instrument" / f"{eng}.json").write_text(json.dumps(row, indent=1) + "\n")
+    old = OUT / "instrument" / f"{eng}.json"
+    try:  # a hand-set "legacy": true stays while the check is of the same binary
+        prev = json.loads(old.read_text())
+        if prev.get("legacy") is True and prev.get("bin_sha256") == sha:
+            row["legacy"] = True
+    except (OSError, ValueError, AttributeError):
+        pass
+    old.write_text(json.dumps(row, indent=1) + "\n")
     print(instrument_line(OUT, eng))
 
 

@@ -1733,6 +1733,15 @@ class Kld(unittest.TestCase):
         self.assertFalse(got["kld"]["builds_recorded"])
         self.assertIsNone(b.instrument_missing(self.d, "26.12.1-stock", ["abc"]))
         self.assertIn("greedy 5/6 prompts repeat over 2 runs (reported, not gated)", out.getvalue())
+        p = self.d / "instrument" / "26.12.1-stock.json"
+        p.write_text(json.dumps({**got, "legacy": True}))  # marked by hand: a new check of the same binary keeps it
+        with contextlib.redirect_stdout(io.StringIO()):
+            b.instrument_from(["nomtp", "aa1", "aa2", "c128"])
+        self.assertIs(json.loads(p.read_text()).get("legacy"), True)
+        p.write_text(json.dumps({**got, "legacy": True, "bin_sha256": "other"}))  # of another binary: dropped
+        with contextlib.redirect_stdout(io.StringIO()):
+            b.instrument_from(["nomtp", "aa1", "aa2", "c128"])
+        self.assertNotIn("legacy", json.loads(p.read_text()))
         def refuse(*args):
             with self.assertRaises(SystemExit) as e:
                 b.instrument_from(list(args or ["nomtp", "aa1", "aa2", "c128"]))
@@ -1769,6 +1778,10 @@ class Kld(unittest.TestCase):
                 (self.d / "kld" / f"{n}.{part}.json").write_text(cap())
         write_instrument(self.d, bin_sha256="abc")
         builds = ["26.12.1-stock"] * 2
+        with self.assertRaises(SystemExit) as e:  # captures with no sha256, named by --engine, are legacy
+            b.kld_compare("control", "cand", builds)
+        self.assertIn("legacy", str(e.exception))
+        write_instrument(self.d, bin_sha256="abc", legacy=True)
         with contextlib.redirect_stdout(io.StringIO()):
             b.kld_compare("control", "cand", builds)
         self.assertEqual((self.d / "kld" / "compared.log").read_text().splitlines(),

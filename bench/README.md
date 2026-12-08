@@ -211,7 +211,10 @@ check covers such rows only when its file says `"legacy": true`: add that
 key by hand, and only when you know the folder still holds the binary the
 rows ran (its build log, or no rebuild since). `compare` then marks the
 instrument line `(legacy: no sha256)`. Without it, those rows get no
-verdict, as neither older harness gave them one.
+verdict, as neither older harness gave them one. The same holds for a
+`kldcompare` capture that records no sha256 (one named with `--engine`).
+A new check of the same binary keeps the mark; a check of another binary
+drops it.
 
 ### Accuracy
 
