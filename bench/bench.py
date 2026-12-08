@@ -5,7 +5,7 @@ which stops the production server first, holds the GPU lock and restores product
 
   python3 deep-mountain/bench/bench.py CMD ...      (`bench.py` below)
 
-  bench.py where              the results folder: $BENCH_OUT, else ~/.mlx-serve/bench/SERIES (recipe.json bench.series)
+  bench.py where              the results folder: $BENCH_OUT, else ~/.deep-mountain/bench/SERIES (recipe.json bench.series)
   bench.py run CONFIG         speed workloads; one line in the results folder's ledger.jsonl
   bench.py warm CONFIG        the same panel, unscored: no ledger row
   bench.py gates CONFIG       follow-ups, OpenCode-shaped follow-ups, long sessions, needles, odd characters in
@@ -437,8 +437,13 @@ def model_repo():
 
 def results_home(series, env=os.environ):
     """The one place the results home is computed: every result, log and corpus of a series, outside the checkouts."""
-    out = env.get("BENCH_OUT") or (series and f"~/.mlx-serve/bench/{series}")
+    out = env.get("BENCH_OUT") or (series and f"~/.deep-mountain/bench/{series}")
     return Path(out).expanduser() if out else None
+
+
+def old_home(series):
+    """Where a series' results lived before ~/.deep-mountain: bench/migrate-home.sh moves them and leaves a link."""
+    return Path(f"~/.mlx-serve/bench/{series}").expanduser() if series else None
 
 
 def read_model(repo):
@@ -3426,10 +3431,9 @@ def check(args):
 
 
 def unmigrated(cmd, args):
-    """Why this model repo cannot use OUT yet, or None: its own bench/out still holds results that OUT lacks, so a
-    command that reads OUT's ledger, or writes a result, would split the series."""
-    if LEGACY_OUT is None or LEGACY_OUT.is_symlink() or not LEGACY_OUT.is_dir():
-        return None  # with no bench/out of its own, nothing is split
+    """Why this model repo cannot use OUT yet, or None: the series' old home (~/.mlx-serve/bench/SERIES) or the
+    checkout's own bench/out still holds results that OUT lacks, so a command that reads OUT's ledger, or writes a
+    result, would split the series."""
     bench = RECIPE.get("bench") if isinstance(RECIPE.get("bench"), dict) else {}
     home = results_home(bench.get("series"), env={})
     if OUT is None or home is None or OUT.resolve() != home.resolve():
@@ -3440,6 +3444,13 @@ def unmigrated(cmd, args):
     if cmd == "check" and (not steps or args == ["held"]):  # steps go to a window, which writes results
         return None
     if cmd in ("compare", "noise") and args[:1] == ["--ledger"]:
+        return None
+    old = old_home(bench.get("series"))
+    if old is not None and old.is_dir() and not old.is_symlink():
+        return (f"{old} still holds this series' results, and results now live in {OUT}: once no window runs, move "
+                f"them with sh deep-mountain/bench/migrate-home.sh (deep-mountain/bench/README.md, \"Where results "
+                f"live\")")
+    if LEGACY_OUT is None or LEGACY_OUT.is_symlink() or not LEGACY_OUT.is_dir():
         return None
     return (f"{LEGACY_OUT} still holds this checkout's results, and results now live in {OUT}: once no window "
             f"runs, move them with sh deep-mountain/bench/migrate-out.sh (deep-mountain/bench/README.md, \"Where "

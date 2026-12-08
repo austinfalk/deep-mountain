@@ -455,7 +455,8 @@ class NoModelRepo(unittest.TestCase):
 
     def test_results_home(self):
         self.assertEqual(b.results_home("x", env={"BENCH_OUT": "/tmp/o"}), Path("/tmp/o"))
-        self.assertEqual(b.results_home("x", env={}), Path("~/.mlx-serve/bench/x").expanduser())
+        self.assertEqual(b.results_home("x", env={}), Path("~/.deep-mountain/bench/x").expanduser())
+        self.assertEqual(b.old_home("x"), Path("~/.mlx-serve/bench/x").expanduser())
         self.assertIsNone(b.results_home(None, env={}))
 
     def test_shared_constants_stay_plain_assignments(self):
@@ -1058,7 +1059,7 @@ class Steps(unittest.TestCase):
         home = Path(tempfile.mkdtemp(dir=TMP.name))
         with unittest.mock.patch.dict(os.environ, {"HOME": str(home)}):
             shared = b.results_home(b.RECIPE["bench"]["series"], env={})
-            self.assertEqual(shared, home / ".mlx-serve" / "bench" / "fixture")
+            self.assertEqual(shared, home / ".deep-mountain" / "bench" / "fixture")
             t = Path(tempfile.mkdtemp(dir=TMP.name))
             patch(self, LEGACY_OUT=t / "out", OUT=shared)
             self.assertIsNone(b.unmigrated("run", []))  # no bench/out of its own
@@ -1073,6 +1074,17 @@ class Steps(unittest.TestCase):
             b.OUT = t / "own"
             self.assertIsNone(b.unmigrated("run", []))
             b.OUT = shared
+            b.LEGACY_OUT.rmdir()
+            old = home / ".mlx-serve" / "bench" / "fixture"
+            old.mkdir(parents=True)  # the series' old home, not yet moved
+            self.assertIn("sh deep-mountain/bench/migrate-home.sh", b.unmigrated("run", []))
+            self.assertIn("migrate-home.sh", b.unmigrated("check", ["control.json"]))
+            for cmd, args in (("stop", []), ("where", []), ("check", [])):
+                self.assertIsNone(b.unmigrated(cmd, args), cmd)
+            old.rmdir()
+            shared.mkdir(parents=True)
+            old.symlink_to(shared)  # migrated: a link back
+            self.assertIsNone(b.unmigrated("run", []))
             (t / "link").symlink_to(t)
             b.LEGACY_OUT = t / "link"
             self.assertIsNone(b.unmigrated("run", []))
@@ -1081,7 +1093,7 @@ class Steps(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("migrate-out.sh", r.stderr)
         r = bench_cli("where", env={"DEEP_MOUNTAIN_REPO": str(b.REPO)})
-        self.assertEqual(r.stdout.strip(), str(HOME / ".mlx-serve" / "bench" / "fixture"))
+        self.assertEqual(r.stdout.strip(), str(HOME / ".deep-mountain" / "bench" / "fixture"))
 
     def test_check_with_steps_refuses_an_unmigrated_repo(self):
         """window.sh checks its steps before it stops production: in a model repo whose own bench/out still holds

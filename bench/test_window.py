@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the bench's shell scripts: window.sh's order of work, migrate-out.sh, build.sh and watch.sh. Each runs
+"""Tests for the bench's shell scripts: window.sh's order of work, migrate-out.sh, migrate-home.sh, build.sh and watch.sh. Each runs
 from a copy in a fixture model repo that holds a copy of this checkout as a submodule, with a temporary HOME (so a
 temporary ~/.mlx-serve), real git, a stand-in bench.py, and launchctl, pgrep, curl, gh and the macOS build tools stood
 in for. No server, no GPU, no network, standard library only.
@@ -10,7 +10,7 @@ import hashlib, io, json, os, re, shutil, signal, subprocess, sys, tarfile, temp
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SCRIPTS = ("lib.sh", "window.sh", "migrate-out.sh", "build.sh", "watch.sh")
+SCRIPTS = ("lib.sh", "window.sh", "migrate-out.sh", "migrate-home.sh", "build.sh", "watch.sh")
 
 
 # window.sh refuses a checkout in a temporary folder, so the fixtures go under ~/.cache, outside this checkout; each
@@ -19,7 +19,7 @@ TEST_DIR = Path.home() / ".cache" / "deep-mountain-window-tests"
 TEST_DIR.mkdir(parents=True, exist_ok=True)
 
 # A stand-in for bench.py: it logs each call with whether the GPU lock is held, and the model repo it was given.
-# where prints BENCH_OUT or the recipe's series under ~/.mlx-serve/bench; check prints its steps back; with
+# where prints BENCH_OUT or the recipe's series under ~/.deep-mountain/bench; check prints its steps back; with
 # STATE/slowstep a step records its pid and runs until killed, and the step STATE/failstep names fails.
 FAKE_BENCH = r'''import json, os, sys, time
 from pathlib import Path
@@ -33,7 +33,7 @@ if cmd == "where":
     if (state / "nowhere").exists():
         sys.exit("no model repo: set DEEP_MOUNTAIN_REPO")
     series = json.loads((Path(os.environ["DEEP_MOUNTAIN_REPO"]) / "recipe.json").read_text())["bench"]["series"]
-    print(os.environ.get("BENCH_OUT") or home / ".mlx-serve" / "bench" / series)
+    print(os.environ.get("BENCH_OUT") or home / ".deep-mountain" / "bench" / series)
 elif cmd == "check":
     (state / "check-args").write_text("\n".join(args))
     if (state / "badstep").exists():
@@ -351,7 +351,7 @@ class Window(Fixture):
         (self.d / "state" / "window").write_text("not running")
         r, _ = self.detach()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        out = self.d / ".mlx-serve" / "bench" / "series1"
+        out = self.d / ".deep-mountain" / "bench" / "series1"
         self.assertIn(f"<key>BENCH_OUT</key><string>{out}</string>", self.plist())
         self.assertIn(f"<string>{out}/logs/window-t.log</string>", self.plist())
         self.assertIn(f"log {out}/logs/window-t.log", r.stdout)
@@ -475,7 +475,7 @@ class Window(Fixture):
 class MigrateOut(Fixture):
     """migrate-out.sh moves a model repo's own bench/out to the results home once, and links it back."""
     def out(self):
-        return self.d / ".mlx-serve" / "bench" / self.series
+        return self.d / ".deep-mountain" / "bench" / self.series
 
     def test_moves_bench_out_and_links_it_back(self):
         legacy = self.model / "bench" / "out"
@@ -524,9 +524,70 @@ class MigrateOut(Fixture):
         self.assertIn("bench/out links elsewhere than", r.stdout)
 
 
+class MigrateHome(Fixture):
+    """migrate-home.sh moves a series' results from ~/.mlx-serve/bench to ~/.deep-mountain/bench once, under the lock,
+    and links the old path to the new one."""
+    def homes(self):
+        return self.d / ".mlx-serve" / "bench" / self.series, self.d / ".deep-mountain" / "bench" / self.series
+
+    def old_results(self):
+        old, _ = self.homes()
+        (old / "kld").mkdir(parents=True)
+        (old / "ledger.jsonl").write_text('{"name": "a"}\n{"name": "b"}\n')
+        (old / "kld" / "x.json").write_text("{}")
+        return old
+
+    def test_moves_the_results_and_links_the_old_path(self):
+        old = self.old_results()
+        os.symlink(old, self.model / "bench" / "out")  # a checkout migrated by migrate-out.sh before
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        _, new = self.homes()
+        self.assertIn("before: 2 rows, 2 files", r.stdout)
+        self.assertIn(f"after:  2 rows, 2 files in {new}, 2 rows, 2 files through the link at {old}", r.stdout)
+        self.assertTrue(old.is_symlink() and new.is_dir() and not new.is_symlink())
+        self.assertEqual((self.model / "bench" / "out" / "ledger.jsonl").read_text(), '{"name": "a"}\n{"name": "b"}\n')
+        self.assertFalse(self.lock.exists())  # freed
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"already migrated: {old} -> {new} (2 rows, 2 files)", r.stdout)
+
+    def test_refuses_under_the_lock_with_bench_out_or_when_the_new_home_holds_files(self):
+        old = self.old_results()
+        self.lock.mkdir(parents=True)
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the GPU lock is held", r.stdout)
+        self.assertTrue(self.lock.is_dir())  # not its lock: left alone
+        self.lock.rmdir()
+        r = subprocess.run(["sh", str(self.dm / "bench" / "migrate-home.sh")], cwd=self.model, capture_output=True,
+                           text=True, env=dict(self.env, BENCH_OUT=str(self.d / "x")))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("BENCH_OUT is set", r.stdout)
+        _, new = self.homes()
+        new.mkdir(parents=True)
+        (new / "ledger.jsonl").write_text("{}\n")
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("already holds files", r.stdout)
+        self.assertTrue(old.is_dir() and not old.is_symlink())
+
+    def test_nothing_to_migrate_and_a_link_elsewhere(self):
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("nothing to migrate", r.stdout)
+        old, _ = self.homes()
+        old.parent.mkdir(parents=True)
+        (self.d / "elsewhere").mkdir()
+        os.symlink(self.d / "elsewhere", old)
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is a link, but not to", r.stdout)
+
+
 class OneLock(unittest.TestCase):
     def test_every_script_names_the_one_lock(self):
-        """One GPU lock for the machine: lib.sh's LOCK, which window.sh, build.sh and migrate-out.sh take or test,
+        """One GPU lock for the machine: lib.sh's LOCK, which window.sh, build.sh, migrate-out.sh and migrate-home.sh take or test,
         and every Python script's LOCK name the same folder."""
         self.assertIn("\nLOCK=$HOME/.mlx-serve/window.lock\n", (HERE / "lib.sh").read_text())
         defines = {f.name: re.search(r"^LOCK = (.*)$", f.read_text(), re.M) for f in HERE.glob("*.py")}
