@@ -511,6 +511,13 @@ class Settings(unittest.TestCase):
         use(s, n)
         self.assertTrue(any("effort 'minimal' is not one of efforts" in p for p in b.PROBLEMS), b.PROBLEMS)
         self.assertTrue(any("series[1].noise.greedy_med: in series 0 too" in p for p in b.PROBLEMS), b.PROBLEMS)
+        s = qwen4_settings()
+        s["efforts"] = ["low", "high", "xhigh"]  # no "none", which the harness sends itself
+        s["panel"]["efforts"] = {w: "low" if e else e for w, e in s["panel"]["efforts"].items()}
+        s["gates"].update(graded=["low", "high"], needle={**s["gates"]["needle"], "effort": "low"})
+        use(s, qwen4_noise())
+        self.assertEqual(b.PROBLEMS, ["bench/settings.json.efforts must hold 'none', which the harness's unscored and "
+                                      "long-context requests send"])
 
     def test_watch_is_optional_and_checked(self):
         s = inkling_settings()
@@ -528,9 +535,12 @@ class Settings(unittest.TestCase):
         self.assertIn("watch.match is not a regex", " | ".join(b.PROBLEMS))
 
     def test_where_prints_the_results_home(self):
+        """`where` prints the results home alone on stdout; a model repo named by DEEP_MOUNTAIN_REPO is named on
+        stderr, so a run never reads another repo than it seems to without saying so."""
         repo = model_repo(inkling_settings(), inkling_noise())
         r = bench_cli("where", env={"DEEP_MOUNTAIN_REPO": str(repo), "BENCH_OUT": "/tmp/somewhere"})
         self.assertEqual(r.stdout.strip(), "/tmp/somewhere")
+        self.assertEqual(r.stderr, f"model repo {repo.resolve()} (DEEP_MOUNTAIN_REPO)\n")
 
 
 class Production(unittest.TestCase):

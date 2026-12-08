@@ -374,6 +374,8 @@ def settings_problems(s, where="settings"):
     if s["efforts"] is not None:
         errs += [f"{where}: effort {w!r} is not one of efforts ({', '.join(s['efforts'])})"
                  for w in dict.fromkeys(sent) if w is not None and w not in s["efforts"]]
+        if "none" not in s["efforts"]:  # the unscored hello, the long-context and grow gates and kvmem send it
+            errs.append(f"{where}.efforts must hold 'none', which the harness's unscored and long-context requests send")
     commits = [p["edits"]["commit"], *(c["commit"] for c in p["corpus"].values()),
                (p["corpus"]["kld"]["patches"] or {}).get("commit")]
     w = s.get("watch") or {}
@@ -882,8 +884,10 @@ def held():
 
 
 def held_by_another():
-    """The lock is held by a live process other than this one (`check held`): a window, a judge, another bench.py
-    or the server it started, or a holder that left no marker."""
+    """Whether the lock is held by another (`check held`): a live window.sh or refusal-judge.py; another checkout's or
+    process's bench.py marker whose bench.py or server still runs; or a lock with no marker, whose holder cannot be
+    checked and so counts as live. False when nothing holds it, or the marker is this checkout's and its holder is
+    this process or gone (lock_is_ours)."""
     h = holder()
     if h is None:
         return False
@@ -2907,8 +2911,6 @@ def kld_stats(ref, pack, what, echo=False):
 
 
 # mlx-serve prefills a logprob capture in chunks of at most 256 tokens (PROMPT_LOGPROBS_CHUNK,
-
-# mlx-serve prefills a logprob capture in chunks of at most 256 tokens (PROMPT_LOGPROBS_CHUNK,
 # src/engines/mlx/prefill_interleave.zig), so --prefill-chunk moves a KLD capture's math only under it.
 ECHO_CHUNK = 256
 BAND_CHUNK = 128  # the band capture's --prefill-chunk
@@ -3326,9 +3328,6 @@ def probe():
 
 # ---------------------------------------------------------------- the command line
 
-
-# ---------------------------------------------------------------- the command line
-
 def step(s):
     """Run one window step. Its config and recipe.json's launch hash are checked first, so a typo or a stale hash
     fails before the server starts."""
@@ -3448,6 +3447,8 @@ use(model_repo())
 
 if __name__ == "__main__":
     cmd, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else (None, [])
+    if os.environ.get("DEEP_MOUNTAIN_REPO"):  # not the repo it runs in: say which, on stderr, as `where` is read
+        print(f"model repo {REPO} (DEEP_MOUNTAIN_REPO)", file=sys.stderr)
     if cmd == "where":
         if OUT is None:
             sys.exit(NO_REPO)

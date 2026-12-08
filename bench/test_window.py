@@ -13,15 +13,9 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS = ("lib.sh", "window.sh", "migrate-out.sh", "build.sh", "watch.sh")
 
 
-def in_temp(path):
-    """Whether path is in a folder window.sh refuses as temporary."""
-    p = str(Path(path).resolve())
-    return any(p.startswith(str(Path(t).resolve()) + "/") for t in ("/tmp", "/var/folders", tempfile.gettempdir()))
-
-
-# window.sh refuses a checkout in a temporary folder, so the fixtures go beside this file, or, when this checkout is
-# itself in one, under ~/.cache.
-TEST_DIR = HERE if not in_temp(HERE) else Path.home() / ".cache" / "bench-window-tests"
+# window.sh refuses a checkout in a temporary folder, so the fixtures go under ~/.cache, outside this checkout; each
+# test removes its own.
+TEST_DIR = Path.home() / ".cache" / "deep-mountain-window-tests"
 TEST_DIR.mkdir(parents=True, exist_ok=True)
 
 # A stand-in for bench.py: it logs each call with whether the GPU lock is held, and the model repo it was given.
