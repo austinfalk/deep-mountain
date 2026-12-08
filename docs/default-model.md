@@ -36,7 +36,7 @@ only when all of these hold:
 | `build` | the folder of the server binary, such as `26.12.2-stock` |
 | `pack` | the folder of the model pack |
 | `effort` | the effort the workload sends: `default` (none sent) for every metric below |
-| `harness` | the harness commit the rows record, 12 characters |
+| `harness` | the harness commit the rows record, 12 characters: a deep-mountain commit for rows that record `harness_repo` `deep-mountain`, else one of the model repo, whose own `bench/` older rows ran |
 | `n` | how many ledger rows the median is over: 3 or more for `best`, 2 or more for `confirm` |
 | `window` | the window the rows ran in |
 | `config` | the config name the rows carry in the ledger |
@@ -78,11 +78,16 @@ metric.
 
 `PATH` is each model repo's checkout. Its ledger is
 `~/.mlx-serve/bench/MODEL/ledger.jsonl`, the bench's results folder,
-unless `--ledger MODEL=FILE` names another. It fails unless every
+unless `--ledger MODEL=FILE` names another. The check reads
+`THINKDEF` and `PREFILL_CHARS` from `bench/bench.py` at the rows'
+harness commit: in the deep-mountain checkout the script runs from
+when the rows ran deep-mountain's harness (`prov.harness_repo` is
+`deep-mountain`), else in the model repo's checkout. It fails unless every
 row meets the conditions above: the build, the unit, the effort and `n`;
 `n` ledger rows of that config, build, pack, harness and window (a row
 that records no window matches none), none void (flagged, or started
-above load 4) and none from a tree with uncommitted changes; their
+above load 4) and none from a tree with uncommitted changes (the
+harness's, or for deep-mountain's harness the model repo's); their
 median is `value`; a row that records its panel's efforts sent none;
 both models have `best` rows for each metric, on panels with the same
 prompts; and, for a metric whose `best` rows differ by less than the

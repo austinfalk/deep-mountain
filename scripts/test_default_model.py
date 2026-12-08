@@ -3,7 +3,7 @@
 
   python3 scripts/test_default_model.py
 """
-import contextlib, importlib.util, io, json, tempfile, unittest
+import contextlib, importlib.util, io, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -117,6 +117,9 @@ class Check(unittest.TestCase):
         self.assertTrue(any("value nan is not a number" in f for f in self.fails([{**BEST[0], "value": "nan"}, BEST[1]])))
         led = dict(LEDGERS, inkling=[{**r, "env0": {"load1": None}} for r in LEDGERS["inkling"]])
         self.assertEqual(self.fails(BEST, led), [])
+        led = dict(LEDGERS, qwen4=[{**r, "prov": {"harness": "abc123def456", "harness_repo": "deep-mountain",
+                                                  "repo_dirty": True}} for r in LEDGERS["qwen4"]])
+        self.assertTrue(any("uncommitted changes" in f for f in self.fails(BEST, led)))  # the model repo's tree
 
     def test_command(self):
         with tempfile.TemporaryDirectory() as t:
@@ -152,6 +155,63 @@ class Check(unittest.TestCase):
                 cdm.LEDGER = old
             self.assertIn("no THINKDEF and PREFILL_CHARS in bench/bench.py at abc123def456", out.getvalue())
             self.assertEqual(old, "~/.mlx-serve/bench/{model}/ledger.jsonl")
+
+
+def git_repo(path, files):
+    """A git repository at path holding files in one commit, made with no user or system git config; returns the
+    commit's first 12 characters."""
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+           "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+    for name, text in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text)
+    for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+        subprocess.run(["git", "-C", str(path), *cmd], env=env, check=True, capture_output=True)
+    return subprocess.run(["git", "-C", str(path), "rev-parse", "--short=12", "HEAD"], env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+class HarnessCheckout(unittest.TestCase):
+    """Rows of deep-mountain's harness name a deep-mountain commit; older rows one of their model repo. The check reads
+    bench/bench.py at each in its own repository: deep-mountain's in the checkout the script runs from."""
+
+    def run_check(self, prov_of):
+        """Runs a copy of the script from a made-up deep-mountain checkout, against made-up model repos and ledgers
+        whose rows record prov_of(model, commits); returns (exit code, output, commits)."""
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            script = (HERE / "check-default-model.py").read_text()
+            commits = {"deep-mountain": git_repo(d / "dm", {"bench/bench.py": SOURCE,
+                                                            "scripts/check-default-model.py": script})}
+            for m in cdm.MODELS:
+                commits[m] = git_repo(d / m, {"bench/bench.py": SOURCE, "README.md": m})
+            argv = []
+            for m in cdm.MODELS:
+                rows = [{**r, "prov": prov_of(m, commits)} for r in LEDGERS[m]]
+                (d / f"{m}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+                argv += ["--repo", f"{m}={d / m}", "--ledger", f"{m}={d / f'{m}.jsonl'}"]
+            best = [{**c, "harness": prov_of(c["model"], commits)["harness"]} for c in BEST]
+            (d / "doc.md").write_text("## The comparison\n\n" + HEAD + "".join(
+                "| " + " | ".join(c.values()) + " |\n" for c in best) + "\n<!-- end of comparison -->\n")
+            r = subprocess.run([sys.executable, str(d / "dm" / "scripts" / "check-default-model.py"),
+                                "--doc", str(d / "doc.md"), *argv], capture_output=True, text=True)
+            return r.returncode, r.stdout + r.stderr, commits
+
+    def test_each_row_is_read_in_its_harness_repo(self):
+        """Inkling's rows from its own old harness, Qwen4's from deep-mountain's: both found, so the rows hold."""
+        code, out, _ = self.run_check(lambda m, c: {"harness": c["inkling"]} if m == "inkling"
+                                      else {"harness": c["deep-mountain"], "harness_repo": "deep-mountain"})
+        self.assertEqual((code, out), (0, "ok   default-model comparison: 2 row(s) hold against the ledgers\n"))
+
+    def test_a_commit_is_not_looked_for_in_the_other_repo(self):
+        """A deep-mountain commit in a row that does not say so is looked for in the model repo, and not found there;
+        a model repo's commit marked deep-mountain is looked for in deep-mountain, and not found either."""
+        for prov_of, model in ((lambda m, c: {"harness": c["deep-mountain"]}, "inkling"),
+                               (lambda m, c: {"harness": c[m], "harness_repo": "deep-mountain"}, "qwen4")):
+            code, out, commits = self.run_check(prov_of)
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"{model} best thinkdef_chars_med: no THINKDEF and PREFILL_CHARS in bench/bench.py at "
+                          f"{prov_of(model, commits)['harness']}", out)
 
 
 if __name__ == "__main__":
