@@ -49,8 +49,8 @@ counts() {
 	exit 1
 }
 # Every step below runs under the lock, so no window, job or second run writes or links between a check and a move.
-# Free the lock on any exit, and only while it holds this run's marker. The signal trap frees it itself and reads the
-# marker with a builtin: whether a shell runs the EXIT trap, or a command substitution in it, after a signal differs.
+# Free the lock on any exit, and only while it holds this run's marker. The signal trap frees it itself, so the lock
+# never depends on the EXIT trap running after a signal.
 free_lock() {
 	_holder=
 	[ ! -f "$LOCK/migrate-home" ] || read -r _holder <"$LOCK/migrate-home" || true
