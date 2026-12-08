@@ -2745,10 +2745,10 @@ def kld(cfg):
     (OUT / "kld").mkdir(parents=True, exist_ok=True)
     for p in packs.values():
         p.unlink(missing_ok=True)
-    prov = provenance(cfg)
+    prov = provenance(cfg)  # its "engine" is the release; the file's is the build, which kld_builds reads
     (OUT / "kld" / f"{name}.prov.json").write_text(json.dumps(
-        {"engine": build_of(cfg["argv"]), "prefill_chunk": flag(cfg, "--prefill-chunk"), "argv": cfg["argv"],
-         "env": cfg.get("env"), **prov}))
+        {**prov, "engine": build_of(cfg["argv"]), "release": prov.get("engine"),
+         "prefill_chunk": flag(cfg, "--prefill-chunk"), "argv": cfg["argv"], "env": cfg.get("env")}))
     serve(cfg)
     try:
         kld_collect(packs["short"], [])

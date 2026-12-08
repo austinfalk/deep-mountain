@@ -1464,15 +1464,16 @@ class Kld(unittest.TestCase):
         returns, so a window runs its next step."""
         calls = []
         patch(self, serve=lambda cfg: calls.append("serve"), stop=lambda: calls.append("stop"),
-              provenance=lambda cfg: {"bin_sha256": "abc"}, engine_of=lambda p: "26.12.1")
+              provenance=lambda cfg: {"bin_sha256": "abc", "engine": "26.12.1"}, engine_of=lambda p: "26.12.1")
         orig = urllib.request.Request
         (self.d / "kld" / "x.long.json").write_text("old")
         with contextlib.redirect_stdout(io.StringIO()) as out:
             b.kld({"name": "x", "argv": ["/b/26.12.1-stock/mlx-serve"]})
         self.assertEqual(calls, ["serve", "stop"])
         self.assertEqual(json.loads((self.d / "kld" / "x.prov.json").read_text()),
-                         {"engine": "26.12.1-stock", "prefill_chunk": None, "argv": ["/b/26.12.1-stock/mlx-serve"],
-                          "env": None, "bin_sha256": "abc"})
+                         {"engine": "26.12.1-stock", "release": "26.12.1", "prefill_chunk": None,
+                          "argv": ["/b/26.12.1-stock/mlx-serve"], "env": None, "bin_sha256": "abc"})
+        self.assertEqual(b.kld_builds("x"), ["26.12.1-stock"])  # the build, not provenance()'s release
         self.assertEqual(json.loads((self.d / "kld" / "x.short.json").read_text())["argv"][-2:],
                          ["--out", str(self.d / "kld" / "x.short.json")])
         self.assertEqual(json.loads((self.d / "kld" / "x.long.json").read_text())["argv"][-4:], b.KLD_LONG)
@@ -1490,7 +1491,7 @@ class Kld(unittest.TestCase):
     def kld_step(self, ps, lp=-0.7, name="x"):
         """What the kld step prints for captures of NAME on build 26.12.2-x whose positions read ps."""
         patch(self, serve=lambda cfg: None, stop=lambda: None, engine_of=lambda p: "26.12.2",
-              provenance=lambda cfg: {"bin_sha256": "a" * 64},
+              provenance=lambda cfg: {"bin_sha256": "a" * 64, "engine": "26.12.2"},
               kld_collect=lambda out, extra: Path(out).write_text(json.dumps(capture(ps, lp))))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             b.kld({"name": name, "argv": ["/b/26.12.2-x/mlx-serve"]})
@@ -1614,7 +1615,8 @@ class Kld(unittest.TestCase):
         boot = iter(["a", "b", "chunk"])
         patch(self, serve=lambda c: booted.append((next(boot), c["argv"])), stop=lambda: None,
               engine_of=lambda p: "26.12.2",
-              provenance=lambda c: {"bin_sha256": "f" * 64, "harness": "abc", "harness_repo": "deep-mountain"},
+              provenance=lambda c: {"bin_sha256": "f" * 64, "engine": "26.12.2", "harness": "abc",
+                                    "harness_repo": "deep-mountain"},
               kld_collect=lambda o, extra: Path(o).write_text(json.dumps(capture(ps[booted[-1][0]]))),
               chat=lambda *a, **k: {"text": "t", "reasoning": str(next(asked)) if booted[-1][0] == "b" else "r"})
         quiet(self)
