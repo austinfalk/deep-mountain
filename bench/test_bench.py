@@ -121,8 +121,8 @@ def model_repo(settings, noise, launch=None, engine="c05df81c58d671a718e067b63eb
     recipe = {"engine": {"commit": engine},
               "launch": launch or {"args": {"--ctx-size": "262144", "--log-file": "off", "--warmup-full": None},
                                    "env": {"MLX_MAX_OPS_PER_BUFFER": "100"}},
-              "launch_sha256": "f" * 64, "bench": {"series": "fixture", "noise": "bench/noise.json",
-                                                   "settings": "bench/settings.json"}}
+              "bench": {"series": "fixture", "noise": "bench/noise.json", "settings": "bench/settings.json"}}
+    recipe["launch_sha256"] = b.launch_sha256(recipe)
     (root / "recipe.json").write_text(json.dumps(recipe))
     (root / "bench" / "settings.json").write_text(json.dumps(settings))
     (root / "bench" / "noise.json").write_text(json.dumps(noise))
@@ -1107,6 +1107,29 @@ class Steps(unittest.TestCase):
             self.assertIn("does not exist", r.stderr, args)  # found: it goes on to the fixture's missing binary
         r = bench_cli("check", "bench/configs/control.json", env=env, cwd=TMP.name)
         self.assertIn("no config bench/configs/control.json", r.stderr)
+
+    def test_a_stale_launch_hash_refuses_a_run(self):
+        """A row records the launch hash check-recipe computes from recipe.json's engine, weights and launch. When the
+        recipe's own launch_sha256 is another (a launch flag changed, the hash not updated), check with steps, step
+        and serve refuse before any server starts; reading commands still run."""
+        repo = model_repo(inkling_settings(), inkling_noise())
+        recipe = json.loads((repo / "recipe.json").read_text())
+        b.use(repo)
+        self.assertIsNone(b.launch_stale())
+        self.assertEqual(b.launch_sha256(recipe), recipe["launch_sha256"])
+        self.assertEqual(b.launch_sha256(recipe), subprocess.run(
+            [sys.executable, str(b.DM / "scripts" / "check-recipe.py"), "--hash", str(repo / "recipe.json")],
+            capture_output=True, text=True).stdout.strip())
+        recipe["launch"]["args"]["--ctx-size"] = "131072"
+        (repo / "recipe.json").write_text(json.dumps(recipe))
+        env = repo_env(repo) | {"BENCH_OUT": str(Path(tempfile.mkdtemp(dir=TMP.name)))}
+        for args in (("check", "bench/configs/control.json"), ("step", "run:bench/configs/control.json"),
+                     ("serve", "bench/configs/control.json")):
+            r = bench_cli(*args, env=env, cwd=repo)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("recipe.json: launch_sha256 is", r.stderr, args)
+        self.assertEqual(bench_cli("check", env=env, cwd=repo).returncode, 0)
+        self.assertEqual(bench_cli("show", env=env, cwd=repo).returncode, 0)
 
     def test_stop_runs_when_the_settings_broke(self):
         """A window's release runs `bench.py stop` after its step; if recipe.json, the settings or the noise went bad

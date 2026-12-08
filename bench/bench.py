@@ -1417,7 +1417,29 @@ def provenance(cfg):
             **pack_identity(flag(cfg, "--model")),
             "harness": harness, "harness_dirty": h_dirty, "harness_repo": "deep-mountain",
             "repo": repo, "repo_dirty": r_dirty,
-            **({"launch_sha256": RECIPE["launch_sha256"]} if "launch_sha256" in RECIPE else {})}
+            "launch_sha256": launch_sha256(RECIPE)}
+
+
+CHECK_RECIPE = {}  # deep-mountain/scripts/check-recipe.py's functions, read once
+
+
+def launch_sha256(recipe):
+    """The launch hash of recipe's engine, weights and launch, computed by deep-mountain/scripts/check-recipe.py: one
+    implementation, the one check-recipe holds the recipe to."""
+    if not CHECK_RECIPE:
+        CHECK_RECIPE.update(runpy.run_path(str(DM / "scripts" / "check-recipe.py")))
+    return CHECK_RECIPE["launch_sha256"](recipe)
+
+
+def launch_stale():
+    """Why no run may start on this recipe.json, or None: its launch_sha256 is not the hash of the engine, weights
+    and launch it holds, so a row would record a launch the recipe does not name."""
+    got = launch_sha256(RECIPE)
+    if RECIPE.get("launch_sha256") == got:
+        return None
+    return (f"recipe.json: launch_sha256 is {RECIPE.get('launch_sha256')}, but its engine, weights and launch hash to "
+            f"{got}. Run python3 deep-mountain/scripts/check-recipe.py, and update launch_sha256 if the launch change "
+            f"is meant: that starts the recipe's evidence over")
 
 
 def server_env(cfg):
@@ -3308,8 +3330,10 @@ def probe():
 # ---------------------------------------------------------------- the command line
 
 def step(s):
-    """Run one window step. Its config is checked first, so a typo fails before the server starts."""
+    """Run one window step. Its config and recipe.json's launch hash are checked first, so a typo or a stale hash
+    fails before the server starts."""
     resolved, errs = check_step(s, [Path.cwd(), REPO / "bench", OUT])
+    errs = [e for e in [launch_stale()] if e] + errs
     if errs:
         sys.exit("\n".join(errs))
     cmd, path, extra = parse_step(resolved)
@@ -3380,7 +3404,7 @@ def check(args):
         print(f"settings, noise and configs of {REPO.name} are well formed", file=sys.stderr)
         return
     checked = [check_step(s, dirs) for s in args]
-    errs = [e for _, es in checked for e in es]
+    errs = [e for e in [launch_stale()] if e] + [e for _, es in checked for e in es]
     errs = errs or preflight([s for s, _ in checked])
     if errs:
         sys.exit("\n".join(errs))
@@ -3462,6 +3486,8 @@ if __name__ == "__main__":
     elif cmd == "step" and len(args) == 1:
         step(args[0])
     elif cmd == "serve" and len(args) == 1:
+        if launch_stale():
+            sys.exit(launch_stale())
         serve(load(args[0]))
     elif cmd in STEPS and args:
         step(":".join([cmd, *args]))

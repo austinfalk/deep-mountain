@@ -103,9 +103,12 @@ The run also records:
   `config.json`, its index, a converter's recipe file, and one hash over
   every file's path, size and time), `harness` (this repo's commit),
   `harness_dirty`, `harness_repo` (`deep-mountain`), `repo` (the model
-  repo's commit), `repo_dirty`, and `launch_sha256`, the recipe's launch
-  hash, when the recipe has one. A row without `harness_repo` is older: its
-  harness is a commit of the model repo;
+  repo's commit), `repo_dirty`, and `launch_sha256`, the hash of the
+  recipe's engine, weights and launch, computed by
+  `deep-mountain/scripts/check-recipe.py`. A step, `serve` and `check`
+  with steps refuse while recipe.json's own `launch_sha256` differs from
+  it. A row without `harness_repo` is older: its harness is a commit of
+  the model repo;
 - `server_env`: the `MLX_SERVE_*` variables the server started with, from
   the shell and the config, never the key;
 - `env0` and `env1`: power, the full `pmset -g therm`, the load average, and
