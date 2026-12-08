@@ -586,34 +586,29 @@ class MigrateHome(Fixture):
 
     def test_a_signal_stops_it_and_frees_only_its_own_lock(self):
         """TERM during the move exits 1 and frees the lock, and a rerun finishes; a lock another job took over in the
-        meantime survives the exit."""
+        meantime survives the exit. The mv stand-in sends the signal itself, so no timing decides the outcome."""
         old = self.old_results()
         _, new = self.homes()
-        (self.d / "bin" / "mv").write_text('#!/bin/sh\nsleep 2\nexec /bin/mv "$@"\n')
-        (self.d / "bin" / "mv").chmod(0o755)
-        for swap in (False, True):
-            p = subprocess.Popen(["sh", str(self.dm / "bench" / "migrate-home.sh")], cwd=self.model, env=self.env,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            mark = self.lock / "migrate-home"
-            for _ in range(100):
-                if mark.exists() and mark.read_text().split("\n")[0] == str(p.pid):
-                    break
-                time.sleep(0.05)
-            if swap:  # another job's marker in the lock
-                mark.write_text("1\nelsewhere\n")
-            p.send_signal(signal.SIGTERM)
-            out, _ = p.communicate(timeout=30)
-            self.assertEqual(p.returncode, 1, out)
-            self.assertIn("stopped: run this again to finish", out)
-            self.assertEqual(self.lock.exists(), swap)
-            if swap:
-                shutil.rmtree(self.lock)
-                break
-            r = self.run_sh("migrate-home.sh")
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertTrue(old.is_symlink() and (new / "ledger.jsonl").exists(), r.stdout)
-            old.unlink()
-            os.rename(new, old)  # back, for the second round
+        mv = self.d / "bin" / "mv"
+        mv.write_text('#!/bin/sh\nkill -TERM "$PPID"\nexec /bin/mv "$@"\n')
+        mv.chmod(0o755)
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("stopped: run this again to finish", r.stdout)
+        self.assertFalse(self.lock.exists())
+        mv.unlink()
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"linked {old} -> {new}", r.stdout)
+        old.unlink()
+        os.rename(new, old)  # back, for a run whose lock another job takes over
+        mv.write_text(f'#!/bin/sh\nprintf "1\\nelsewhere\\n" >"{self.lock}/migrate-home"\nkill -TERM "$PPID"\n'
+                      'exec /bin/mv "$@"\n')
+        mv.chmod(0o755)
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(self.lock.is_dir())  # not this run's lock any more: left alone
+        self.assertEqual((self.lock / "migrate-home").read_text(), "1\nelsewhere\n")
 
     def test_a_dangling_old_link_and_files_under_the_lock(self):
         old = self.old_results()

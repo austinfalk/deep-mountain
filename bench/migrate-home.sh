@@ -49,9 +49,15 @@ counts() {
 	exit 1
 }
 # Every step below runs under the lock, so no window, job or second run writes or links between a check and a move.
-# Free the lock on any exit, and only while it holds this run's marker.
-trap '[ "$(sed -n 1p "$LOCK/migrate-home" 2>/dev/null)" != "$$" ] || rm -r "$LOCK"' EXIT
-trap 'echo "stopped: run this again to finish"; exit 1' INT TERM HUP
+# Free the lock on any exit, and only while it holds this run's marker. The signal trap frees it itself and reads the
+# marker with a builtin: whether a shell runs the EXIT trap, or a command substitution in it, after a signal differs.
+free_lock() {
+	_holder=
+	[ ! -f "$LOCK/migrate-home" ] || read -r _holder <"$LOCK/migrate-home" || true
+	[ "$_holder" != "$$" ] || rm -r "$LOCK"
+}
+trap free_lock EXIT
+trap 'echo "stopped: run this again to finish"; free_lock; exit 1' INT TERM HUP
 mkdir -p "$(dirname "$LOCK")"
 mkdir "$LOCK" 2>/dev/null || {
 	echo "the GPU lock is held: $(held_by). Migrate once it ends"
