@@ -30,7 +30,7 @@ def recipe():
                               "manifest_sha256": hashlib.sha256(PACK).hexdigest()}},
          "launch": {"args": {"--ctx-size": "262144", "--warmup-full": None}, "env": {"MLX_MAX_OPS_PER_BUFFER": "100"}},
          "needs": None,
-         "bench": {"series": "inkling", "noise": "bench/noise.json"},
+         "bench": {"series": "inkling", "noise": "bench/noise.json", "settings": "bench/settings.json"},
          "evidence": {"release": "r6", "windows": ["w1"], "instrument": None, "kld": None, "gates": None,
                       "decision_card": "PR #1"},
          "withdrawn": None}
@@ -42,7 +42,8 @@ class Recipe(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
-        for f in ("config/source.sha256", "config/draft.sha256", "config/pack.sha256", "scripts/merge.py", "bench/noise.json"):
+        for f in ("config/source.sha256", "config/draft.sha256", "config/pack.sha256", "scripts/merge.py",
+                  "bench/noise.json", "bench/settings.json"):
             (self.repo / f).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / f).write_text("x\n")
         (self.repo / "config/pack.sha256").write_bytes(PACK)
@@ -159,10 +160,25 @@ class Recipe(unittest.TestCase):
         r = recipe()
         (self.repo / "patches/p.patch").write_bytes(PATCH + b"x")
         (self.repo / "bench/noise.json").unlink()
+        (self.repo / "bench/settings.json").unlink()
         f = self.fails(r)
         self.assertIn("engine.patches: patches/p.patch does not hash to its sha256", f)
         self.assertIn("bench/noise.json is not in the repo", f)
+        self.assertIn("bench/settings.json is not in the repo", f)
         self.assertEqual(self.fails(r, repo=False), [])
+
+    def test_bench_names_a_settings_file_in_the_repo(self):
+        r = recipe()
+        del r["bench"]["settings"]
+        self.assertIn("recipe.bench: lacks settings", self.fails(r))
+        for path in ("/etc/settings.json", "../settings.json", "bench/settings json"):
+            r = recipe()
+            r["bench"]["settings"] = path
+            self.assertTrue(any("recipe.bench.settings" in f and "does not match" in f for f in self.fails(r)), path)
+        r = recipe()
+        r["bench"]["settings"] = "bench/other.json"
+        self.assertEqual(r["launch_sha256"], cr.launch_sha256(r))  # the bench is not part of the launch
+        self.assertEqual(self.fails(r), ["bench/other.json is not in the repo"])
 
     def test_cli(self):
         path = self.repo / "recipe.json"
