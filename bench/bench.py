@@ -1398,9 +1398,12 @@ def pack_identity(model_dir):
 
 
 def commit_of(repo):
-    """A checkout's commit, 12 characters, and whether a tracked file differs from it."""
+    """A checkout's commit, 12 characters, and whether a tracked file differs from it. A submodule's own changes are
+    its own checkout's (deep-mountain's are harness_dirty), as window.sh reads them; a submodule at another commit
+    than the one recorded still counts."""
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.strip()
-    return git("rev-parse", "HEAD")[:12], bool(git("status", "--porcelain", "--untracked-files=no"))
+    return git("rev-parse", "HEAD")[:12], bool(git("status", "--porcelain", "--untracked-files=no",
+                                                   "--ignore-submodules=dirty"))
 
 
 def provenance(cfg):

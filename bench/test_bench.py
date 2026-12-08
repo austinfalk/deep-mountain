@@ -2771,6 +2771,28 @@ class Provenance(unittest.TestCase):
         self.assertNotEqual(ids[0]["pack_recipe_sha256"], ids[1]["pack_recipe_sha256"])
         self.assertNotEqual(ids[0]["pack_files_sha256"], ids[1]["pack_files_sha256"])
 
+    def test_a_dirty_submodule_leaves_the_model_repo_clean(self):
+        """A change inside deep-mountain, the model repo's submodule, makes the harness dirty, not the model repo:
+        repo_dirty is the model repo's own files. Its own change, or the submodule at another commit, is."""
+        model = Path(tempfile.mkdtemp(dir=TMP.name))
+        (model / "recipe.json").write_text("{}")
+        commit_all(model, "model")
+        (model / "dm").mkdir()
+        (model / "dm" / "bench.py").write_text("v1\n")
+        commit_all(model / "dm", "dm")
+        git(model, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "./dm", "dm")
+        commit_all(model, "submodule")
+        self.assertFalse(b.commit_of(model)[1])
+        (model / "dm" / "bench.py").write_text("v2\n")
+        self.assertTrue(b.commit_of(model / "dm")[1])
+        self.assertFalse(b.commit_of(model)[1])
+        commit_all(model / "dm", "dm v2")
+        self.assertTrue(b.commit_of(model)[1])  # the submodule moved: the model repo records another commit
+        git(model, "add", "dm")
+        commit_all(model, "move the submodule")
+        (model / "recipe.json").write_text('{"x": 1}')
+        self.assertTrue(b.commit_of(model)[1])
+
     def test_server_env_never_holds_the_key(self):
         """A row records the MLX_SERVE_* variables the server starts with, from the shell and the config, and never
         the key."""
