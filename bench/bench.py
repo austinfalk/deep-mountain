@@ -757,6 +757,10 @@ def own_pidfile():
     """The pidfile of this checkout's server: OUT's, or, in a model repo not yet migrated, the one its bench/out holds
     from a serve started before results moved to OUT."""
     legacy = LEGACY_OUT / "server.pid"
+    if PIDFILE is None:  # recipe.json names no series and BENCH_OUT is unset: OUT's pidfile cannot be found
+        log("no results home (recipe.json names no bench.series, and BENCH_OUT is unset): stop reads only "
+            f"{legacy}. Run it as BENCH_OUT=HOME python3 deep-mountain/bench/bench.py stop")
+        return legacy
     return legacy if not PIDFILE.exists() and not LEGACY_OUT.is_symlink() and legacy.exists() else PIDFILE
 
 
@@ -3358,11 +3362,16 @@ def check(args):
 def unmigrated(cmd, args):
     """Why this model repo cannot use OUT yet, or None: its own bench/out still holds results that OUT lacks, so a
     command that reads OUT's ledger, or writes a result, would split the series."""
-    if LEGACY_OUT.is_symlink() or not LEGACY_OUT.is_dir():
+    if LEGACY_OUT is None or LEGACY_OUT.is_symlink() or not LEGACY_OUT.is_dir():
         return None  # with no bench/out of its own, nothing is split
-    if OUT.resolve() != results_home(RECIPE["bench"]["series"], env={}).resolve():
+    bench = RECIPE.get("bench") if isinstance(RECIPE.get("bench"), dict) else {}
+    home = results_home(bench.get("series"), env={})
+    if OUT is None or home is None or OUT.resolve() != home.resolve():
         return None  # a BENCH_OUT of its own, such as a test's: the shared ledger is not touched
-    if cmd in ("plan", "where", "stop", "check"):  # stop: a window's restore must always stop its server
+    if cmd in ("plan", "where", "stop"):  # stop: a window's restore must always stop its server
+        return None
+    steps = args[2:] if args[:1] == ["--from"] else args
+    if cmd == "check" and (not steps or args == ["held"]):  # steps go to a window, which writes results
         return None
     if cmd in ("compare", "noise") and args[:1] == ["--ledger"]:
         return None
@@ -3388,18 +3397,19 @@ if __name__ == "__main__":
         sys.exit()
     if REPO is None:
         sys.exit(NO_REPO)
+    if cmd == "stop":  # before the settings are checked: a window's release must stop its server even when they broke
+        stop()
+        sys.exit()
+    why = unmigrated(cmd, args)
+    if why:
+        sys.exit(why)
     if cmd == "check":
         check(args)
         sys.exit()
     if PROBLEMS:
         sys.exit("\n".join(PROBLEMS))
-    why = unmigrated(cmd, args)
-    if why:
-        sys.exit(why)
     OUT.mkdir(parents=True, exist_ok=True)
-    if cmd == "stop":
-        stop()
-    elif cmd == "show":
+    if cmd == "show":
         show(args)
     elif cmd == "compare":
         compare(args)

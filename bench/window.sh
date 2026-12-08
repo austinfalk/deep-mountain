@@ -107,7 +107,10 @@ steps=$(python3 "$H/bench.py" check --from "$caller" "$@") || {
 	echo "window $name not started: nothing stopped"
 	exit 1
 }
-mkdir -p "$out/logs" # after check, which refuses a model repo whose own bench/out is not yet migrated
+mkdir -p "$out/logs" # after check, which refuses steps in a model repo whose own bench/out is not yet migrated
+# Every bench.py this window runs, its release's stop included, uses the
+# results home and model repo found now, even if recipe.json changes meanwhile.
+export BENCH_OUT="$out" DEEP_MOUNTAIN_REPO="$R"
 nl='
 '
 set -f

@@ -573,9 +573,10 @@ ledger with it, and two checkouts write one ledger. Never commit results.
 A model repo checkout from before this kept results in its own
 `bench/out/`. While one does, `bench.py` refuses every command that reads
 the ledger or writes a result in the results home (a `BENCH_OUT` naming it
-included), except `where`, `stop`, `plan`, and `compare` and `noise` with
-`--ledger`. A `BENCH_OUT` of another folder runs. Migrate once, when no
-window runs:
+included), except `where`, `stop`, `plan`, `check` with no steps or
+`held`, and `compare` and `noise` with `--ledger`. `check STEP...` refuses
+too, so a window stops nothing there. A `BENCH_OUT` of another folder runs.
+Migrate once, when no window runs:
 
 1. Wait for every running window to end (`~/.mlx-serve/window.lock` gone).
 2. In the main checkout: `sh deep-mountain/bench/migrate-out.sh`. It moves

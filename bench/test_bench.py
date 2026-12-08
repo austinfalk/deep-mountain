@@ -1046,6 +1046,49 @@ class Steps(unittest.TestCase):
         r = bench_cli("where", env={"DEEP_MOUNTAIN_REPO": str(b.REPO)})
         self.assertEqual(r.stdout.strip(), str(HOME / ".mlx-serve" / "bench" / "fixture"))
 
+    def test_check_with_steps_refuses_an_unmigrated_repo(self):
+        """window.sh checks its steps before it stops production: in a model repo whose own bench/out still holds
+        results, `check STEP...` fails there, so nothing stops. Bare `check`, `check --from DIR` and `check held`
+        still run (the real CLI, with no BENCH_OUT: the results home is under HOME)."""
+        repo = model_repo(inkling_settings(), inkling_noise())
+        (repo / "bench" / "out").mkdir()
+        env = {"DEEP_MOUNTAIN_REPO": str(repo)}
+        for args in (["configs/control.json"], ["--from", str(repo), "configs/control.json"], ["--from", str(repo), "run:configs/control.json"]):
+            r = bench_cli("check", *args, env=env)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("migrate-out.sh", r.stderr, args)
+            self.assertEqual(r.stdout, "", args)  # no step printed: window.sh gets nothing to run
+        for args in ([], ["--from", str(repo)]):
+            r = bench_cli("check", *args, env=env)
+            self.assertEqual(r.returncode, 0, (args, r.stderr))
+        r = bench_cli("check", "held", env=env)
+        self.assertNotIn("migrate-out.sh", r.stderr)
+        shutil.rmtree(repo / "bench" / "out")
+        r = bench_cli("check", "configs/control.json", env=env)
+        self.assertNotIn("migrate-out.sh", r.stderr)  # migrated: check goes on to the step (the fixture has no binary)
+        self.assertIn("does not exist", r.stderr)
+
+    def test_stop_runs_when_the_settings_broke(self):
+        """A window's release runs `bench.py stop` after its step; if recipe.json, the settings or the noise went bad
+        meanwhile, stop still runs (it reads none of them), so the step server never stays up beside production."""
+        s = inkling_settings()
+        s["colour"] = "red"
+        repo = model_repo(s, inkling_noise())
+        out = Path(tempfile.mkdtemp(dir=TMP.name))
+        pidfile = out / "server.pid"
+        pidfile.write_text(str(os.getpid()))  # a live process that is not mlx-serve: stop kills nothing
+        r = bench_cli("stop", env={"DEEP_MOUNTAIN_REPO": str(repo), "BENCH_OUT": str(out)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("killed nothing", r.stdout)
+        self.assertFalse(pidfile.exists())
+        r = bench_cli("show", env={"DEEP_MOUNTAIN_REPO": str(repo), "BENCH_OUT": str(out)})
+        self.assertEqual(r.returncode, 1)  # every other command still refuses broken settings
+        self.assertIn("unknown key 'colour'", r.stderr)
+        (repo / "recipe.json").write_text("{}")  # no series, no BENCH_OUT: stop says what it could not read
+        r = bench_cli("stop", env={"DEEP_MOUNTAIN_REPO": str(repo)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("no results home", r.stdout)
+
     def test_check_command(self):
         """`bench.py check` prints the resolved steps, or fails with every problem and prints none. `probe` takes no
         config; `kldref` reads settings reference and python.mlxlm, and fails by name when either is null."""
