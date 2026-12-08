@@ -109,11 +109,12 @@
     },
     "bench": {
       "type": "object",
-      "required": ["series", "noise"],
+      "required": ["series", "noise", "settings"],
       "additionalProperties": false,
       "properties": {
         "series": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The results folder, ~/.mlx-serve/bench/<series>"},
-        "noise": {"$ref": "#/$defs/relpath"}
+        "noise": {"$ref": "#/$defs/relpath"},
+        "settings": {"$ref": "#/$defs/relpath", "description": "What the bench harness needs to know of this model: its panel, gates and paths"}
       }
     },
     "evidence": {

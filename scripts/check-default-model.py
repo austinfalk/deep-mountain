@@ -9,7 +9,8 @@ Exits 1 and prints a FAIL line for each problem, 0 with one ok line when every r
 import argparse, ast, json, statistics, subprocess, sys
 from pathlib import Path
 
-DOC = Path(__file__).resolve().parent.parent / "docs" / "default-model.md"
+DM = Path(__file__).resolve().parent.parent  # the deep-mountain checkout this script runs from
+DOC = DM / "docs" / "default-model.md"
 LEDGER = "~/.mlx-serve/bench/{model}/ledger.jsonl"  # the bench's results folder for each model, outside every checkout
 MODELS = ("inkling", "qwen4")
 COLUMNS = ["model", "role", "metric", "unit", "value", "build", "pack", "effort", "harness", "n", "window", "config"]
@@ -117,7 +118,7 @@ def check(rows, ledgers, sources):
         bad = [w for r in got for w in [void(r)] if w]
         if bad:
             fails.append(f"{where}: {len(bad)} void row(s) among them: {bad[0]}")
-        dirty = [r for r in got if (r.get("prov") or {}).get("harness_dirty")]
+        dirty = [r for r in got if any((r.get("prov") or {}).get(k) for k in ("harness_dirty", "repo_dirty"))]
         if dirty:
             fails.append(f"{where}: {len(dirty)} row(s) ran from a tree with uncommitted changes")
         if len(got) != int(c["n"]):
@@ -178,6 +179,13 @@ def git_show(repo, commit):
     return r.stdout if r.returncode == 0 else None
 
 
+def harness_checkout(rows, commit, repo):
+    """Where a harness commit's bench/bench.py is: this deep-mountain checkout when the rows that ran it say they ran
+    deep-mountain's harness (prov.harness_repo), else the model repo, whose own bench/ older rows ran."""
+    provs = [r.get("prov") or {} for r in rows]
+    return DM if any(p.get("harness") == commit and p.get("harness_repo") == "deep-mountain" for p in provs) else repo
+
+
 def pairs(items, what):
     out = {}
     for s in items:
@@ -209,7 +217,8 @@ def main(argv=None):
         ledgers[m] = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
         for c in rows:
             if c["model"] == m:
-                sources[(m, c["harness"])] = git_show(repos[m], c["harness"])
+                where = harness_checkout(ledgers[m], c["harness"], repos[m])
+                sources[(m, c["harness"])] = git_show(where, c["harness"])
     fails = check(rows, ledgers, sources)
     for f in fails:
         print("FAIL " + f)

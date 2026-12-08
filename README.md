@@ -8,7 +8,7 @@ repos share:
 - the recipe schema and its check;
 - `recipes.json`, which names the model repos and the release each serves;
 - the repo checks every model repo runs in CI;
-- the bench harness that qualifies a build (added next);
+- the bench harness that qualifies a build, in [`bench/`](bench/README.md);
 - serve/, which builds and installs a recipe (planned, see below).
 
 Its own state goes under `~/.deep-mountain/` and its variables start
@@ -30,7 +30,7 @@ so a recipe always describes a build that was qualified. Its schema is
 | `launch` | The engine's flags and environment. serve/ adds the model path, host, port and API key, which a recipe never holds |
 | `launch_sha256` | The sha256 of the canonical JSON of `engine`, `weights` and `launch`. Every bench run records it, so a result is bound to the whole launch |
 | `needs` | Memory and disk the launch takes, measured while it served, with where the numbers come from |
-| `bench` | The results series (`~/.mlx-serve/bench/<series>`) and the model repo's noise file |
+| `bench` | The results series (`~/.mlx-serve/bench/<series>`), the model repo's noise file, and its settings file: what the harness needs to know of the model (its panel, gates and paths) |
 | `evidence` | Pointers to what qualified the build: the release, the windows, the instrument check, KLD, gates, refusals and the decision card |
 | `withdrawn` | `null`, or `{src, reason}` when a release is pulled. The recipe stays as history |
 

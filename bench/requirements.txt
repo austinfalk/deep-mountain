@@ -1,0 +1,7 @@
+# The tokenizer's environment, for bench.py's token counts: Hugging Face's
+# tokenizers alone, which reads the pack's tokenizer.json. It needs Python
+# 3.10 or later; deep-mountain/bench/README.md makes it with --no-deps
+# --require-hashes.
+tokenizers==0.23.3 \
+    --hash=sha256:68649e97d5b43c44c031d8d848874a6eecae8f8fe40ea989aa777a5a83aca716 \
+    --hash=sha256:cded33237c77caeef62944d32aa9a7ef42bdce2b3497e18d137e072a8c4be438

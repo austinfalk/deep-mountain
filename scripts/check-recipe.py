@@ -126,8 +126,8 @@ def check(recipe, repo=None):
         if "manifest_sha256" in pack and (repo / pack["manifest"]).is_file() \
                 and hashlib.sha256((repo / pack["manifest"]).read_bytes()).hexdigest() != pack["manifest_sha256"]:
             fails.append(f"weights.pack: {pack['manifest']} does not hash to its manifest_sha256")
-        named = [recipe["bench"]["noise"]] + [w[k] for w in recipe["weights"].values() for k in ("manifest", "make")
-                                              if k in w]
+        named = [recipe["bench"]["noise"], recipe["bench"]["settings"]] + [
+            w[k] for w in recipe["weights"].values() for k in ("manifest", "make") if k in w]
         fails += [f"{n} is not in the repo" for n in named if not (repo / n).is_file()]
     return fails
 
