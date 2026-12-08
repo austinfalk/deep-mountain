@@ -346,7 +346,7 @@ class Window(Fixture):
 
     def test_logs_and_results_go_to_the_results_home(self):
         """The window's log and the detached job's environment use the results home bench.py where names: the
-        series' folder under ~/.mlx-serve by default, BENCH_OUT when set. The job's label stays the recipe's series
+        series' folder under ~/.deep-mountain by default, BENCH_OUT when set. The job's label stays the recipe's series
         wherever results go."""
         (self.d / "state" / "window").write_text("not running")
         r, _ = self.detach()
@@ -583,6 +583,57 @@ class MigrateHome(Fixture):
         r = self.run_sh("migrate-home.sh")
         self.assertEqual(r.returncode, 1)
         self.assertIn("is a link, but not to", r.stdout)
+
+    def test_no_old_home_makes_no_link(self):
+        _, new = self.homes()
+        new.mkdir(parents=True)
+        (new / "ledger.jsonl").write_text("{}\n")
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("nothing to migrate", r.stdout)
+        self.assertFalse((self.d / ".mlx-serve" / "bench").exists())
+
+    def test_refuses_a_new_home_that_is_a_link(self):
+        old = self.old_results()
+        _, new = self.homes()
+        new.parent.mkdir(parents=True)
+        (self.d / "target").mkdir()
+        os.symlink(self.d / "target", new)
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is a link", r.stdout)
+        self.assertTrue(old.is_dir() and not old.is_symlink())
+        self.assertEqual(list((self.d / "target").iterdir()), [])
+
+    def test_a_rerun_adds_the_link_a_stopped_run_left_out(self):
+        old = self.old_results()
+        _, new = self.homes()
+        new.parent.mkdir(parents=True)
+        os.rename(old, new)  # stopped after the move, before the link
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"linked {old} -> {new} (2 rows, 2 files)", r.stdout)
+        self.assertTrue(old.is_symlink())
+
+    def test_names_a_lock_a_stopped_run_left(self):
+        self.old_results()
+        self.lock.mkdir(parents=True)
+        (self.lock / "migrate-home").write_text(f"999999\n{self.model}\n")
+        r = self.run_sh("migrate-home.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("migrate-home.sh pid 999999", r.stdout)
+        self.assertIn("no longer runs", r.stdout)
+        self.assertTrue(self.lock.is_dir())
+
+    def test_migrate_out_waits_for_migrate_home(self):
+        old = self.old_results()
+        legacy = self.model / "bench" / "out"
+        legacy.mkdir()
+        (legacy / "ledger.jsonl").write_text("{}\n")
+        r = self.run_sh("migrate-out.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("run sh deep-mountain/bench/migrate-home.sh first", r.stdout)
+        self.assertTrue(legacy.is_dir() and not legacy.is_symlink() and old.is_dir())
 
 
 class OneLock(unittest.TestCase):

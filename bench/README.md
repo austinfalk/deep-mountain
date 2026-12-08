@@ -597,8 +597,12 @@ repo's top level with `BENCH_OUT` unset:
 folder to `~/.deep-mountain/bench/SERIES`, leaves a link at the old path
 (so a checkout's `bench/out` link still reads the same files), and counts
 the ledger's rows and the files before and after, through both paths. It
-refuses while the lock is held and when the new home already holds files.
-Run again, it changes nothing.
+refuses while the lock is held, when the new home already holds files, and
+when the new home is a link. Run again, it changes nothing, or adds the
+link when a run stopped between the move and the link. Until it has run,
+`corpus.py` and `refusal-judge.py calibrate` refuse too, and `where` warns
+on stderr, since each writes to the new home. Run it before
+`migrate-out.sh`, which refuses until it has.
 
 A model repo checkout from before that kept results in its own
 `bench/out/`. While one does, `bench.py` refuses every command that reads

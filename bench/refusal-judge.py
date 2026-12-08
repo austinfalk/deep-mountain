@@ -814,6 +814,9 @@ def main(argv=None, load_judge=load_mlx_judge) -> int:
         if args.mode != "fetch" and (bench.REPO is None or bench.OUT is None):
             raise refusals.CannotRun("no model repo whose recipe.json names its bench series: run from a model "
                                      "repo's top level, or set DEEP_MOUNTAIN_REPO")
+        why = bench.unmigrated("refusal-judge", []) if args.mode == "calibrate" and not args.out else None
+        if why:
+            raise refusals.CannotRun(why)
         if args.mode == "fetch":
             for name in JUDGE_FILES:
                 ensure(JUDGE_URL + name, JUDGE_FILES[name], judge_dir / name)

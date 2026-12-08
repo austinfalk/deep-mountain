@@ -1085,6 +1085,11 @@ class Steps(unittest.TestCase):
             shared.mkdir(parents=True)
             old.symlink_to(shared)  # migrated: a link back
             self.assertIsNone(b.unmigrated("run", []))
+            old.unlink()
+            old.symlink_to(t)  # a link, but to another folder
+            self.assertIn("fix the link by hand", b.unmigrated("run", []))
+            old.unlink()
+            old.symlink_to(shared)
             (t / "link").symlink_to(t)
             b.LEGACY_OUT = t / "link"
             self.assertIsNone(b.unmigrated("run", []))
@@ -1094,6 +1099,25 @@ class Steps(unittest.TestCase):
         self.assertIn("migrate-out.sh", r.stderr)
         r = bench_cli("where", env={"DEEP_MOUNTAIN_REPO": str(b.REPO)})
         self.assertEqual(r.stdout.strip(), str(HOME / ".deep-mountain" / "bench" / "fixture"))
+        self.assertIn("warning:", r.stderr)  # what reads `where` writes there: say so
+        self.assertIn("migrate-out.sh", r.stderr)
+
+    def test_stop_finds_a_pidfile_left_in_the_old_home(self):
+        """A serve started before the results home moved left its pidfile in ~/.mlx-serve/bench/SERIES: stop reads
+        it there until migrate-home.sh links that path, and a lock taken with it is still this checkout's."""
+        home = Path(tempfile.mkdtemp(dir=TMP.name))
+        with unittest.mock.patch.dict(os.environ, {"HOME": str(home)}):
+            shared = b.results_home(b.RECIPE["bench"]["series"], env={})
+            t = Path(tempfile.mkdtemp(dir=TMP.name))
+            patch(self, LEGACY_OUT=t / "out", OUT=shared, PIDFILE=shared / "server.pid")
+            self.assertEqual(b.own_pidfile(), shared / "server.pid")
+            old = home / ".mlx-serve" / "bench" / "fixture"
+            old.mkdir(parents=True)
+            (old / "server.pid").write_text("1\n")
+            self.assertEqual(b.own_pidfile(), old / "server.pid")
+            self.assertIn(old / "server.pid", b.old_pidfiles())
+            b.OUT = t / "own"  # a BENCH_OUT of its own: the old home is not this run's
+            self.assertNotIn(old / "server.pid", b.old_pidfiles())
 
     def test_check_with_steps_refuses_an_unmigrated_repo(self):
         """window.sh checks its steps before it stops production: in a model repo whose own bench/out still holds

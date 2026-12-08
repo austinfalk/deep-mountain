@@ -43,6 +43,14 @@ held_by() {
 		else
 			echo "refusal-judge.py pid $_pid in $_where, which no longer runs. rm -r $LOCK"
 		fi
+	elif [ -f "$LOCK/migrate-home" ]; then
+		_pid=$(sed -n 1p "$LOCK/migrate-home")
+		_where=$(sed -n 2p "$LOCK/migrate-home")
+		if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+			echo "migrate-home.sh pid $_pid in $_where; wait for it to end"
+		else
+			echo "migrate-home.sh pid $_pid in $_where, which no longer runs: run it again to check the move, after rm -r $LOCK"
+		fi
 	elif [ -f "$LOCK/bench.py" ]; then
 		_pid=$(sed -n 2p "$LOCK/bench.py")
 		_where=$(sed -n 3p "$LOCK/bench.py")

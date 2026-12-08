@@ -45,6 +45,9 @@ def main():
         sys.exit(bench.NO_REPO)
     if bench.PROBLEMS:
         sys.exit("\n".join(bench.PROBLEMS))
+    why = bench.unmigrated("corpus", [])
+    if why:
+        sys.exit(why)
     spec, src = bench.PANEL["corpus"], bench.SRC
     pin = lambda c: c or bench.RECIPE["engine"]["commit"]
     gate, grow, kld = pin(spec["gate"]["commit"]), pin(spec["grow"]["commit"]), pin(spec["kld"]["commit"])
