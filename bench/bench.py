@@ -3373,9 +3373,9 @@ def check(args):
     errs = list(PROBLEMS) + [e for p in sorted((REPO / "bench" / "configs").glob("*.json")) for e in check_config(p)]
     if errs:
         sys.exit("\n".join(errs))
-    dirs = [REPO / "bench", OUT]
+    dirs = [Path.cwd(), REPO / "bench", OUT]  # as step() resolves them; window.sh names the folder it was called in
     if args[:1] == ["--from"]:
-        dirs, args = [Path(args[1]), *dirs], args[2:]
+        dirs, args = [Path(args[1]), *dirs[1:]], args[2:]
     if not args:
         print(f"settings, noise and configs of {REPO.name} are well formed", file=sys.stderr)
         return

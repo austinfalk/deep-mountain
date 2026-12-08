@@ -1095,6 +1095,19 @@ class Steps(unittest.TestCase):
         self.assertNotIn("migrate-out.sh", r.stderr)  # migrated: check goes on to the step (the fixture has no binary)
         self.assertIn("does not exist", r.stderr)
 
+    def test_check_resolves_steps_from_the_calling_folder(self):
+        """`bench.py check bench/configs/control.json` from the model repo's top level, the README's first command,
+        finds the config there, as `step` does; so do a path in bench/ and one under --from DIR."""
+        repo = model_repo(inkling_settings(), inkling_noise())
+        env = repo_env(repo) | {"BENCH_OUT": str(Path(tempfile.mkdtemp(dir=TMP.name)))}
+        for args, cwd in ((["bench/configs/control.json"], repo), (["configs/control.json"], TMP.name),
+                          (["--from", str(repo / "bench" / "configs"), "control.json"], TMP.name)):
+            r = bench_cli("check", *args, env=env, cwd=cwd)
+            self.assertNotIn("no config", r.stderr, args)
+            self.assertIn("does not exist", r.stderr, args)  # found: it goes on to the fixture's missing binary
+        r = bench_cli("check", "bench/configs/control.json", env=env, cwd=TMP.name)
+        self.assertIn("no config bench/configs/control.json", r.stderr)
+
     def test_stop_runs_when_the_settings_broke(self):
         """A window's release runs `bench.py stop` after its step; if recipe.json, the settings or the noise went bad
         meanwhile, stop still runs (it reads none of them), so the step server never stays up beside production."""
