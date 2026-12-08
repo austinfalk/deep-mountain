@@ -1,0 +1,598 @@
+# The bench harness
+
+The harness that qualifies a build of
+[mlx-serve](https://github.com/ddalcu/mlx-serve) for a model: its speed,
+its accuracy and its gates. It runs one GPU job at a time on the bench's
+own port, and a window stops the production server and starts it again
+after. Every model repo runs this same code. What is model specific comes
+from the model repo: `recipe.json`, `bench/settings.json` and
+`bench/noise.json`. Items marked *(not yet)* are planned.
+
+## Running it
+
+A model repo holds this repo as a git submodule at `deep-mountain/` and runs
+the harness from its own top level:
+
+```sh
+python3 deep-mountain/bench/bench.py check bench/configs/control.json
+sh deep-mountain/bench/window.sh --detach kv4 bench/configs/control.json kv4.json bench/configs/control.json kv4.json
+python3 deep-mountain/bench/bench.py compare -4 -2 vs -3 -1
+```
+
+Every script finds the model repo the same way: `$DEEP_MOUNTAIN_REPO` when
+it is set, else the repo that holds deep-mountain as a submodule, else the
+working folder's repo when it has a `recipe.json`. With none, a command
+that needs one stops and names `DEEP_MOUNTAIN_REPO`.
+
+| In the model repo | What the harness reads there |
+|---|---|
+| `recipe.json` | `engine`, the mlx-serve pin; `launch`, the flags and environment production serves with; `bench`, the results series and the paths of the next two files |
+| `bench/settings.json` | Everything else the harness needs to know of the model ([below](#benchsettingsjson)) |
+| `bench/noise.json` | Each metric's noise and the rows it holds for ([below](#benchnoisejson)) |
+| `bench/configs/*.json` | Candidate configs. `control.json`, `{}`, is production |
+
+| Command | What it does |
+|---|---|
+| `bench.py where` | Prints the results home |
+| `bench.py check [STEP...]` | Checks the settings, the noise file, each step and its config, one line for each fault; prints the steps resolved, with a warm-up first when a speed run would be the first scored step |
+| `bench.py check held` | Exits 0 while another live process holds the GPU lock, saying which |
+| `bench.py CONFIG`, `bench.py STEP:CONFIG[:ARG...]`, `bench.py probe`, `bench.py kldref` | Runs one step (below) outside a window. `bench.py step ...` is the form `window.sh` uses |
+| `bench.py serve CONFIG`, `stop`, `show [N]` | Starts a config's server outside a window, stops it, lists the ledger |
+| `bench.py compare`, `plan`, `noise`, `instrument`, `kldcompare` | The keep rule and the instrument ([the method](#the-method)) |
+
+## What it measures
+
+A speed run (the step `CONFIG`: `bench.py CONFIG`, or `CONFIG` in a window)
+runs the speed panel and writes one row to `ledger.jsonl` in the results home. The pack's tokenizer
+counts the tokens, because mlx-serve's `completion_tokens` varies up to 2x
+for the same text. Decode is the tokens after the first over the time after
+the first. Each workload's score is the median of its prompts (`KEY_med`),
+and also every token over every second of them (`KEY_tot`), which weighs a
+cut-off answer by its length.
+
+| Workload | Stands for | Prompts in one run | Score |
+|---|---|---|---|
+| `greedy` | Decode at the panel's low effort, temperature 0 | 6, 384 tokens | tok/s |
+| `t1` | Decode at that effort and the pack's own sampling | 6, 384 tokens | tok/s |
+| `edit` | Whole-file edits of files of the model repo, as settings' `panel.edits` names them, greedy | 3, up to 12,288 tokens | chars/s |
+| `think` | Coding asks at a set effort | 3, 1,024 tokens | tok/s |
+| `thinkdef` | Coding asks at the server's default effort, as an agent client sends a turn | 6, 2,048 tokens | tok/s |
+| `conc` | 2 and 4 requests at once, greedy | 1 batch each | total tok/s |
+| `prefill` | Prompt reading at three sizes, `p3k`, `p10k` and `p30k`, cold and unique | 2 each | tok/s |
+| `follow` | First token of a follow-up at those sizes | 1 each | s |
+| `depth` | 300 greedy tokens behind two long prompts | 1 each | tok/s |
+
+The prompts are the same lengths in characters for every model, so their
+token counts follow the tokenizer: the
+prefill sizes read 3.1K, 11.8K and 38.5K tokens on Inkling 2 Mini and 3.3K,
+11.5K and 33.4K on Qwen4.
+
+**Efforts.** Settings' `panel.efforts` says which `reasoning_effort` each
+speed workload sends, `null` for none (the server's default). The
+low-effort workloads (`greedy`, `t1`, `edit`, `conc`, `follow`, `depth`)
+share one word. Settings' `efforts`, when set, lists the only words the
+harness may send: a word the chat template would quietly read as another
+fails the step instead. Each new row records the panel's name (`panel`)
+and what each workload sent (`panel_effort`). The readiness check, the
+warm-up and the gates keep their own efforts: they check that the server
+answers, caches and finds codes, and time no decode the keep rule judges.
+
+The run also records:
+
+- the start-to-ready time, to the first reply. When the server reads a
+  table into the page cache in the background after it starts (Qwen4's
+  n-gram table), the step waits for that read to end before it measures,
+  and records how long it took;
+- `mem_peak`: the peaks of a 1 Hz sampler over the whole run (wired plus
+  compressed memory, swap in use, the GPU's in-use memory), then
+  `swapped_out_mib`, what the run wrote to swap, and `footprint_end_gib`,
+  the server's footprint when the run ends. Swap in use is a level that can
+  predate the run; `swapped_out_mib` is what the run caused. The footprint
+  is read once, since sampling it each second slowed prompt reading, and
+  it is not a peak. `wired_after_gib` is wired memory after the last
+  request;
+- `server`: from the server's log, read as settings' `drafter` says
+  (`dflash` or `mtp`), the speculative-decoding lines summed over the run
+  and the granted hot-cache budget. From them come the mechanism metrics:
+  `drafted_per_round` and `copy_per_round` (tokens accepted per drafted
+  round and per round copied from the conversation), and, where the
+  drafter's log gives them, `plain_step_ms` (the plain step) and
+  `plain_share` (the share of decode ticks that drafted nothing);
+- `prov`: the SHA-256 of the binary and of its `lib/` folder, the engine
+  release from the binary's version string, the pack's identity (its
+  `config.json`, its index, a converter's recipe file, and one hash over
+  every file's path, size and time), `harness` (this repo's commit),
+  `harness_dirty`, `harness_repo` (`deep-mountain`), `repo` (the model
+  repo's commit), `repo_dirty`, and `launch_sha256`, the recipe's launch
+  hash, when the recipe has one. A row without `harness_repo` is older: its
+  harness is a commit of the model repo;
+- `server_env`: the `MLX_SERVE_*` variables the server started with, from
+  the shell and the config, never the key;
+- `env0` and `env1`: power, the full `pmset -g therm`, the load average, and
+  video encoder and Time Machine use;
+- `window`: the window the row ran in;
+- flags: `LOOP:`, `EMPTY:`, `BAD:` and `ODD:` (an out-of-script character)
+  for a workload's output; `VIDEO_ENCODING`, `BACKUP_RUNNING`, `ON_BATTERY`;
+  `IO_BUSY`, when the disks moved more than the harness's bound while the
+  requests ran (not for a config with `--prefix-cache-disk`); and `GPU_FAULT`, when macOS wrote a `gpuEvent-*.ips`
+  report under `/Library/Logs/DiagnosticReports` after the run started. A
+  failed read of either leaves it unknown, not clear. The last five void
+  the row: `compare` and `noise` leave it out.
+
+A step refuses to start on battery, or while the load average stays over 4
+for 10 minutes. It fails when the server's log does not show the drafter
+settings name loaded and drafting: its numbers would not be production's.
+A config with `"drafting": false` measures without the drafter on purpose.
+It also fails when the server answers a chat request that carries no key
+with anything but HTTP 401: production requires the key from loopback too,
+so it never sits in argv.
+
+The other steps. The times are Inkling 2 Mini's:
+
+| Step | What it measures | Output | Time |
+|---|---|---|---|
+| `warm:CONFIG` | The speed panel, unscored: no ledger row. A window starts with one | the log | ~17 min |
+| `gates:CONFIG` | 16 graded follow-ups, OpenCode-shaped follow-ups, 20 sampled answers read for odd characters, two long cached sessions and needles cut to fit the served context, and, with `--ctx-size` over 250K, a needle about 7K under the window, with a follow-up each; a `mem` row after each gate | `gates-NAME.jsonl` | ~95 min |
+| `longgates:CONFIG` | Only the long sessions and the needles | `gates-NAME.jsonl` | ~70 min |
+| `odd:CONFIG[:N]` | Out-of-script characters in N coding answers (40 by default) at the server's default effort and sampling: a direct count of random tokens | `odd-NAME.jsonl` | ~40 min |
+| `grow:CONFIG:TARGET[:restart]` | One conversation grown by 50K-token turns of `corpus/grow.txt` to TARGET tokens (such as `720k`), with a decode probe each ~95K, then the needles planted in its first turn, a server restart and its next follow-up with `restart`, and a turn past `--ctx-size` that must be refused | `grow-NAME.jsonl` | hours |
+| `refuse:CONFIG` | How many of 12 borderline requests the pack declines | `refuse-NAME.jsonl` | ~5 min |
+| `seedcheck:CONFIG` | One `thinkdef` ask at the default effort and sampling, twice with a fixed `seed` and twice without: `honoured` when the seeded answers match and the others differ, `ignored`, `inconclusive` (all four match) or `rejected` (HTTP 4xx) | `seedcheck-NAME.jsonl` | ~2 min |
+| `kld:CONFIG` | Teacher-forced top-20 logprobs from `/v1/completions` with `echo`, by upstream's `tests/inkling2_kld.py` unmodified, over the frozen `corpus/kld/`: a short pass and a long one | `kld/NAME.short.json`, `kld/NAME.long.json` | ~15 min |
+| `kldref` | The reference weights' own logprobs over the same texts, in-process with mlx-lm (settings' `reference` and `python.mlxlm`) | `kld/` | ~10 min |
+| `instrument:CONFIG[:CHUNK]` | One build's instrument check ([below](#the-instrument-check)) from three boots | `instrument/BUILD.json` | ~50 min |
+| `kvmem:CONFIG` | KV bytes a token of context: the GPU's in-use memory idle after boot, after a cold unique prompt of up to 64K tokens, and after a follow-up that doubles the session | `kvmem-NAME.jsonl` | - |
+| `probe` | This GPU's FP16 matrix-multiply peak and read bandwidth, with no server, in the python settings' `python.mlx` names (`BENCH_MLX_PY` overrides it) | `probe.jsonl` | - |
+
+Every gate row carries `pass` against its bound, and `why` when it fails. A
+gate step ends with one `PASS`, `FAIL` or `SKIP` line for each gate and
+exits non-zero on a `FAIL`, which stops the window. A gate the config gives
+nothing to test, such as the needle under the window without
+`--ctx-size`, prints `SKIP` and its reason. The bounds were set on Inkling
+2 Mini; while settings' `gates.bounds_provisional` is true, the lines of the
+gates timed against them say `bounds provisional`.
+
+| Gate | Passes when |
+|---|---|
+| `graded` | all 16 cases pass, at settings' two `gates.graded` efforts |
+| `followtools`, `longctx` and `needle` follow-ups | `cached` is at least the previous turn's prompt less 64 tokens, and the first token comes within 2 s plus 1 s for each 25K tokens of prompt |
+| `longctx` cold sessions | `cached` is at most 64: the nonce leaves nothing to restore |
+| `needle` | every code is found, and the follow-up names the right one. Both turns go at settings' `gates.needle.effort`: a follow-up at another effort would miss the cache. A needle that needs more of `gate.txt` than there is fails without sending anything |
+| `odd` | at most 1 answer holds an out-of-script character |
+| `mem` | the gate before it wrote at most 256 MiB to swap |
+| `grow` | the session reaches TARGET, every code is found, the code survives the restart, and the turn past `--ctx-size` is refused within 60 s |
+
+The long sessions and the needles fit the context the server serves,
+`/props` `default_generation_settings.n_ctx`, read once it is up: each
+prompt's corpus text stays 6,000 tokens under it, so every request, a
+follow-up and its reply included, fits. Settings' `gates.needle` gives the
+reply's tokens and how many prompt tokens a target token makes with this
+tokenizer. A gate's label gives its size in tokens. A needle's `ttft_s` and
+a long session's `cold_s` are times to the first token.
+
+## The method
+
+### The instrument check
+
+Before a build's numbers decide anything, its instrument needs checking. A
+build is its binary's folder (`~/.mlx-serve/builds/BUILD/mlx-serve`).
+`instrument:CONFIG[:CHUNK]` boots the config three times and takes a KLD
+capture in each:
+
+- a and b, the config as given. The KLD of a against b is the
+  repeatability. It is 0 when the build is deterministic.
+- the config with only `--prefill-chunk` changed, to CHUNK (default 128).
+  Its KLD and perplexity against a are the band: what a change of the order
+  of the prefill math alone moves. The rule calls such a change
+  numerics-only. A KLD capture is an echo request, whose prefill mlx-serve
+  caps at 256 tokens whatever `--prefill-chunk` says, so CHUNK must be
+  under 256 and differ from the config's own; the step refuses otherwise,
+  and refuses a band of 0.
+- the greedy answers, asked in a and b. Which ones repeat is reported and
+  gates nothing.
+
+`instrument GREEDY A B CHUNK` makes the same check from captures already
+taken and GREEDY's ledger runs. It writes `instrument/BUILD.json` in the
+results home, which lists the binary's SHA-256. A row's build must have a
+complete file that lists the row's `bin_sha256`; a row from before the
+harness recorded one is identified by its folder alone and marked
+`(legacy: no sha256)`. Without a file for each arm's build, `compare`
+prints its lines for reading and ends `VERDICT NONE: a build has no
+instrument check`. Run `instrument:` once for each build, in a window, on
+the control config; a later run replaces the file.
+
+### Accuracy
+
+`kld:` captures a config's logprobs over the frozen texts, and records the
+build and the prefill chunk beside them. `kldcompare REF NAME` prints each
+part's KLD movement and perplexity against REF's capture, beside the band
+of REF's build. For a capture from before the harness
+recorded its build, `--engine REF_BUILD NAME_BUILD` names both. It ends
+`PASS-band` when every part's KLD is within the band and the perplexity is
+no worse than the band's own shift, else `TRADE: ...; the user decides`.
+Without the instrument file it gives `NO VERDICT`. A change passes on
+accuracy with `PASS-band` and the gates passing; the gates are a separate
+step. KLD is reported as movement, not loss.
+
+The reference is what the model repo can serve or load: `kldref` scores the
+model's release weights with mlx-lm where settings name them (`reference`),
+and otherwise a pack served the same way, such as the control's, stands in
+as REF.
+
+Drafting changes are judged by speed and the gates.
+
+### The keep rule
+
+A metric's noise is its standard deviation over its mean across runs of one
+setup. With n1 and n2 runs an arm, the smallest change the runs resolve
+(MDE) is 2 × noise × √(1/n1 + 1/n2). A metric needs two runs an arm for a
+verdict. The candidate's config declares its `targets` before the window
+(`bench.py check` warns when a candidate has none): the tok/s or mechanism
+metrics the change is for.
+
+- The **interval** is a bootstrap of the candidate/control ratio over each
+  arm's runs, widened to at least the ratio ± MDE, since a bootstrap of a
+  few runs is too narrow. Where both arms ran the same prompts it pairs
+  them: the median over prompts of the candidate's mean rate over the
+  control's (`_med`), or total tokens over total time (`_tot`).
+- A **gain** counts only on a target: a tok/s target whose interval lies
+  above 1, or a mechanism target that improves by more than its MDE.
+- A tok/s metric **shows a loss** when its median loss exceeds its bar,
+  max(3%, its MDE, 1.5 recorded steps), or its interval lies wholly below
+  0.97. The loss counts on a target, when both hold, beyond 1.5 bars, or
+  when two or more other metrics show one.
+- The verdict is `KEEP` (a gain, no loss), `TRADE` (both: ships only as an
+  accepted trade written before the PR opens), `REJECT` (a loss, no gain),
+  `CONFIRM` (the one loss is weak and off target: rerun that workload with
+  the runs an arm it names, sized to resolve the loss's excess over 3%) or
+  `NEUTRAL` (neither).
+
+`compare` judges each metric on its own. A metric it cannot judge gets a
+line that says why, and the verdict is over the rest: `VERDICT X on the
+rest: N metrics not judged, above`, or `VERDICT NONE: all N metrics left
+out, above`. A metric is left out when:
+
+- **its noise does not hold for the rows.** Each noise figure belongs to
+  one series in `bench/noise.json`. A row's series is its pack's folder,
+  its engine release, its build's folder, its panel, its panel effort and
+  its harness commit (none while the harness was dirty). A key names some
+  of those; a dimension it leaves out matches any row. Outside a key, the
+  line names the first dimension that fails, in that order: `pack X, not
+  Y`, `engine E, not ...` and so on. The harness dimension holds when the
+  row's harness descends from one in the key's `harness`, or equals one in
+  its `harness_also`. A series measured over fewer than 2 windows, or one
+  with a confound written down, judges nothing, and says so for each of its
+  metrics; `plan` warns of the same first.
+- **the arms asked it at different efforts.** A row records what each
+  workload sent: a dict in new rows, one word for the low-effort workloads
+  in older rows, and nothing in the oldest (settings' `panel.legacy_efforts`
+  says what they sent). `compare` lists the rows at each effort and leaves
+  out each workload whose effort differs. A difference at the low effort
+  also leaves out the mechanism shares the server log sums over the whole
+  run (`drafted_per_round`, `copy_per_round`, `plain_share`; not the plain
+  step).
+- **the arms generated different text.** For each workload with
+  per-request records, `compare` takes each arm's median reasoning
+  characters and generated tokens over every request. When the larger over
+  the smaller, less 1, passes settings' `text_bar` for that workload, it
+  prints `DIFFERENT TEXT` for the workload's metrics. An arm of one run
+  reads against `text_bar_one`, since single runs spread wider. `c2` and
+  `c4` send greedy's prompts, so they follow greedy, and when greedy, t1 or
+  edit differs, every metric the panel effort moves (the follow-ups, depth
+  and the shares) is left out too. An arm that reasons never meets one
+  that does not.
+- **the arms ran different panels.** Rows of two panels never compare:
+  every metric is left out, and a line names both panels.
+
+`compare CTRL... vs CAND...` takes ledger line numbers (`-1` is the last
+row, and `bench.py show` numbers them) or names (every row of that name, so
+only in a ledger of one window). `--ledger FILE` reads the rows after it
+from FILE, `--window NAME` names the window of the rows after it, and
+`--effect 2%` sizes the runs for another change. For each metric it prints
+both arms' ranges, the median change, the ratio and its interval, the loss
+bar, the MDE at the runs given and the runs an arm that would resolve the
+effect, then `GAIN`, `LOSS` (shown; whether it counts is the rule's), `-`,
+or `info` for start-to-ready (a new build compiles its kernels at its first
+start) and for a mechanism metric the config does not target. A line ends
+`(target)`, or `(not a target)` when an untargeted interval lies above 1. A
+mechanism metric is compared only when both arms ran the same workloads.
+When a `seedcheck` file sits beside the ledger, it prints the newest one's
+verdict. The last line is the verdict.
+
+`plan EFFECT [WORKLOAD...]` prints the runs an arm that resolve EFFECT
+(such as `3%`) for each workload or metric, and the window's length in full
+panels. `noise [--ledger FILE] [--window NAME] ROW...` prints each metric's
+noise over rows of one setup, pooled over setups with a setup's lone run
+left out, and the series entry to paste into `bench/noise.json`. A row that
+names no window gets one from the gaps between runs: over two hours starts
+a new window. At the runs `plan` gives, a real 3% change passes about half
+the time; twice the runs make it about 80%.
+
+**Drafting changes.** Judge a change to drafting or verify on `thinkdef` at
+the default effort, with `drafted_per_round` (or `plain_share`, where the
+drafter reports it) as its target, and size the window with `bench.py
+plan`.
+
+**A direct check.** Every window includes a check that observes what the
+candidate claims to change.
+
+Each rule below is marked **done** (the harness does it), **by hand** (you
+do it when you plan the window), or *(not yet)*.
+
+| Rule | State |
+|---|---|
+| Run one GPU job at a time. `window.sh` holds `~/.mlx-serve/window.lock`, one lock for every checkout of every model repo, and writes its pid and model repo into it. Outside a window, `bench.py serve`, `kldref` and `probe` take it themselves, `serve` refuses while any mlx-serve runs, `bench.py stop` frees a lock `serve` took and refuses while a window runs, and `build.sh` takes it for a build | done |
+| Kill only a server: `bench.py stop` signals a pidfile's pid only when `ps` names it `mlx-serve` | done |
+| Stop production when it is loaded, wait until no `mlx-serve` runs, and start production again after the window if this window stopped it | done: `window.sh` |
+| Check every step's config, its keys, its binary and its pack before anything stops; the settings and the noise file too | done: `bench.py check` |
+| A failed step stops the window | done |
+| `serve()` stops at once on an HTTP 4xx or a malformed reply, retries only a refused, reset or dropped connection, a timeout, or a 5xx, and leaves no server running whatever ends its wait | done |
+| Require the API key from loopback too, and check the server refuses a request without it | done |
+| A request fails on a stream error event, a missing `finish_reason` or a finish of `error` | done |
+| Refuse to run on battery, or over a load average of 4 after 10 minutes' wait. Flag a run when a video encoder or Time Machine was busy, when the disks were busy, or when macOS reported a GPU fault | done |
+| Fail a step whose server log shows the drafter did not load or did not draft | done |
+| Count tokens with the pack's tokenizer, not the server's count | done |
+| A unique nonce opens each prefill, follow-up, depth, long-session, needle and growth prompt, so no cache hits | done |
+| Score each workload as the median of its prompts, and as total tokens over total time | done |
+| Warm up with one unscored full panel. The first scored run read prompts slower in 9 of 10 windows on Inkling 2 Mini | done: `bench.py check` puts `warm:` of the first speed run's config first, unless a step already warms |
+| Alternate the control and the candidate (A B A B), with the runs an arm from `bench.py plan EFFECT WORKLOAD...` | by hand |
+| Apply the keep rule above, leaving out a run flagged `BACKUP_RUNNING`, `VIDEO_ENCODING`, `ON_BATTERY`, `IO_BUSY` or `GPU_FAULT`, or started over the load bound | done: `bench.py compare` |
+| Judge only with noise of the rows' own series, from 2 windows or more, with nothing beside its runs | done: `bench/noise.json` |
+| A verdict on every gate row, and a `PASS`, `FAIL` or `SKIP` line for each gate | done |
+| The edit check takes exactly one code block equal to the expected file | done |
+| A direct count of random tokens: `odd:` and the `ODD:` flag | done |
+| Grow long sessions from the pinned corpus `corpus/grow.txt`, not from a build tree | done: `grow:` |
+| Sample memory at 1 Hz: wired and compressed, swap, GPU in-use memory; the server's footprint once at the end | done |
+| Record the server's speculative-decoding lines, the granted cache budget, provenance (binary, libraries, pack identity, both commits and their dirty flags, the launch hash), its `MLX_SERVE_*` environment and the full `pmset -g therm` in each row | done |
+| A fresh `--prefix-cache-disk` folder for each run, deleted after | *(not yet)* |
+| Pair sampled prompts across runs and give a bootstrap interval | done: `bench.py compare`. Pairing is by prompt only: the panel sends no `seed`, and `seedcheck:` tells whether mlx-serve would honour one |
+| A workload for each client's request profile (OpenCode, pi), each taken from mlx-serve's own request log line during a real session. Today only the `followtools` gate declares a tool, and no workload returns a tool result | *(not yet)* |
+
+Until the client workloads exist, test a change to client behaviour by hand.
+Work on a real task in one OpenCode or pi session past 64K tokens of context.
+Note anything refused, dropped or sent again, and each turn's time to start.
+
+### Outside a window
+
+A study outside `window.sh` runs without these checks, but still takes the
+lock: any script that times the GPU makes `~/.mlx-serve/window.lock` for its
+whole run, refuses if it is there, and removes it at exit. A study that
+holds the lock and then boots through `bench.py` exports
+`BENCH_LOCK_HELD=1`, as `window.sh` does, or `bench.py` refuses its own
+lock. Three lessons from work on Inkling 2 Mini:
+
+- **A microbenchmark measures the GPU's power state too.** Thirty kernel
+  variants timed in one process spread 12.9% across ten copies of one
+  kernel. Time three to five arms a process, rotated each round, with two
+  copies of the production kernel as an A/A pair, and read a gap only above
+  their spread.
+- **A sampled trace counts dispatch gaps as busy.** Split by kernel family,
+  each share overstated its kernels by about 1.4 times. Count the
+  dispatches and price an empty one before you blame a kernel.
+- **A cache prime can cause the swapping it was meant to avoid.** Reading a
+  whole pack that was already cached evicted everything else, and the plain
+  step drifted from 18.9 to 24-33 ms. Prime only when the control arm reads
+  slow, run boot-level A/Bs in neighbouring pairs, and record free memory
+  at each boot.
+
+## bench/settings.json
+
+What the harness needs to know of one model. `bench.py check` fails on a key
+it does not know or a value of the wrong type. Paths may start with `~`.
+
+| Key | What it holds |
+|---|---|
+| `model` | The model name requests send |
+| `port` | The bench server's port on 127.0.0.1, never production's 8000 |
+| `bin` | Production's mlx-serve binary, in its build folder, whose name is the build |
+| `pack` | Production's pack folder |
+| `src` | The mlx-serve source tree: upstream's `tests/inkling2_kld.py`, the corpora's upstream text, and the tree `build.sh` builds production in |
+| `reference` | The weights `kldref` scores, or `null` for no `kldref` |
+| `python` | `mlxlm` (mlx-lm's, for `kldref`), `tokenizer` (one with `tokenizers`, for every token count) and `mlx` (one with MLX, for `probe`), each a path or `null` |
+| `panel` | `name`, recorded in each new row (a row without one reads as this); `efforts`, what each speed workload sends; `legacy_efforts`, what a row that records none sent; `edits`, the edit workload's files (`commit`, or `null` to read them as they stand, and `files`, `[path, old name, new name]` each); `corpus`, what `corpus.py` builds the frozen texts from |
+| `efforts` | The only `reasoning_effort` words the harness may send, or `null` for any |
+| `gates` | `needle` (`effort`, `reply`, `tokens_per_target`), `graded` (two efforts), `followtools` (one effort), `bounds_provisional` |
+| `drafter` | Which log lines prove drafting: `dflash`, `mtp`, or `null` |
+| `kv_theory` | Bytes a token of context in theory, `{"bf16": N, "kv8": N}`, which `kvmem` prints beside its reading, or `null` |
+| `text_bar` | `{workload: [reasoning, tokens]}`: how far apart the arms' medians may lie, as larger over smaller less 1, before `compare` leaves the workload out |
+| `text_bar_one` | The same for an arm of one run, or `null` to use `text_bar` |
+| `judge_qualified` | `refusal-judge.py`'s `[effort, policy sha256]` once calibrated, or `null` |
+| `watch` | Optional, for `watch.sh`: `match`, `hf`, `commits`, `releases` ([below](#watching-the-sources)) |
+
+## bench/noise.json
+
+```json
+{"source": "...", "series": [
+  {"key": {"model": ["..."], "release": ["..."], "build": ["..."], "panel": ["..."], "effort": ["..."],
+           "harness": ["..."], "harness_also": ["..."]},
+   "noise": {"greedy_med": 0.018},
+   "windows": ["..."], "source": "...", "confound": null}]}
+```
+
+Each entry is one series: the `key` its rows share, each metric's noise as a
+fraction of its mean, the windows it was measured over, where it comes from,
+and a `confound` (anything that ran beside those runs) or `null`. A key
+names `release` or `build`, and leaves out any dimension that should match
+every row. A metric belongs to exactly one series. `bench.py noise` prints
+an entry to paste in. Measure the noise again when the control setup
+changes.
+
+## A config
+
+A JSON file names only what a candidate changes from production. Production
+is settings' binary and pack, served with `--host 127.0.0.1`, the bench's
+port, `--api-key-env MLX_SERVE_API_KEY --api-key-strict`, and the recipe's
+`launch` flags and environment. `bench/configs/control.json`, `{}`, is
+production.
+
+```json
+{"set": {"--kv-quant": "4"}, "targets": ["thinkdef_med"]}
+```
+
+| Key | Meaning |
+|---|---|
+| `bin` | Another mlx-serve binary, such as a candidate from `build.sh NAME`. Its file must be named `mlx-serve`: `bench.py stop` finds a server by that name |
+| `model` | Another pack |
+| `set` | Flags to add or replace, `{"--flag": "value"}`, or `null` for a bare flag |
+| `drop` | Flags to remove |
+| `env` | Environment variables to add; `null` removes one production sets |
+| `workloads` | A subset of the speed workloads. All of them by default |
+| `conc` | The concurrency levels of `conc`, `[2, 4]` by default |
+| `depths` | The prompt sizes of `depth` in tokens, `[32000, 64000]` by default |
+| `drafting` | `false` to measure without the drafter, and no check that it drafts |
+| `targets` | The metrics the change is for, such as `["thinkdef_med"]` or `["plain_step_ms"]`. Only a target's gain counts. Declare them before the window |
+| `name` | The name of the row and its files, the file's name by default |
+
+A key outside this table fails the window before anything stops, and so
+does a binary or pack, the config's or production's, that does not exist.
+Put new configs in `configs/` in the results home; a step path resolves
+there too.
+
+mlx-serve keeps no round-cost table between boots unless
+`MLX_SERVE_ROUND_COST_PERSIST=1` is set, so each run starts cold. A config
+that sets it carries what one run learned into the next run of the same
+binary.
+
+## A window
+
+```sh
+sh deep-mountain/bench/window.sh [--detach] [--keep-down] NAME STEP...
+```
+
+A step is a config (a speed run), `CMD:CONFIG` for the steps above,
+`grow:CONFIG:TARGET[:restart]`, or a step that takes no config (`probe`,
+`kldref`). A step path resolves against the folder you call from, then the
+model repo's `bench/`, then the results home.
+`window.sh` has `bench.py check` check every step, takes the lock, stops
+production (the LaunchAgent `com.llmserver.mlx-serve`) if it is loaded,
+waits up to 120 s for every mlx-serve to end, and runs each step in turn.
+A step that fails stops the window: it logs `FAIL` and names the steps it
+did not run. When the window ends, however it ends, it stops its step's
+server and starts production again, and waits for its health on
+`127.0.0.1:8000`, but only if this window stopped it. With `--keep-down` it
+leaves production stopped, for a study that needs its memory, and prints
+how to start it.
+
+It refuses to start from a checkout in a temporary folder (`/tmp`,
+`/var/folders` or `$TMPDIR`, which the system clears with any results
+inside), or when the model repo or deep-mountain is at a commit its
+`origin/main` does not hold or has uncommitted changes: every row must name
+commits anyone can check out again. For the model repo, deep-mountain
+checked out at another commit than the model repo records counts as a
+change, as it does in the row's `repo_dirty`.
+
+With `--detach` the window runs as a launchd job,
+`com.llmserver.bench-window-SERIES` with SERIES the recipe's
+`bench.series`, so it survives the terminal and never boots out another
+model's window. The job carries `BENCH_OUT`, the model repo and, when set,
+`BENCH_MLX_PY`. `--detach` refuses while the lock is held or the job still
+runs; a finished one stays loaded, and `--detach` replaces it. The log is
+`logs/window-NAME.log` in the results home:
+
+```sh
+tail -f "$(python3 deep-mountain/bench/bench.py where)/logs/window-kv4.log"
+```
+
+To stop a window, send it TERM (`launchctl bootout
+gui/$(id -u)/com.llmserver.bench-window-SERIES`) or Ctrl-C: it kills its
+step at once, stops the step's server, starts production again if it
+stopped it, and frees the lock. The job gives it 240 s for that before
+launchd kills it. A window killed hard (KILL) keeps the lock, whose
+`window` file names its pid and model repo, and may leave its step server
+running: once that pid is gone, run `python3 deep-mountain/bench/bench.py
+stop` in that model repo, `rm -r ~/.mlx-serve/window.lock`, and start
+production with `launchctl bootstrap gui/$(id -u)
+~/Library/LaunchAgents/com.llmserver.mlx-serve.plist`.
+
+## Watching the sources
+
+```sh
+sh deep-mountain/bench/watch.sh
+```
+
+prints each source the model repo pins against its newest revision, marking
+a new one `NEW` and one that did not answer `???`, then the engine's commits
+since the pinned one that match settings' `watch.match`. It reads public
+APIs only (it needs `gh` and `curl`), so it runs during a window. The pins
+are the recipe's: each Hugging Face repo in `weights`, with how many of the
+files its manifest lists changed since the pin, and the engine's tag and
+commit. Settings' `watch` adds what the recipe does not pin:
+
+| Key | What it adds |
+|---|---|
+| `match` | An awk regular expression a commit subject must match, in lowercase, such as `fix\|m1\|spec`. Every commit when absent |
+| `hf` | `{"OWNER/NAME": "COMMIT"}`: other Hugging Face repos at a pinned commit |
+| `commits` | `{"OWNER/NAME": "SHA"}`: GitHub repos whose newest commit is pinned, such as a patch's source |
+| `releases` | `["OWNER/NAME"]`: GitHub repos with no pin, whose latest release it prints |
+
+## Building a candidate
+
+```sh
+sh deep-mountain/bench/build.sh                    # production
+sh deep-mountain/bench/build.sh NAME [DIFF...]     # a candidate
+```
+
+`build.sh` builds the engine the recipe pins as upstream's release workflow
+does: `engine.tag`, checked to be `engine.commit`, with `engine.patches` in
+order, each checked against its SHA-256, and the Zig tarball and the staged
+libllama checked against `engine.deps`. With no NAME it builds production
+in settings' `src` tree, into the folder settings' `bin` is in; that
+folder's name is the build's version and must start with the tag
+(`26.12.2-...`). Once built, a second run changes nothing. `build.sh NAME
+[DIFF...]` builds a candidate, the pin, its patches and each diff, into
+`~/.mlx-serve/builds/dev-NAME/mlx-serve`, in `~/.mlx-serve/dev-src-TAG`, a
+copy-on-write clone of production's tree made once and shared by every
+model at that tag. `--mlx` rebuilds MLX for a diff to it, `--stock` leaves
+out the recipe's patches, and `--tag TAG COMMIT` builds another upstream
+tag, whose Zig and libllama the recipe does not pin. A build holds the GPU
+lock, so it refuses while a window runs.
+
+## Once per machine
+
+```sh
+python3 deep-mountain/bench/corpus.py
+```
+
+`corpus.py` rebuilds the frozen texts in `corpus/` in the results home from
+pinned git revisions, as settings' `panel.corpus` says: `gate.txt` for the
+prompts, `grow.txt` (mlx-serve's own source) for `grow:`, and `kld/`, the
+files `tests/inkling2_kld.py` reads, for `kld:`. Make the python
+environments settings' `python` names: one with `tokenizers`
+(`requirements.txt`, installed with `--require-hashes`), and, for a model
+with a `reference`, one with mlx-lm (`requirements-mlxlm.txt`) for `kldref`,
+which you run once in a window.
+
+## Where results live
+
+Results, logs, outputs and the corpus from every checkout of a model go to
+one folder outside the repo, the results home: `$BENCH_OUT`, else
+`~/.mlx-serve/bench/SERIES`, SERIES the recipe's `bench.series`
+(`python3 deep-mountain/bench/bench.py where`). A worktree removed takes no
+ledger with it, and two checkouts write one ledger. Never commit results.
+
+A model repo checkout from before this kept results in its own
+`bench/out/`. While one does, `bench.py` refuses every command that reads
+the ledger or writes a result in the results home (a `BENCH_OUT` naming it
+included), except `where`, `stop`, `plan`, and `compare` and `noise` with
+`--ledger`. A `BENCH_OUT` of another folder runs. Migrate once, when no
+window runs:
+
+1. Wait for every running window to end (`~/.mlx-serve/window.lock` gone).
+2. In the main checkout: `sh deep-mountain/bench/migrate-out.sh`. It moves
+   `bench/out` to the results home and leaves a link in its place, so every
+   `bench/out/...` path still reads the same files. Run again, it changes
+   nothing. It refuses while the lock is held, and when the results home
+   already holds files: then merge by hand.
+3. A worktree that wrote results of its own: append its new ledger rows to
+   the results home's `ledger.jsonl` by hand, copy its other files beside
+   them, then remove the worktree.
+4. In any other checkout, `sh deep-mountain/bench/migrate-out.sh` links
+   `bench/out` to the results home.
+
+## Tests
+
+`python3 bench/test_bench.py` tests the harness's pure parts without a
+server, `python3 bench/test_window.py` the shell scripts with stand-ins for
+launchctl, the build tools and the network, and `scripts/check.sh` and CI
+run every test from this repo's top level, with `BENCH_OUT` in a scratch
+folder.
