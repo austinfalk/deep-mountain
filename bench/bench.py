@@ -2147,7 +2147,7 @@ def instrument_notes(rows, out):
             unknown.append(f"no instrument check for {r['name']} {r['t']}: its binary is in no build folder")
         else:
             shas.setdefault(b, set()).add(sha or None)
-    why = {b: instrument_missing(out, b, shas[b] - {None}) for b in sorted(shas)}
+    why = {b: instrument_missing(out, b, shas[b] - {None}, legacy=None in shas[b]) for b in sorted(shas)}
     missing = unknown + [w for w in why.values() if w]
     return ([f"no verdict: {w}" for w in missing] +
             [instrument_line(out, b, legacy=None in shas[b]) for b, w in why.items() if not w]), bool(missing)
@@ -2866,9 +2866,11 @@ BAND_CHUNK = 128  # the band capture's --prefill-chunk
 INSTRUMENT_KEYS = {"engine", "bin_sha256", "kld", "ppl", "greedy_repeat"}
 
 
-def instrument_missing(out, eng, shas=()):
+def instrument_missing(out, eng, shas=(), legacy=False):
     """Why there is no complete instrument check for build ENG (a binary's folder) in OUT/instrument, of the binaries
-    shas (the sha256 the rows recorded, when they did), or None."""
+    shas (the sha256 the rows recorded, when they did), or None. legacy: some rows record no sha256, so nothing ties
+    them to the binary the check measured, which may have been rebuilt since; the check covers them only when its
+    file says "legacy": true, set by hand by someone who knows the folder still holds the binary they ran."""
     p = Path(out) / "instrument" / f"{eng}.json"
     how = "run the step instrument:CONFIG on it in a window, or bench.py instrument GREEDY A B CHUNK"
     if not p.is_file():
@@ -2887,8 +2889,13 @@ def instrument_missing(out, eng, shas=()):
     if not ok:
         return f"the instrument check for {eng} is incomplete ({p}): {how}"
     other = sorted({s for s in shas if s and s != r["bin_sha256"]})
-    return f"the instrument check for {eng} is of another binary than {', '.join(x[:12] for x in other)}: {how}" \
-        if other else None
+    if other:
+        return f"the instrument check for {eng} is of another binary than {', '.join(x[:12] for x in other)}: {how}"
+    if legacy and r.get("legacy") is not True:
+        return (f"the instrument check for {eng} does not cover rows that record no sha256 of their binary: if {eng} "
+                f"still holds the binary they ran, set \"legacy\": true in {p} (deep-mountain/bench/README.md, "
+                f"\"Rows from before bin_sha256\")")
+    return None
 
 
 def instrument_line(out, eng, legacy=False):

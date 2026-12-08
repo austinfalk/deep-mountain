@@ -152,8 +152,9 @@ def make_row(name, t, scale=1.0, effort="absent", build="26.12.2-a", pack="Pack-
     return r
 
 
-def instrument_check(out, build, sha="a" * 64):
-    """A complete instrument file for build in out, with a capture file it points at."""
+def instrument_check(out, build, sha="a" * 64, legacy=False):
+    """A complete instrument file for build in out, with a capture file it points at; legacy: marked by hand to cover
+    rows that record no sha256."""
     (out / "instrument").mkdir(parents=True, exist_ok=True)
     (out / "cap.json").write_text("{}")
     (out / "instrument" / f"{build}.json").write_text(json.dumps({
@@ -161,7 +162,7 @@ def instrument_check(out, build, sha="a" * 64):
         "kld": {"aa": {"short": 0.0, "long": 0.0}, "band": {"short": 1e-4, "long": 2e-4}, "chunk": 128,
                 "captures": {"a": {"short": "cap.json", "long": "cap.json"}}},
         "ppl": {"a": {"short": 1.5, "long": 1.6}, "chunk": {"short": 1.5, "long": 1.6}},
-        "greedy_repeat": {"identical": 6, "runs": 2, "prompts": 6}}))
+        "greedy_repeat": {"identical": 6, "runs": 2, "prompts": 6}} | ({"legacy": True} if legacy else {})))
 
 
 def use(settings, noise, rows=(), **kw):
@@ -405,12 +406,14 @@ def inkling_instrument(build, sha="a" * 64, **kld):
             "greedy_repeat": {"config": "ctl", "runs": 2, "prompts": 6, "identical": 6, "differ": []}}
 
 
-def write_inkling_instrument(folder, build, sha="a" * 64, ps=(0.5,), **kld):
-    """inkling_instrument for build in folder, with the A captures it names."""
+def write_inkling_instrument(folder, build, sha="a" * 64, ps=(0.5,), legacy=False, **kld):
+    """inkling_instrument for build in folder, with the A captures it names; legacy: marked by hand to cover rows
+    that record no sha256."""
     (Path(folder) / "instrument").mkdir(parents=True, exist_ok=True)
     for c in CAPS["a"].values():
         (Path(folder) / c).write_text(json.dumps(capture(list(ps))))
-    (Path(folder) / "instrument" / f"{build}.json").write_text(json.dumps(inkling_instrument(build, sha, **kld)))
+    (Path(folder) / "instrument" / f"{build}.json").write_text(json.dumps(
+        inkling_instrument(build, sha, **kld) | ({"legacy": True} if legacy else {})))
 
 
 # Qwen4's form: A/A 0, a band of 0.015 with a perplexity shift of 8.2 to 8.22 (0.24%), captures under kld/.
@@ -585,7 +588,7 @@ class InklingCompare(unittest.TestCase):
         for r in legacy:
             del r["prov"]  # from before prov: no sha256, so the instrument check is the folder's alone
         use(inkling_settings(), inkling_noise(), legacy + ctrl)
-        instrument_check(b.OUT, "26.12.2-a")
+        instrument_check(b.OUT, "26.12.2-a", legacy=True)
         out = run_compare("old", "vs", "control")
         self.assertIn("panel at minimal: control 2026-12-06 10:00:00", out)
         self.assertIn("panel at none: old 2026-11-29 10:00:00", out)
@@ -2830,11 +2833,12 @@ def history(root):
     return shas
 
 
-def keep_ledger(rows, build=None):
-    """rows as a ledger in a folder of their own, with build's instrument check (Inkling's form) beside it."""
+def keep_ledger(rows, build=None, legacy=True):
+    """rows as a ledger in a folder of their own, with build's instrument check (Inkling's form) beside it. Inkling's
+    2026-11-28 rows record no sha256: the check covers them only marked legacy, as by hand."""
     d = Path(tempfile.mkdtemp(dir=TMP.name))
     if build:
-        write_inkling_instrument(d, build)
+        write_inkling_instrument(d, build, legacy=legacy)
     (d / "ledger.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     return d / "ledger.jsonl"
 
@@ -3095,6 +3099,10 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
         self.assertIn(f"no verdict: no instrument check for {INK_BUILD}", out)
         self.assertTrue(out.rstrip().endswith("VERDICT NONE: a build has no instrument check"), out)
         self.assertIn("t1_med", out)  # the lines still print, for reading
+        out = compare_ledger(keep_ledger(self.CTRL + self.H090, INK_BUILD, legacy=False), "1", "2", "3", "vs", "h090")
+        self.assertIn(f"no verdict: the instrument check for {INK_BUILD} does not cover rows that record no sha256 of "
+                      f"their binary: if {INK_BUILD} still holds the binary they ran, set \"legacy\": true in", out)
+        self.assertTrue(out.rstrip().endswith("VERDICT NONE: a build has no instrument check"), out)
         out = compare_ledger(keep_ledger(self.CTRL + self.H090, INK_BUILD), "1", "2", "3", "vs", "h090")
         self.assertRegex(out, r"VERDICT CONFIRM")
         self.assertIn(f"instrument {INK_BUILD} (2026-12-07 10:00:00): A/A KLD 0.00e+00 short, 0.00e+00 long; band "
@@ -3512,7 +3520,11 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
             self.assertIn(f"no verdict: no instrument check for up -: {why}", out)
             self.assertTrue(out.rstrip().endswith("VERDICT NONE: a build has no instrument check"), out)
         ledger = self.ledger([built(x) for x in self.CTRL + self.UP[:1]] + [{**built(self.UP[1]), "prov": {}}])
-        write_instrument(ledger.parent)
+        write_instrument(ledger.parent)  # the build was checked, but a row records no sha256 of its binary
+        out = compare_ledger(ledger, "ctl", "vs", "up")
+        self.assertIn("does not cover rows that record no sha256", out)
+        self.assertTrue(out.rstrip().endswith("VERDICT NONE: a build has no instrument check"), out)
+        write_instrument(ledger.parent, legacy=True)  # marked by hand: the folder still holds the binary they ran
         out = compare_ledger(ledger, "ctl", "vs", "up")
         self.assertIn("(legacy: no sha256)", out)
         self.assertNotIn("VERDICT NONE", out)

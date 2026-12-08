@@ -194,12 +194,21 @@ capture in each:
 `instrument GREEDY A B CHUNK` makes the same check from captures already
 taken and GREEDY's ledger runs. It writes `instrument/BUILD.json` in the
 results home, which lists the binary's SHA-256. A row's build must have a
-complete file that lists the row's `bin_sha256`; a row from before the
-harness recorded one is identified by its folder alone and marked
-`(legacy: no sha256)`. Without a file for each arm's build, `compare`
-prints its lines for reading and ends `VERDICT NONE: a build has no
-instrument check`. Run `instrument:` once for each build, in a window, on
-the control config; a later run replaces the file.
+complete file that lists the row's `bin_sha256`. Without a file for each
+arm's build, `compare` prints its lines for reading and ends `VERDICT
+NONE: a build has no instrument check`. Run `instrument:` once for each
+build, in a window, on the control config; a later run replaces the file.
+Each candidate's build folder needs its own.
+
+#### Rows from before bin_sha256
+
+A row from before the harness recorded `bin_sha256` names only its build
+folder, and the binary there may have been rebuilt since. The folder's
+check covers such rows only when its file says `"legacy": true`: add that
+key by hand, and only when you know the folder still holds the binary the
+rows ran (its build log, or no rebuild since). `compare` then marks the
+instrument line `(legacy: no sha256)`. Without it, those rows get no
+verdict, as neither older harness gave them one.
 
 ### Accuracy
 
@@ -540,9 +549,13 @@ in settings' `src` tree, into the folder settings' `bin` is in; that
 folder's name is the build's version and must start with the tag
 (`26.12.2-...`). Once built, a second run changes nothing. `build.sh NAME
 [DIFF...]` builds a candidate, the pin, its patches and each diff, into
-`~/.mlx-serve/builds/dev-NAME/mlx-serve`, in `~/.mlx-serve/dev-src-TAG`, a
-copy-on-write clone of production's tree made once and shared by every
-model at that tag. `--mlx` rebuilds MLX for a diff to it, `--stock` leaves
+`~/.mlx-serve/builds/dev-SERIES-NAME/mlx-serve` (SERIES the recipe's
+`bench.series`), in `~/.mlx-serve/dev-src-TAG`, a copy-on-write clone of
+production's tree made once and shared by every model at that tag. The
+folder's `bench-series` file names its series, and a rebuild replaces only
+a candidate of the same series: another model's, or an older `dev-NAME`
+folder, is refused, so its instrument checks and ledger rows keep their
+binary. `--mlx` rebuilds MLX for a diff to it, `--stock` leaves
 out the recipe's patches, and `--tag TAG COMMIT` builds another upstream
 tag, whose Zig and libllama the recipe does not pin. A build holds the GPU
 lock, so it refuses while a window runs.

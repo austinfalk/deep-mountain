@@ -7,7 +7,7 @@
 #                                                       into the folder settings' bin is in
 #   sh deep-mountain/bench/build.sh NAME [DIFF...]      a candidate: the pin, its patches, then
 #                                                       each DIFF in order, into
-#                                                       ~/.mlx-serve/builds/dev-NAME
+#                                                       ~/.mlx-serve/builds/dev-SERIES-NAME
 #   sh deep-mountain/bench/build.sh --mlx NAME DIFF...  a DIFF changes MLX (lib/mlx-src): rebuild MLX too
 #   sh deep-mountain/bench/build.sh --stock NAME [DIFF...]           no patches: upstream as released
 #   sh deep-mountain/bench/build.sh --tag TAG COMMIT NAME [DIFF...]  another upstream tag, checked to
@@ -18,7 +18,10 @@
 # run changes nothing. A candidate builds in ~/.mlx-serve/dev-src-TAG, a
 # copy-on-write clone of settings' src tree made once and shared by every
 # model at TAG, so it leaves production's build and source alone; point a
-# config's "bin" at it. A DIFF is a git diff against the patched tree, or the
+# config's "bin" at it. SERIES is the recipe's bench.series, so two models'
+# candidates never share a folder; a build folder holds its series in the
+# file bench-series, and build.sh replaces only a candidate of its own series.
+# Older dev-NAME folders still serve, and are never replaced. A DIFF is a git diff against the patched tree, or the
 # stock one with --stock (paths a/src/...). The tag's commit, the Zig tarball
 # and the staged libllama are checked against the recipe; under --tag, whose
 # deps the recipe does not pin, the tree keeps the Zig it was cloned with and
@@ -55,7 +58,7 @@ R=$(model_repo) || die "$NO_REPO"
 # What the build reads from the model repo, set by the eval below: the
 # recipe's engine pin, its patches ("SHA256 PATH" lines, PATH in the model
 # repo) and deps, and settings' src and bin.
-pin_git='' pin_tag='' pin_commit='' patches='' zig_version='' zig_sha256='' llama_sha256='' src='' bin=''
+pin_git='' pin_tag='' pin_commit='' patches='' zig_version='' zig_sha256='' llama_sha256='' src='' bin='' series=''
 vars=$(python3 - "$R" <<'EOF'
 import json, os, shlex, sys
 from pathlib import Path
@@ -68,7 +71,8 @@ try:
          "patches": "\n".join(f"{p['sha256']} {p['path']}" for p in e["patches"]),
          "zig_version": deps["zig"]["version"], "zig_sha256": deps["zig"]["sha256"],
          "llama_sha256": deps["libllama"]["sha256"],
-         "src": os.path.expanduser(settings["src"]), "bin": os.path.expanduser(settings["bin"])}
+         "src": os.path.expanduser(settings["src"]), "bin": os.path.expanduser(settings["bin"]),
+         "series": recipe["bench"]["series"]}
 except KeyError as x:
     sys.exit(f"{repo}: recipe.json or its bench settings have no {x}")
 except (OSError, ValueError, TypeError) as x:
@@ -183,8 +187,9 @@ lay_out_build() {
 	[ "$("$b" --version 2>/dev/null | awk 'NR == 1 {print $2}')" = "$_v" ] || die "the staged mlx-serve does not report $_v"
 }
 
-# build TREE VERSION OUT: MLX, libllama and mlx-serve in TREE, laid out beside
-# OUT, then moved into place, so a failed build leaves the last one whole.
+# build TREE VERSION OUT [SERIES]: MLX, libllama and mlx-serve in TREE, laid
+# out beside OUT, then moved into place, so a failed build leaves the last one
+# whole. A candidate's folder records the SERIES it was built for.
 build() {
 	[ $pinned = no ] || fetch_zig "$1"
 	# MLX skips its build while its stamp matches the submodules' commits, which
@@ -202,6 +207,7 @@ build() {
 	[ $mlx = no ] || rm -f "$1/lib/mlx/.version"
 	rm -rf "$3.staging"
 	lay_out_build "$1" "$3.staging" "$2" "$log"
+	[ -z "${4:-}" ] || echo "$4" >"$3.staging/bench-series"
 	rm -rf "${3:?}"
 	mv "$3.staging" "$3"
 }
@@ -255,10 +261,18 @@ for d in "$@"; do [ -f "$d" ] || die "no such diff: $d"; done
 [ "$(version_of "$bin")" = "$prod_version" ] || die "build production first: sh deep-mountain/bench/build.sh"
 need_tools
 gpu_lock
+case $series in
+'' | *[!A-Za-z0-9._-]*) die "recipe.json's bench.series takes letters, digits, dots, dashes and underscores, not '$series'" ;;
+esac
 D=$HOME/.mlx-serve/dev-src-$tag
-out=$builds/dev-$name
+out=$builds/dev-$series-$name
 log=$out.log
-version=${tag#v}-dev-$name
+version=${tag#v}-dev-$series-$name
+# Another series' build, or one from before folders named their series, may
+# have instrument checks and ledger rows tied to it: never replace it.
+if [ -e "$out" ] && [ "$(cat "$out/bench-series" 2>/dev/null)" != "$series" ]; then
+	die "$out holds a build that is not $series's (its bench-series file says '$(cat "$out/bench-series" 2>/dev/null)'): choose another NAME"
+fi
 : >"$log"
 if [ ! -d "$D/.git" ]; then
 	info "cloning $src to $D (copy-on-write: only its build outputs take space, about 5 GB)"
@@ -279,6 +293,6 @@ for d in "$@"; do
 	git -C "$D" apply "$(cd "$(dirname "$d")" && pwd)/$(basename "$d")" || die "$d does not apply to $D"
 done
 info "building $version: a few minutes, more with --mlx or a new tag (log: $log)"
-build "$D" "$version" "$out"
+build "$D" "$version" "$out" "$series"
 ok "built $out/mlx-serve"
-echo "In a config: \"bin\": \"~/.mlx-serve/builds/dev-$name/mlx-serve\""
+echo "In a config: \"bin\": \"~/.mlx-serve/builds/dev-$series-$name/mlx-serve\""

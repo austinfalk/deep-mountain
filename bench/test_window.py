@@ -588,7 +588,8 @@ def diff(old, new):
 
 class Build(Fixture):
     """build.sh builds the engine the model repo's recipe pins, with its patches and deps, into settings' bin folder
-    (production) or ~/.mlx-serve/builds/dev-NAME (a candidate), from a stand-in upstream with tags v1.0 and v2.0."""
+    (production) or ~/.mlx-serve/builds/dev-SERIES-NAME (a candidate), from a stand-in upstream with tags v1.0 and
+    v2.0."""
     def setUp(self):
         super().setUp()
         self.shims(BUILD_SHIMS)
@@ -676,8 +677,10 @@ class Build(Fixture):
         (self.d / "cand.diff").write_text(diff("patched", "candidate"))
         r = self.run_sh("build.sh", "cand", "../cand.diff", timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.version("dev-cand"), f"mlx-serve 1.0-dev-cand (candidate {self.c1})")
-        self.assertIn('In a config: "bin": "~/.mlx-serve/builds/dev-cand/mlx-serve"', r.stdout)
+        self.assertEqual(self.version("dev-series1-cand"), f"mlx-serve 1.0-dev-series1-cand (candidate {self.c1})")
+        self.assertIn('In a config: "bin": "~/.mlx-serve/builds/dev-series1-cand/mlx-serve"', r.stdout)
+        self.assertEqual((self.d / ".mlx-serve" / "builds" / "dev-series1-cand" / "bench-series").read_text(),
+                         "series1\n")
         self.assertTrue((self.d / ".mlx-serve" / "dev-src-v1.0" / ".git").is_dir())
         self.assertEqual([c for c in self.calls() if c.startswith(("zig", "build-mlx", "curl"))],
                          ["zig build dev-src-v1.0"])
@@ -703,16 +706,42 @@ class Build(Fixture):
         self.fresh_log()
         r = self.build("--stock", "--tag", "v2.0", self.c2, "two")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.version("dev-two"), f"mlx-serve 2.0-dev-two (upstream two {self.c2})")
+        self.assertEqual(self.version("dev-series1-two"), f"mlx-serve 2.0-dev-series1-two (upstream two {self.c2})")
         self.assertTrue((self.d / ".mlx-serve" / "dev-src-v2.0" / ".git").is_dir())
         self.assertFalse([c for c in self.calls() if c.startswith("curl")])
         r = self.build("--stock", "s")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.version("dev-s"), f"mlx-serve 1.0-dev-s (upstream {self.c1})")
+        self.assertEqual(self.version("dev-series1-s"), f"mlx-serve 1.0-dev-series1-s (upstream {self.c1})")
         r = self.build("--tag", "v2.0", self.c1, "bad")
         self.assertEqual(r.returncode, 1)
         self.assertIn(f"v2.0 is commit {self.c2} in {self.d / '.mlx-serve' / 'dev-src-v2.0'}, not {self.c1}", r.stderr)
-        self.assertIsNone(self.version("dev-bad"))
+        self.assertIsNone(self.version("dev-series1-bad"))
+
+    def test_a_candidate_replaces_only_its_own_series_build(self):
+        """A rebuild of the same NAME replaces the series' own candidate; a folder of that name another series built,
+        or one with no bench-series file (built before folders named their series), is refused and left whole."""
+        self.assertEqual(self.build().returncode, 0)
+        self.fresh_log()
+        self.assertEqual(self.build("--stock", "c").returncode, 0)
+        self.fresh_log()
+        r = self.build("--stock", "c")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.version("dev-series1-c"), f"mlx-serve 1.0-dev-series1-c (upstream {self.c1})")
+        for stamp in ("series2\n", None):
+            with self.subTest(stamp=stamp):
+                self.fresh_log()
+                other = self.d / ".mlx-serve" / "builds" / "dev-series1-o"
+                other.mkdir(parents=True, exist_ok=True)
+                (other / "mlx-serve").write_text("another series' build\n")
+                (other / "bench-series").unlink(missing_ok=True)
+                if stamp:
+                    (other / "bench-series").write_text(stamp)
+                r = self.build("--stock", "o")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(f"{other} holds a build that is not series1's", r.stderr)
+                self.assertEqual((other / "mlx-serve").read_text(), "another series' build\n")
+                self.assertFalse([c for c in self.calls() if c.startswith("zig")])
+                self.assertFalse(self.lock.exists())
 
     def test_refusals_build_nothing(self):
         """Each refusal names what is wrong, builds nothing and leaves no lock."""
