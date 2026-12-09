@@ -4242,6 +4242,21 @@ class GuardGaps(unittest.TestCase):
         rows[1]["flags"] = ["GPU_FAULT"]  # a void row was never in any noise figure
         self.assertEqual([void for _, _, _, void in b.flagged_in(entry, list(enumerate(rows, 1)))], [True])
 
+    def test_a_flagged_row_the_key_holds_is_found_though_the_window_was_renamed(self):
+        """Inkling row 213's case. An entry records the name a window had when `noise` ran over a selection; naming
+        the whole ledger can call it something else, because a row that was outside the selection joins the run and
+        moves the name. Matching on the window alone then found nothing, and row 213 is flagged, not void, and in
+        the pool the entry was measured over."""
+        rows = [make_row("control", t, panel="ink-1", effort=dict(WL))
+                for t in ("2026-12-05 10:00:00", "2026-12-05 10:30:00", "2026-12-05 11:00:00")]
+        rows[2]["flags"] = ["ODD:thinkdef"]
+        self.repo(rows=rows)
+        entry = {"key": {"model": ["Pack-8bit"]}, "windows": ["2026-12-05T09:12"],  # a name no row carries now
+                 "noise": {"greedy_med": 0.02}, "confound": None}
+        self.assertNotIn("2026-12-05T09:12", b.window_names(rows))
+        got = b.flagged_in(entry, list(enumerate(rows, 1)))
+        self.assertEqual([(i, inside, void) for i, _, inside, void in got], [(3, True, False)])
+
     def test_a_step_that_writes_no_row_brings_no_metric_closer(self):
         with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
             repo = self.repo()
@@ -4261,7 +4276,7 @@ class GuardGaps(unittest.TestCase):
     def test_a_key_matches_its_launch_in_any_order(self):
         row = {"cfg": {"argv": ["/b/x/mlx-serve", "--ctx-size", "262144", "--kv-quant", "8"]}, "prov": {}}
         self.assertIsNone(b.outside_series(row, {"launch": ["--kv-quant 8 --ctx-size 262144"]}))
-        self.assertIsNone(b.outside_series({"cfg": {}}, {"model": []} and {}))  # no key, nothing to fail
+        self.assertIsNone(b.outside_series({"cfg": {}}, {}))  # no key, nothing to fail
         self.assertIn("unrecorded", b.outside_series({"cfg": {}}, {"launch": ["--ctx-size 262144"]}))
 
     def test_compare_says_when_one_arm_served_two_setups(self):

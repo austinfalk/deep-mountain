@@ -35,7 +35,7 @@ which stops the production server first, holds the GPU lock and restores product
                               entry for bench/noise.json
   bench.py manifest [--drift] [--from DIR] STEP...   what each planned arm would run and what would judge it:
                               the resolved command and environment, the binary, pack and harness, the noise series
-                              per metric, the rows it pools with and whether they recorded this launch. --drift:
+                              per metric, the rows it pools with and whether they served this setup. --drift:
                               the same over every config. Reads only
   bench.py check [--from DIR] [STEP...]   validate settings, noise, configs and a window's steps; print the steps
                               resolved, with a warm-up first when a speed run would be the first scored step
@@ -507,7 +507,6 @@ def use(repo):
     path = lambda p: Path(p).expanduser() if p else None
     OUT = results_home((RECIPE.get("bench") or {}).get("series") if isinstance(RECIPE.get("bench"), dict) else None)
     LEDGER, PIDFILE = (OUT / "ledger.jsonl", OUT / "server.pid") if OUT else (None, None)
-    ENVS.clear()  # a recipe's launch.env is read per (commit, repo): another repo must not read this one's
     LEGACY_OUT = REPO / "bench" / "out" if REPO else None  # where results lived before the results home
     MODEL, PORT = s.get("model"), s.get("port")
     BASE = f"http://127.0.0.1:{PORT}"
@@ -1870,7 +1869,8 @@ def env_merge(base, own):
 
 def env_at(commit):
     """The environment a recipe launched with at a model-repo commit: its launch.env, read with git show. None when
-    the commit cannot be read, which a squash merge and a deleted branch can leave behind."""
+    the commit cannot be read, which a squash merge and a deleted branch can leave behind. Values are left as the
+    recipe wrote them, so env_merge drops a null here exactly as it drops one from a config."""
     if not commit:
         return None
     if (commit, REPO) not in ENVS:
@@ -1879,7 +1879,7 @@ def env_at(commit):
         try:
             launch = json.loads(got.stdout)["launch"]
             env = launch.get("env") if isinstance(launch, dict) else None
-            ENVS[commit, REPO] = {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else None
+            ENVS[commit, REPO] = ({str(k): v for k, v in env.items()} if isinstance(env, dict) else None)
         except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
             ENVS[commit, REPO] = None
     return ENVS[commit, REPO]
@@ -2406,7 +2406,7 @@ def env_notes(rows):
             at = (r.get("prov") or {}).get("repo")
             unknown.append(f"{r['name']} {r['t']} ("
                            + (f"model repo {at}, whose recipe cannot be read" if at else "it records no model repo"
-                              " commit, as rows before 2026-12-05 do not") + ")")
+                              " commit, as no row before 2026-12-08 does") + ")")
     said = []
     if len(seen) > 1:
         said.append("the rows did not all serve in one environment: "
@@ -2419,10 +2419,12 @@ def env_notes(rows):
 
 
 def arm_notes(arms):
-    """compare's line when one arm's own rows did not all serve one setup: its launch, its environment or its
-    efforts. Between arms a difference is the point of an A/B, so this asks only within an arm, where a difference
-    is a mistake. It fires whatever a series key names, so the hazard shows where the verdict is made and not only
-    in `manifest` beforehand."""
+    """compare's line when one arm's own rows did not all serve one setup: its launch or its environment. Efforts
+    are not asked here, because mixed_efforts and differ already report those over both arms. Between arms a
+    difference is the point of an A/B, so this asks only within an arm, where a difference is a mistake. It fires
+    whatever a series key names, so the hazard shows where the verdict is made and not only in `manifest`
+    beforehand. It is narrower than setup(): launch_of drops LAUNCH_SKIP, so a pack difference inside one arm
+    shows in the model dimension rather than here."""
     said = []
     for which, rows in zip(("control", "candidate"), arms):
         seen = {}
@@ -2577,8 +2579,9 @@ def noise(args):
         key = {k: sorted({s[k] for s in ss}) for k in DIMS if all(s[k] is not None for s in ss)}
         for k in DIMS:
             if k not in key:
-                print(f"left out of the key, a row records none: {k}; the entry then judges a row whatever its {k},"
-                      f" which for launch or env is the hazard the dimension exists to catch")
+                said = ", the hazard these two dimensions exist to catch" if k in ("launch", "env") else ""
+                print(f"left out of the key, a row records none: {k}; the entry then judges a row whatever its"
+                      f" {k}{said}")
         print(json.dumps({"key": key, "noise": kept, "windows": wins,
                           "source": "ROWS", "confound": None}))
         print("Put that entry in bench/noise.json's series in place of the one it replaces (a metric belongs to one "
@@ -3709,16 +3712,20 @@ def judging(row):
 
 
 def flagged_in(entry, ledger):
-    """Rows carrying flags in the windows a series was measured over, each with whether the key holds it and whether
-    it is void. The window is read through window_names, as `noise` reads it, since a row that records none takes a
-    name from its time and 219 of the Inkling ledger's rows record none. A void row was never in any noise figure,
-    because `noise` selects through select(), which leaves it out; a flagged row the key holds may be among the rows
-    the noise pooled, and one outside the key is what `confound` is for. The window names are inferred over the
-    whole ledger, so a row at a window's edge may be named differently than when `noise` ran over a selection."""
+    """Rows carrying flags that a series' noise may have pooled, each with whether the key holds it and whether it
+    is void. A flagged row the key holds is always one of them, whatever window it is put in: that is the case that
+    matters, and matching on the window alone missed it. An entry records the name a window had when `noise` ran
+    over a selection, and naming the whole ledger can call the same window something else, because a row that was
+    outside the selection joins the run and moves the name to its own first row. Inkling row 213 is the live case:
+    the entry says 2026-12-06T14:13 and the whole ledger says 2026-12-06T13:56. So the recorded names are taken
+    together with the windows the held rows now fall in. A void row was never in any noise figure, because `noise`
+    selects through select(), which leaves it out; a flagged row outside the key is what `confound` is for."""
     rows = [r for _, r in ledger]
     named = dict(zip((i for i, _ in ledger), window_names(rows))) if rows else {}
-    return [(i, r, outside_series(r, entry["key"]) is None, bool(void(r)))
-            for i, r in ledger if (r.get("window") or named.get(i)) in entry["windows"] and r.get("flags")]
+    inside = {i for i, r in ledger if outside_series(r, entry["key"]) is None}
+    want = set(entry["windows"]) | {named[i] for i in inside if named.get(i)}
+    return [(i, r, i in inside, bool(void(r))) for i, r in ledger
+            if r.get("flags") and (i in inside or (r.get("window") or named.get(i)) in want)]
 
 
 def pooling(row, ledger):
@@ -3750,8 +3757,7 @@ def manifest_arm(n, of, cmd, cfg, planned_runs, ledger):
     if prov.get("unread"):
         print(f"  NOT HERE  {prov['unread']}: the hashes below are unread, and this arm cannot run yet")
     print(f"  command   {' '.join(argv)}")
-    env = cfg.get("env_all") or {}
-    print(f"  env       {' '.join(f'{k}={v}' for k, v in sorted(env.items())) or '(none)'}")
+    print(f"  env       {' '.join(f'{k}={v}' for k, v in sorted(served_env(cfg).items())) or '(none)'}")
     print(f"  binary    {argv[0]}")
     print(f"            sha8 {(prov['bin_sha256'] or '')[:8] or 'unreadable'}, release {prov['engine'] or 'unknown'},"
           f" build folder {build_of(argv) or 'none'}")
@@ -3786,8 +3792,9 @@ def manifest_arm(n, of, cmd, cfg, planned_runs, ledger):
             held = ("is void, so no noise pooled it" if is_void else
                     "HOLDS IT, so it may be among the rows the noise was pooled over" if inside else
                     "leaves it out")
-            print(f"  FLAGGED   row {i} {r['name']} {r['t']} carries {', '.join(r['flags'])} in this series'"
-                  f" windows, and the key {held}")
+            where = r.get("window") or f"{window_names([x for _, x in ledger])[i - 1]} (inferred)"
+            print(f"  FLAGGED   row {i} {r['name']} {r['t']} carries {', '.join(r['flags'])} in window {where},"
+                  f" and the key {held}")
     bare = [m for m, _ in METRICS if m not in judged]
     if bare:
         print(f"  no noise  {len(bare)} metric{'' if len(bare) == 1 else 's'} no series holds: {', '.join(bare)}")
@@ -3820,8 +3827,9 @@ def manifest_arm(n, of, cmd, cfg, planned_runs, ledger):
 
 
 def drift(ledger):
-    """Every config in the results home and the repo whose resolution now differs from a row it would pool with: the
-    hazard a key that names no launch leaves open, over configs rather than one window's arms."""
+    """Every config in the repo and the results home, in the order a name resolves, whose resolution now differs
+    from a row it would pool with: the hazard a key that names neither the launch nor the environment leaves open,
+    over configs rather than one window's arms."""
     seen, hazards, clean, unrun, broken = set(), [], 0, [], []
     for folder in (REPO / "bench" / "configs", OUT / "configs"):  # as manifest and check resolve a name
         for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:

@@ -302,7 +302,7 @@ out, above`. A metric is left out when:
   config's own additions: its environment reads `unknown`, it pools with
   no row whose environment is known, and `compare` names it with the
   reason. Today every unknown row is unknown because it records no
-  model-repo commit at all, as rows before 2026-12-05 do not, and not
+  model-repo commit at all, as no row before 2026-12-08 does, and not
   because a recipe is unreadable: 242 of the two ledgers' 300 rows. That
   makes `unknown` a weak value, shared by rows that served different
   environments, so the other dimensions do the narrowing. The harness
