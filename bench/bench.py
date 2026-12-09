@@ -3711,21 +3711,29 @@ def judging(row):
     return out
 
 
+def ledger_windows(ledger):
+    """{row number: window} over numbered ledger rows. The numbers are ledger lines and may have gaps where an
+    unreadable line was skipped, so a window is looked up by number, never by position."""
+    return dict(zip((i for i, _ in ledger), window_names([r for _, r in ledger]))) if ledger else {}
+
+
 def flagged_in(entry, ledger):
     """Rows carrying flags that a series' noise may have pooled, each with whether the key holds it and whether it
-    is void. A flagged row the key holds is always one of them, whatever window it is put in: that is the case that
-    matters, and matching on the window alone missed it. An entry records the name a window had when `noise` ran
+    is void. A row is one of them when its window is one the entry was measured over. A row that records no
+    `window` is named by inference, and that name can move: matching on the window alone missed the case that
+    matters, so such a row the key holds is taken too. A row that records its window keeps that name, so only its
+    window decides. An entry records the name a window had when `noise` ran
     over a selection, and naming the whole ledger can call the same window something else, because a row that was
     outside the selection joins the run and moves the name to its own first row. Inkling row 213 is the live case:
     the entry says 2026-12-06T14:13 and the whole ledger says 2026-12-06T13:56. So the recorded names are taken
     together with the windows the held rows now fall in. A void row was never in any noise figure, because `noise`
     selects through select(), which leaves it out; a flagged row outside the key is what `confound` is for."""
-    rows = [r for _, r in ledger]
-    named = dict(zip((i for i, _ in ledger), window_names(rows))) if rows else {}
+    named = ledger_windows(ledger)
     inside = {i for i, r in ledger if outside_series(r, entry["key"]) is None}
-    want = set(entry["windows"]) | {named[i] for i in inside if named.get(i)}
+    renamed = {i for i, r in ledger if i in inside and not r.get("window")}
+    want = set(entry["windows"]) | {named[i] for i in renamed if named.get(i)}
     return [(i, r, i in inside, bool(void(r))) for i, r in ledger
-            if r.get("flags") and (i in inside or (r.get("window") or named.get(i)) in want)]
+            if r.get("flags") and (i in renamed or (r.get("window") or named.get(i)) in want)]
 
 
 def pooling(row, ledger):
@@ -3788,11 +3796,12 @@ def manifest_arm(n, of, cmd, cfg, planned_runs, ledger):
         else:
             print(f"  noise     {len(mine)} metric{'' if len(mine) == 1 else 's'} judged, measured over"
                   f" {where}: {', '.join(mine)}")
+        inferred = ledger_windows(ledger)
         for i, r, inside, is_void in flagged_in(entry, ledger):
             held = ("is void, so no noise pooled it" if is_void else
                     "HOLDS IT, so it may be among the rows the noise was pooled over" if inside else
                     "leaves it out")
-            where = r.get("window") or f"{window_names([x for _, x in ledger])[i - 1]} (inferred)"
+            where = r.get("window") or f"{inferred.get(i)} (inferred)"
             print(f"  FLAGGED   row {i} {r['name']} {r['t']} carries {', '.join(r['flags'])} in window {where},"
                   f" and the key {held}")
     bare = [m for m, _ in METRICS if m not in judged]

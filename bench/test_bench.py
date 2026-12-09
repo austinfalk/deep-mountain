@@ -4257,6 +4257,30 @@ class GuardGaps(unittest.TestCase):
         got = b.flagged_in(entry, list(enumerate(rows, 1)))
         self.assertEqual([(i, inside, void) for i, _, inside, void in got], [(3, True, False)])
 
+    def test_a_flagged_row_that_records_another_window_is_not_reported(self):
+        """Qwen4 rows 47 and 52: in the key, flagged, but recorded in window mm1, which the entry was not measured
+        over. A recorded window cannot be renamed, so it decides, and the row is not reported as possibly pooled."""
+        rows = [make_row("control", t, panel="ink-1", effort=dict(WL))
+                for t in ("2026-12-05 10:00:00", "2026-12-05 10:30:00", "2026-12-06 11:00:00")]
+        for r in rows[:2]:
+            r["window"] = "nq8a"
+        rows[2]["window"], rows[2]["flags"] = "mm1", ["BAD:edit"]
+        self.repo(rows=rows)
+        entry = {"key": {"model": ["Pack-8bit"]}, "windows": ["nq8a"], "noise": {"greedy_med": 0.02},
+                 "confound": None}
+        self.assertEqual(b.flagged_in(entry, list(enumerate(rows, 1))), [])
+
+    def test_the_flagged_line_names_the_row_own_window_when_ledger_lines_are_skipped(self):
+        """manifest keeps ledger line numbers when it skips an unreadable line, so numbering has gaps. The inferred
+        window must come from the row's own number, never from its position in the list."""
+        rows = [make_row("control", t, panel="ink-1", effort=dict(WL))
+                for t in ("2026-12-05 10:00:00", "2026-12-07 10:00:00")]
+        rows[1]["flags"] = ["ODD:thinkdef"]
+        ledger = [(1, rows[0]), (3, rows[1])]  # line 2 was unreadable
+        self.assertEqual(b.ledger_windows(ledger), {1: "2026-12-05T10:00", 3: "2026-12-07T10:00"})
+        with self.assertRaises(IndexError):  # the old positional lookup, for the record
+            b.window_names([r for _, r in ledger])[3 - 1]
+
     def test_a_step_that_writes_no_row_brings_no_metric_closer(self):
         with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
             repo = self.repo()
