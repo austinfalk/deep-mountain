@@ -428,6 +428,8 @@ def noise_problems(n, where="noise"):
                  if m in seen]
         seen.update({m: i for m in s["noise"] if m not in seen})
         errs += [f"{at}.noise.{m}: noise must be over 0" for m, cv in s["noise"].items() if cv <= 0]
+        errs += [f"{at}.key.{k}: an empty list matches no row; leave the dimension out to match every row"
+                 for k, v in s["key"].items() if v == []]
         for l in s["key"].get("launch", []):
             named = [f for f in launch_items(l) if f in LAUNCH_SKIP]
             if named:
@@ -505,6 +507,7 @@ def use(repo):
     path = lambda p: Path(p).expanduser() if p else None
     OUT = results_home((RECIPE.get("bench") or {}).get("series") if isinstance(RECIPE.get("bench"), dict) else None)
     LEDGER, PIDFILE = (OUT / "ledger.jsonl", OUT / "server.pid") if OUT else (None, None)
+    ENVS.clear()  # a recipe's launch.env is read per (commit, repo): another repo must not read this one's
     LEGACY_OUT = REPO / "bench" / "out" if REPO else None  # where results lived before the results home
     MODEL, PORT = s.get("model"), s.get("port")
     BASE = f"http://127.0.0.1:{PORT}"
@@ -678,8 +681,7 @@ def load(cfgpath):
     cmd = [os.path.expanduser(cfg.get("bin", binary))]
     for f, v in flags.items():
         cmd += [f] if v is None else [f, os.path.expanduser(v)]
-    env = {k: os.path.expanduser(v) for k, v in {**RECIPE["launch"]["env"], **cfg.get("env", {})}.items()
-           if v is not None}  # null removes a variable production sets
+    env = env_merge(RECIPE["launch"]["env"], cfg.get("env", {}))  # null removes a variable production sets
     cfg["argv"], cfg["env_all"] = cmd, env
     return cfg
 
@@ -1504,6 +1506,12 @@ def launch_stale():
             f"is meant: that starts the recipe's evidence over")
 
 
+def served_env(cfg):
+    """The environment a row records: what load() resolved, less the API key, which server_env leaves out too and
+    AGENTS.md says never to write down. A cfg that was not loaded has none to record."""
+    return {k: v for k, v in (cfg.get("env_all") or {}).items() if k != "MLX_SERVE_API_KEY"}
+
+
 def server_env(cfg):
     """The MLX_SERVE_* variables the server starts with, from this shell and the config, but the key."""
     env = dict(os.environ, **cfg["env_all"])
@@ -1623,7 +1631,7 @@ def run(cfg, scored=True):
         sys.exit("on battery; refusing")
     started = time.time()  # wall clock, for the GPU fault reports: the concurrency timer below has its own t0
     eff = PANEL["efforts"]
-    res = {"name": name, "cfg": dict(cfg), "t": time.strftime("%F %T"),
+    res = {"name": name, "cfg": {**cfg, "env_all": served_env(cfg)}, "t": time.strftime("%F %T"),
            "env0": e0, "flags": [], "prov": provenance(cfg), "server_env": server_env(cfg),
            "panel": PANEL["name"], "panel_effort": eff, "window": os.environ.get("BENCH_WINDOW")}
     with Sampler(cfg.get("sampler", True)) as mem:
@@ -1838,12 +1846,11 @@ LAUNCH_SKIP = ("--model", "--host", "--port", "--api-key-env", "--api-key-strict
 
 
 def launch_of(row):
-    """The launch a row recorded, as a series key names it: its server's flags in one order, less LAUNCH_SKIP. Not
-    the environment: no row written before 2026-12-09 recorded the environment its server ran in (cfg.env holds a
-    config's own additions alone, and server_env only MLX_SERVE_*), so a key that named one would put every older
-    row outside every new series. setup() already pools noise only over runs of one whole command, so naming the
-    flags here says out loud what pooling already required. A row that recorded no command has no launch to name,
-    and `noise` then leaves the dimension out of the key it prints."""
+    """The launch a row recorded, as a series key names it: its server's flags in one order, less LAUNCH_SKIP. The
+    environment is its own dimension (env_label), not part of this. setup() already pools noise only over runs of
+    one whole command, so naming the flags here says out loud what pooling already required. A row that recorded no
+    command has no launch to name: `noise` then leaves the dimension out of the key it prints, and a key that does
+    name a launch holds no such row."""
     fm = flag_map((row.get("cfg") or {}).get("argv"))
     if not isinstance(fm, list) or len(fm) != 2:
         return None
@@ -1852,6 +1859,13 @@ def launch_of(row):
 
 
 ENVS = {}
+
+
+def env_merge(base, own):
+    """The environment production() serves with, from a recipe's launch.env and a config's own additions: a null
+    removes a variable the recipe sets, and ~ expands. load() and the derivation in env_of both resolve it here, so
+    a row written today and a row derived from the same recipe cannot disagree."""
+    return {str(k): os.path.expanduser(str(v)) for k, v in {**base, **own}.items() if v is not None}
 
 
 def env_at(commit):
@@ -1879,9 +1893,9 @@ def env_of(row):
     cfg = row.get("cfg") or {}
     if cfg.get("env_all") is not None:
         return True, {str(k): str(v) for k, v in cfg["env_all"].items()}
-    own = {str(k): str(v) for k, v in (cfg.get("env") or {}).items()}
+    own = cfg.get("env") or {}
     at = env_at((row.get("prov") or {}).get("repo"))
-    return (False, own) if at is None else (True, {**at, **own})
+    return (False, env_merge({}, own)) if at is None else (True, env_merge(at, own))
 
 
 def env_label(row):
@@ -1889,7 +1903,7 @@ def env_label(row):
     one config still pool with each other and neither pools with a row whose environment is known."""
     known, env = env_of(row)
     said = " ".join(f"{k}={v}" for k, v in sorted(env.items())) or "none"
-    return said if known else f"unknown (the recipe commit is unreadable), with the config's own {said}"
+    return said if known else f"unknown, with the config's own {said}"
 
 
 def launch_items(launch):
@@ -1907,6 +1921,8 @@ def launch_items(launch):
 def launch_why(got, wants):
     """How a row's launch differs from the nearest one a key names, as the flags that differ rather than two long
     commands: the flags it adds, those it lacks, and those it sets to another value."""
+    if not wants:
+        return f"launch {got or 'unrecorded'}, and the key's launch is an empty list, which matches no row"
     if got is None:
         return f"launch unrecorded, not {' or '.join(sorted(wants))}"
     mine = launch_items(got)
@@ -2281,8 +2297,9 @@ def pack_of(r):
 
 def series(row):
     """What a row's noise depends on, DIMS: the pack's folder, the release its binary was built from, the binary's
-    folder, the launch it served at (launch_of), the panel, the panel's efforts and the harness commit. A row from a
-    harness or model repo with uncommitted changes has no commit to name."""
+    folder, the launch it served at (launch_of), the environment it served in (env_label), the panel, the panel's
+    efforts and the harness commit. A row from a harness or model repo with uncommitted changes has no commit to
+    name."""
     prov = row.get("prov") or {}
     return {"model": pack_of(row), "release": row_engine(row), "build": build_of((row.get("cfg") or {}).get("argv")),
             "launch": launch_of(row), "env": env_label(row), "panel": panel_of(row), "effort": effort_label(row),
@@ -2314,8 +2331,10 @@ def outside_series(r, key):
     b = build_of((r.get("cfg") or {}).get("argv"))
     if "build" in key and b not in key["build"]:
         return f"build {b or 'unknown'}, not {' or '.join(key['build'])}"
-    if "launch" in key and launch_of(r) not in key["launch"]:
-        return launch_why(launch_of(r), key["launch"])
+    if "launch" in key:
+        got = launch_of(r)
+        if got is None or not any(launch_items(got) == launch_items(w) for w in key["launch"]):
+            return launch_why(got, key["launch"])
     if "env" in key and env_label(r) not in key["env"]:
         return f"environment {env_label(r)}, not {' or '.join(sorted(key['env']))}"
     p = panel_of(r)
@@ -2375,16 +2394,19 @@ def noise_skips(rows):
 
 
 def env_notes(rows):
-    """compare's line when the rows did not all serve in one environment. A row records cfg.env_all, the environment
-    its server ran in, from 2026-12-09; an older row records a config's own additions alone (cfg.env) and
-    MLX_SERVE_* (server_env), so `unrecorded` means the recipe's environment of the day is unknown, not empty. No
-    key dimension names the environment, for the reason launch_of gives, so a difference here is reported and not
-    scored."""
+    """compare's line when the rows did not all serve in one environment, and the line naming those whose
+    environment is unknown. A row records cfg.env_all from 2026-12-09; for an older row it is derived from the
+    recipe at the commit the row recorded, and a row that recorded no commit, or one that cannot be read, knows only
+    its config's own additions. The env dimension scores this, so these lines say what a key would hold rather than
+    standing in for it."""
     seen, unknown = {}, []
     for r in rows:
         seen.setdefault(env_label(r), []).append(f"{r['name']} {r['t']}")
         if not env_of(r)[0]:
-            unknown.append(f"{r['name']} {r['t']} (model repo {(r.get('prov') or {}).get('repo') or 'unrecorded'})")
+            at = (r.get("prov") or {}).get("repo")
+            unknown.append(f"{r['name']} {r['t']} ("
+                           + (f"model repo {at}, whose recipe cannot be read" if at else "it records no model repo"
+                              " commit, as rows before 2026-12-05 do not") + ")")
     said = []
     if len(seen) > 1:
         said.append("the rows did not all serve in one environment: "
@@ -2393,6 +2415,23 @@ def env_notes(rows):
     if unknown:
         said.append("the environment of these rows is unknown, since their recipe commit cannot be read, so they "
                     "pool with no row whose environment is known: " + "; ".join(unknown))
+    return said
+
+
+def arm_notes(arms):
+    """compare's line when one arm's own rows did not all serve one setup: its launch, its environment or its
+    efforts. Between arms a difference is the point of an A/B, so this asks only within an arm, where a difference
+    is a mistake. It fires whatever a series key names, so the hazard shows where the verdict is made and not only
+    in `manifest` beforehand."""
+    said = []
+    for which, rows in zip(("control", "candidate"), arms):
+        seen = {}
+        for r in rows:
+            seen.setdefault((launch_of(r), env_label(r)), []).append(f"{r['name']} {r['t']}")
+        if len(seen) > 1:
+            said.append(f"the {which} arm's rows did not all serve one setup, so its spread holds that difference"
+                        " as well as the machine's: "
+                        + "; ".join(f"{l or 'unrecorded'} / {e} ({', '.join(ns)})" for (l, e), ns in seen.items()))
     return said
 
 
@@ -2429,7 +2468,7 @@ def compare(args):
     if off:
         print("rows not from main, whose commits a squash merge and a branch delete leave unfetchable: " +
               "; ".join(off) + "; they judge the pull request, not a series")
-    for line in env_notes(rows):
+    for line in arm_notes((ctrl, cand)) + env_notes(rows):
         print(line)
     skip = noise_skips(rows)
     for w, why in different_text(ctrl, cand).items():
@@ -2536,6 +2575,10 @@ def noise(args):
             return
         ss = [series(r) for r in rows]
         key = {k: sorted({s[k] for s in ss}) for k in DIMS if all(s[k] is not None for s in ss)}
+        for k in DIMS:
+            if k not in key:
+                print(f"left out of the key, a row records none: {k}; the entry then judges a row whatever its {k},"
+                      f" which for launch or env is the hazard the dimension exists to catch")
         print(json.dumps({"key": key, "noise": kept, "windows": wins,
                           "source": "ROWS", "confound": None}))
         print("Put that entry in bench/noise.json's series in place of the one it replaces (a metric belongs to one "
@@ -3020,7 +3063,8 @@ def kld(cfg):
     prov = provenance(cfg)  # its "engine" is the release; the file's is the build, which kld_builds reads
     (OUT / "kld" / f"{name}.prov.json").write_text(json.dumps(
         {**prov, "engine": build_of(cfg["argv"]), "release": prov.get("engine"),
-         "prefill_chunk": flag(cfg, "--prefill-chunk"), "argv": cfg["argv"], "env": cfg.get("env")}))
+         "prefill_chunk": flag(cfg, "--prefill-chunk"), "argv": cfg["argv"], "env": cfg.get("env"),
+         "env_all": served_env(cfg)}))
     serve(cfg)
     try:
         kld_collect(packs["short"], [])
@@ -3665,19 +3709,26 @@ def judging(row):
 
 
 def flagged_in(entry, ledger):
-    """Rows of the windows a series was measured over that carry flags, each with whether the series' key holds it.
-    A flagged row inside the key is a bad run inside the noise; one outside it is what `confound` is for, and a
-    source note saying no row is flagged should say which rows it means."""
-    return [(i, r, outside_series(r, entry["key"]) is None)
-            for i, r in ledger if r.get("window") in entry["windows"] and r.get("flags")]
+    """Rows carrying flags in the windows a series was measured over, each with whether the key holds it and whether
+    it is void. The window is read through window_names, as `noise` reads it, since a row that records none takes a
+    name from its time and 219 of the Inkling ledger's rows record none. A void row was never in any noise figure,
+    because `noise` selects through select(), which leaves it out; a flagged row the key holds may be among the rows
+    the noise pooled, and one outside the key is what `confound` is for. The window names are inferred over the
+    whole ledger, so a row at a window's edge may be named differently than when `noise` ran over a selection."""
+    rows = [r for _, r in ledger]
+    named = dict(zip((i for i, _ in ledger), window_names(rows))) if rows else {}
+    return [(i, r, outside_series(r, entry["key"]) is None, bool(void(r)))
+            for i, r in ledger if (r.get("window") or named.get(i)) in entry["windows"] and r.get("flags")]
 
 
 def pooling(row, ledger):
-    """The ledger rows a scored run of this arm would share a series with were the key to name no launch, each with
-    the launch it recorded and whether that is this one: the pooling such a key cannot see. Rows are numbered from
-    1, as compare names them, and a void row is left out, as select() leaves it out."""
+    """The ledger rows a scored run of this arm would share a series with were the key to name neither the launch
+    nor the environment, each with what it recorded of those and whether they are this arm's: the pooling such a
+    key cannot see. Those two dimensions are the question, so they are left out of the match rather than required
+    of it; before 2026-12-09 no row recorded an environment, so requiring it would hide every historical row.
+    Rows are numbered from 1, as compare names them, and a void row is left out, as select() leaves it out."""
     mine, out = series(row), []
-    dims = [d for d in DIMS if d not in ("launch", "harness")]
+    dims = [d for d in DIMS if d not in ("launch", "env", "harness")]
     for i, r in ledger:
         theirs = series(r)
         if void(r) or any(theirs.get(d) != mine.get(d) for d in dims):
@@ -3685,8 +3736,8 @@ def pooling(row, ledger):
         h, base = theirs.get("harness"), mine.get("harness")
         if not (h and base and (h == base or descends(base, h, DM) or descends(h, base, DM))):
             continue
-        out.append((i, r, theirs.get("launch"), theirs.get("launch") == mine.get("launch"),
-                    r.get("name") == row["name"]))
+        same = (theirs.get("launch") == mine.get("launch"), theirs.get("env") == mine.get("env"))
+        out.append((i, r, theirs, all(same), r.get("name") == row["name"]))
     return out
 
 
@@ -3704,9 +3755,13 @@ def manifest_arm(n, of, cmd, cfg, planned_runs, ledger):
     print(f"  binary    {argv[0]}")
     print(f"            sha8 {(prov['bin_sha256'] or '')[:8] or 'unreadable'}, release {prov['engine'] or 'unknown'},"
           f" build folder {build_of(argv) or 'none'}")
-    print(f"  pack      {pack_of(row)}, {prov.get('pack_files')} files, config"
-          f" {(prov.get('pack_config_sha256') or '')[:8] or 'none'}, index"
-          f" {(prov.get('pack_index_sha256') or '')[:8] or 'none'}")
+    pack = Path(flag(cfg, "--model") or "")
+    if not pack.is_dir():
+        print(f"  pack      {pack.name or 'none named'}: NOT HERE, so nothing of it is read")
+    else:
+        print(f"  pack      {pack.name}, {prov.get('pack_files')} files, config"
+              f" {(prov.get('pack_config_sha256') or '')[:8] or 'none'}, index"
+              f" {(prov.get('pack_index_sha256') or '')[:8] or 'none'}")
     print(f"  harness   {prov['harness']}{' UNCOMMITTED' if prov.get('harness_dirty') else ''}"
           f" ({prov['harness_repo']}, ref {prov.get('harness_ref') or 'none'}), model repo {prov['repo']}"
           f"{' UNCOMMITTED' if prov.get('repo_dirty') else ''} (ref {prov.get('repo_ref') or 'none'})")
@@ -3727,37 +3782,48 @@ def manifest_arm(n, of, cmd, cfg, planned_runs, ledger):
         else:
             print(f"  noise     {len(mine)} metric{'' if len(mine) == 1 else 's'} judged, measured over"
                   f" {where}: {', '.join(mine)}")
-        for i, r, inside in flagged_in(entry, ledger):
-            print(f"  FLAGGED   row {i} {r['name']} {r['t']} ran in this series' window {r.get('window')} with"
-                  f" {', '.join(r['flags'])}, and the key {'HOLDS IT, so its noise includes that run' if inside else 'leaves it out'}")
+        for i, r, inside, is_void in flagged_in(entry, ledger):
+            held = ("is void, so no noise pooled it" if is_void else
+                    "HOLDS IT, so it may be among the rows the noise was pooled over" if inside else
+                    "leaves it out")
+            print(f"  FLAGGED   row {i} {r['name']} {r['t']} carries {', '.join(r['flags'])} in this series'"
+                  f" windows, and the key {held}")
     bare = [m for m, _ in METRICS if m not in judged]
     if bare:
         print(f"  no noise  {len(bare)} metric{'' if len(bare) == 1 else 's'} no series holds: {', '.join(bare)}")
     pools = pooling(row, ledger)
-    mine = [(i, r, ok) for i, r, _, ok, own in pools if own]
-    same = [(i, r) for i, r, ok in mine if ok]
-    if same:
-        print(f"  pools     {len(same)} row{'' if len(same) == 1 else 's'} of this arm at this launch: "
-              + ", ".join(f"{i} {r['name']}" for i, r in same))
-    for i, r, l, ok, own in pools:
-        if own and not ok:
-            print(f"  MISMATCH  row {i} {r['name']} {r['t']} would pool but recorded another launch: "
-                  + launch_why(l, [launch_of(row)]))
+    own_rows = [(i, r, theirs, ok) for i, r, theirs, ok, own in pools if own]
+    same = [(i, r) for i, r, _, ok in own_rows if ok]
+    print(f"  pools     {len(same)} of this arm's {len(own_rows)} rows served this launch and environment"
+          + (": " + ", ".join(f"{i} {r['name']}" for i, r in same) if same else "")
+          + ("" if pools or series(row).get("harness") else "; its harness is uncommitted (above), which leaves it"
+             " outside every series"))
+    for i, r, theirs, ok in own_rows:
+        if ok:
+            continue
+        why = []
+        if theirs.get("launch") != series(row).get("launch"):
+            why.append(launch_why(theirs.get("launch"), [launch_of(row)]))
+        if theirs.get("env") != series(row).get("env"):
+            why.append(f"environment {theirs.get('env')}, not {series(row).get('env')}")
+        print(f"  MISMATCH  row {i} {r['name']} {r['t']} would pool with this arm but recorded another setup: "
+              + "; ".join(why))
     others = sorted({r["name"] for _, r, _, ok, own in pools if not own and not ok})
     if others:
         print(f"  also      {len(others)} other arm{'' if len(others) == 1 else 's'} share this series and served"
-              f" another launch, so a series measured over them would judge this one: {', '.join(others)}")
-    if not pools:
-        print("  pools     no ledger row: this arm starts its own series"
-              + ("" if series(row).get("harness") else ", or its harness is uncommitted (above)"))
-    print(f"  runs      {len(same)} recorded at this launch + {planned_runs} planned = {len(same) + planned_runs}")
+              f" another setup, so a series measured over them would judge this one: {', '.join(others)}")
+    if cmd == "run":
+        print(f"  runs      {len(same)} of this arm's rows are at this setup + {planned_runs} planned ="
+              f" {len(same) + planned_runs}, for each metric a series holds")
+    else:
+        print(f"  runs      none: a {cmd} step writes no ledger row, so it brings no metric closer to a verdict")
 
 
 def drift(ledger):
     """Every config in the results home and the repo whose resolution now differs from a row it would pool with: the
     hazard a key that names no launch leaves open, over configs rather than one window's arms."""
     seen, hazards, clean, unrun, broken = set(), [], 0, [], []
-    for folder in (OUT / "configs", REPO / "bench" / "configs"):
+    for folder in (REPO / "bench" / "configs", OUT / "configs"):  # as manifest and check resolve a name
         for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
             if path.name in seen:
                 continue
@@ -3770,21 +3836,27 @@ def drift(ledger):
             except Exception as e:
                 broken.append(f"{path.name}: {type(e).__name__}: {e}")
                 continue
-            pools = pooling(planned(cfg), ledger)
-            bad = [(i, r, l) for i, r, l, ok, own in pools if own and not ok]
-            own = [p for p in pools if p[4]]
+            arm = planned(cfg)  # hashes the binary, so read it once a config, not once a row
+            pools = pooling(arm, ledger)
+            bad = [(i, r, theirs) for i, r, theirs, ok, is_own in pools if is_own and not ok]
+            own = [row for row in pools if row[4]]
             if bad:
-                hazards.append((path.name, cfg, bad))
+                hazards.append((path.name, arm, bad))
             elif own:
                 clean += 1
             else:
                 unrun.append(path.name)
     print(f"\ndrift: {len(seen)} configs read, each against the rows of its own name")
     print(f"  {len(hazards)} resolve differently from a row they would pool with")
-    for name, cfg, bad in hazards:
+    for name, arm, bad in hazards:
         print(f"\n  {name}")
-        for i, r, l in bad:
-            print(f"    row {i} {r['name']} {r['t']}: " + launch_why(l, [launch_of(planned(cfg))]))
+        for i, r, theirs in bad:
+            why = []
+            if theirs.get("launch") != series(arm).get("launch"):
+                why.append(launch_why(theirs.get("launch"), [launch_of(arm)]))
+            if theirs.get("env") != series(arm).get("env"):
+                why.append(f"environment {theirs.get('env')}, not {series(arm).get('env')}")
+            print(f"    row {i} {r['name']} {r['t']}: " + "; ".join(why))
     print(f"\n  {clean} match every row they would pool with")
     print(f"  {len(unrun)} have no row to pool with: {', '.join(unrun) or 'none'}")
     if broken:
@@ -3815,11 +3887,20 @@ def manifest(args):
             sys.exit(f"{step}: no config {path} (looked in {', '.join(str(c.parent) for c in cands)})")
         problems += check_config(found) + missing(found)
         steps.append((cmd, str(found), extra))
-    with open(LEDGER) as f:
-        ledger = list(enumerate((json.loads(l) for l in f), 1))
+    ledger = []
+    if LEDGER.exists():
+        bad = []
+        for n, line in enumerate(LEDGER.read_text().splitlines(), 1):
+            try:
+                ledger.append((n, json.loads(line)))
+            except json.JSONDecodeError as why:
+                bad.append(f"ledger line {n} is not readable ({why.msg}), so it is left out here")
+        for why in bad:
+            print(why)
     (harness, h_dirty), (repo, r_dirty) = commit_of(DM), commit_of(REPO)
     print(f"manifest of {REPO.name}: harness {harness}{' UNCOMMITTED' if h_dirty else ''} (deep-mountain),"
-          f" model repo {repo}{' UNCOMMITTED' if r_dirty else ''}, {len(ledger)} ledger rows in {OUT}")
+          f" model repo {repo}{' UNCOMMITTED' if r_dirty else ''},"
+          f" {len(ledger) if LEDGER.exists() else 'no'} ledger rows in {OUT}")
     if h_dirty or r_dirty:
         print("  an uncommitted checkout has no commit a key can name, so this arm would be outside every series"
               " and pools with nothing: commit before reading the rows it pools with")

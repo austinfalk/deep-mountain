@@ -1558,7 +1558,8 @@ class Kld(unittest.TestCase):
         self.assertEqual(calls, ["serve", "stop"])
         self.assertEqual(json.loads((self.d / "kld" / "x.prov.json").read_text()),
                          {"engine": "26.12.1-stock", "release": "26.12.1", "prefill_chunk": None,
-                          "argv": ["/b/26.12.1-stock/mlx-serve"], "env": None, "bin_sha256": "abc"})
+                          "argv": ["/b/26.12.1-stock/mlx-serve"], "env": None, "env_all": {},
+                          "bin_sha256": "abc"})
         self.assertEqual(b.kld_builds("x"), ["26.12.1-stock"])  # the build, not provenance()'s release
         self.assertEqual(json.loads((self.d / "kld" / "x.short.json").read_text())["argv"][-2:],
                          ["--out", str(self.d / "kld" / "x.short.json")])
@@ -3542,8 +3543,8 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
         r = {"cfg": {"argv": [BUILT, "--model", "/m/Qwen4-35B-A3B-8bit", "--port", "8002"]},
              "prov": {"harness": "b3b56a8f60f3"}}
         self.assertEqual(b.series(r), {"model": "Qwen4-35B-A3B-8bit", "release": None, "build": "26.12.1-stock",
-                                       "launch": "(no flags)", "env": b.env_label(r), "panel": "qwen4-1",
-                                       "effort": Q_LABEL, "harness": "b3b56a8f60f3"})
+                                       "launch": "(no flags)", "env": "unknown, with the config's own none",
+                                       "panel": "qwen4-1", "effort": Q_LABEL, "harness": "b3b56a8f60f3"})
         self.assertIn("unknown", b.series(r)["env"])  # it records no env_all and its repo commit cannot be read
         self.assertEqual(b.series({**r, "cfg": {**r["cfg"], "env_all": {"A": "1"}}})["env"], "A=1")
         self.assertEqual(b.series({**r, "cfg": {**r["cfg"], "env_all": {}}})["env"], "none")
@@ -4114,9 +4115,9 @@ class Manifest(unittest.TestCase):
         out = printed(b.manifest, str(repo / "bench" / "configs" / "control.json"))
         self.assertIn("arm 1 of 1: run control", out)
         self.assertIn("--ctx-size 262144", out)
-        self.assertIn("MLX_MAX_OPS_PER_BUFFER=100", out)
+        self.assertIn("\n  env       MLX_MAX_OPS_PER_BUFFER=100\n", out)  # the env line, not the key line
         self.assertIn("harness   h1 (deep-mountain, ref main)", out)
-        self.assertIn("pack      Pack-8bit, 13 files", out)
+        self.assertIn("pack      Pack-8bit: NOT HERE", out)  # the fixture's pack is not on this machine
         self.assertIn("whether the cache earns", printed(b.manifest, str(repo / "bench" / "configs" / "arm.json")))
 
     def test_it_says_which_series_would_judge_each_metric_and_which_would_not(self):
@@ -4132,25 +4133,27 @@ class Manifest(unittest.TestCase):
         """The drift a key could not see: a row of this config measured before the recipe gained a flag."""
         repo = self.repo(rows=[self.row("arm", "--ctx-size", "262144")])
         out = printed(b.manifest, str(repo / "bench" / "configs" / "arm.json"))
-        self.assertIn("MISMATCH  row 1 arm 2026-12-05 10:00:00 would pool but recorded another launch", out)
+        self.assertIn("MISMATCH  row 1 arm 2026-12-05 10:00:00 would pool with this arm but recorded another"
+                      " setup", out)
         self.assertIn("--prefix-cache-mem 8GB", out)
         self.assertIn("--warmup-full", out)
-        self.assertIn("0 recorded at this launch + 1 planned = 1", out)
+        self.assertIn("0 of this arm's rows are at this setup + 1 planned = 1", out)
 
     def test_it_counts_the_runs_a_repeated_arm_would_reach(self):
         repo = self.repo(rows=[self.row("control", "--ctx-size", "262144", "--warmup-full")])
         control = str(repo / "bench" / "configs" / "control.json")
         out = printed(b.manifest, control, control)
         self.assertIn("planned 2 times", out)
-        self.assertIn("1 row of this arm at this launch: 1 control", out)
-        self.assertIn("1 recorded at this launch + 2 planned = 3", out)
+        self.assertIn("1 of this arm's 1 rows served this launch and environment: 1 control", out)
+        self.assertIn("1 of this arm's rows are at this setup + 2 planned = 3", out)
         self.assertNotIn("MISMATCH", out)
 
     def test_a_void_row_pools_with_nothing(self):
         void = self.row("control", "--ctx-size", "262144", "--warmup-full")
         void["flags"] = ["GPU_FAULT"]
         repo = self.repo(rows=[void])
-        self.assertIn("no ledger row", printed(b.manifest, str(repo / "bench" / "configs" / "control.json")))
+        self.assertIn("0 of this arm's 0 rows served this launch",
+                      printed(b.manifest, str(repo / "bench" / "configs" / "control.json")))
 
     def test_drift_reads_every_config_not_only_the_arms(self):
         repo = self.repo(rows=[self.row("arm", "--ctx-size", "262144")])
@@ -4168,6 +4171,126 @@ class Manifest(unittest.TestCase):
         self.assertEqual(len(errs), 1, errs)
         self.assertIn("--log-file", errs[0])
         self.assertIn("would match no row", errs[0])
+
+
+class GuardGaps(unittest.TestCase):
+    """The cases three reviewers found the first cut of the launch and environment key got wrong: a row from before
+    the environment was recorded, a config that removes a variable, a window named by inference, a step that writes
+    no row, and a key a hand edit could leave empty."""
+
+    PROV = dict(Manifest.PROV)
+
+    def repo(self, rows=(), launch=None):
+        noise = {"source": "f", "series": [
+            {"key": {"model": ["Pack-8bit"], "launch": ["--ctx-size 262144 --warmup-full"]},
+             "noise": {m: 0.02 for m, _ in b.METRICS}, "windows": ["w1", "w2"], "source": "f", "confound": None}]}
+        return use(inkling_settings(), noise, rows=rows, launch=launch)
+
+    def historical(self, name, *flags):
+        """A row as the harness wrote them before 2026-12-09: no cfg.env_all, and no prov.repo either, which is
+        every row but 14 of the Inkling ledger's 233."""
+        r = make_row(name, "2026-12-05 10:00:00", panel="ink-1", effort=dict(WL))
+        r["cfg"]["argv"] += list(flags)
+        r["prov"] = {k: v for k, v in self.PROV.items() if k != "repo"}
+        self.assertNotIn("env_all", r["cfg"])
+        return r
+
+    def test_a_row_from_before_the_environment_was_recorded_still_shows_as_a_mismatch(self):
+        """The environment is the question `pooling` asks, so it cannot be something the rows must already share:
+        requiring it hid every row written before env_all, which is where the drift actually is."""
+        with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
+            repo = self.repo(rows=[self.historical("control", "--ctx-size", "262144")])
+            out = printed(b.manifest, str(repo / "bench" / "configs" / "control.json"))
+            self.assertIn("MISMATCH  row 1 control", out)
+            self.assertIn("without --warmup-full", out)
+            self.assertIn("0 of this arm's 1 rows served this launch and environment", out)
+            drift = printed(b.manifest, "--drift", str(repo / "bench" / "configs" / "control.json"))
+            self.assertIn("1 resolve differently from a row they would pool with", drift)
+            self.assertNotIn("1 have no row to pool with", drift)
+
+    def test_a_config_that_removes_a_variable_derives_no_such_variable(self):
+        """`null` in a config's env removes a variable the recipe sets, as load() resolves it. Deriving it as the
+        string "None" would claim a server ran with a variable set to None, and split two runs of one environment."""
+        self.repo()
+        recipe = {"MLX_MAX_OPS_PER_BUFFER": "100", "KEEP": "1"}
+        self.assertEqual(b.env_merge(recipe, {"MLX_MAX_OPS_PER_BUFFER": None}), {"KEEP": "1"})
+        self.assertEqual(b.env_merge({}, {"A": "~/x"}), {"A": os.path.expanduser("~/x")})
+        row = {"cfg": {"argv": ["/b/26.12.2-a/mlx-serve", "--model", "/m/Pack-8bit"],
+                       "env": {"MLX_MAX_OPS_PER_BUFFER": None}},
+               "prov": {"repo": "deadbeef"}}
+        with unittest.mock.patch.object(b, "env_at", lambda commit: dict(recipe)):
+            self.assertEqual(b.env_of(row), (True, {"KEEP": "1"}))
+            self.assertEqual(b.env_label(row), "KEEP=1")
+        self.assertNotIn("None", b.env_label(row))
+
+    def test_the_row_records_what_it_served_in_and_never_the_key(self):
+        self.assertEqual(b.served_env({"env_all": {"A": "1", "MLX_SERVE_API_KEY": "secret"}}), {"A": "1"})
+        self.assertEqual(b.served_env({}), {})
+
+    def test_a_flagged_row_is_found_in_a_window_named_by_inference(self):
+        """219 of the Inkling ledger's rows record no window, and its second series' windows are names inferred
+        from row times. Reading the raw field found nothing for exactly those rows."""
+        rows = [make_row("control", f"2026-12-0{d} {h}:00:00", panel="ink-1", effort=dict(WL))
+                for d, h in ((5, 10), (5, 11), (6, 10))]
+        rows[1]["flags"] = ["ODD:thinkdef"]
+        names = b.window_names(rows)
+        entry = {"key": {"model": ["Pack-8bit"]}, "windows": sorted(set(names)), "noise": {"greedy_med": 0.02},
+                 "confound": None}
+        self.repo(rows=rows)
+        got = b.flagged_in(entry, list(enumerate(rows, 1)))
+        self.assertEqual([(i, void) for i, _, _, void in got], [(2, False)])
+        rows[1]["flags"] = ["GPU_FAULT"]  # a void row was never in any noise figure
+        self.assertEqual([void for _, _, _, void in b.flagged_in(entry, list(enumerate(rows, 1)))], [True])
+
+    def test_a_step_that_writes_no_row_brings_no_metric_closer(self):
+        with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
+            repo = self.repo()
+            out = printed(b.manifest, "gates:" + str(repo / "bench" / "configs" / "control.json"))
+            self.assertIn("a gates step writes no ledger row", out)
+            self.assertNotIn("planned =", out)
+
+    def test_an_empty_dimension_matches_no_row_and_check_says_so(self):
+        bad = {"source": "f", "series": [{"key": {"launch": []}, "noise": {"greedy_med": 0.02},
+                                          "windows": ["w1", "w2"], "source": "f", "confound": None}]}
+        errs = b.noise_problems(bad)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("an empty list matches no row", errs[0])
+        row = {"cfg": {"argv": ["/b/x/mlx-serve", "--ctx-size", "262144"]}, "prov": {}}
+        self.assertIn("empty list", b.outside_series(row, {"launch": []}))  # it said TypeError before
+
+    def test_a_key_matches_its_launch_in_any_order(self):
+        row = {"cfg": {"argv": ["/b/x/mlx-serve", "--ctx-size", "262144", "--kv-quant", "8"]}, "prov": {}}
+        self.assertIsNone(b.outside_series(row, {"launch": ["--kv-quant 8 --ctx-size 262144"]}))
+        self.assertIsNone(b.outside_series({"cfg": {}}, {"model": []} and {}))  # no key, nothing to fail
+        self.assertIn("unrecorded", b.outside_series({"cfg": {}}, {"launch": ["--ctx-size 262144"]}))
+
+    def test_compare_says_when_one_arm_served_two_setups(self):
+        """Between arms a difference is the point of an A/B; inside one arm it is a mistake, and the arm's spread
+        then holds it as well as the machine's."""
+        one = make_row("c", "2026-12-05 10:00:00", panel="ink-1", effort=dict(WL))
+        two = make_row("c", "2026-12-06 10:00:00", panel="ink-1", effort=dict(WL))
+        two["cfg"] = {**two["cfg"], "argv": two["cfg"]["argv"] + ["--warmup-full"]}
+        self.repo()
+        said = b.arm_notes(([one, two], [one]))
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("control arm's rows did not all serve one setup", said[0])
+        self.assertEqual(b.arm_notes(([one, one], [two])), [])
+
+    def test_a_binary_that_is_not_here_leaves_its_hashes_unread(self):
+        """planned() must not refuse: a manifest is read before the window that would fetch the binary."""
+        repo = self.repo()
+        out = printed(b.manifest, str(repo / "bench" / "configs" / "control.json"))
+        self.assertIn("NOT HERE", out)
+        self.assertIn("sha8 unreadable", out)
+        self.assertIn("pack      Pack-8bit: NOT HERE", out)
+
+    def test_a_manifest_runs_on_a_results_home_with_no_ledger(self):
+        with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
+            repo = self.repo()
+            b.LEDGER.unlink()
+            out = printed(b.manifest, str(repo / "bench" / "configs" / "control.json"))
+            self.assertIn("no ledger rows", out)
+            self.assertIn("arm 1 of 1: run control", out)
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

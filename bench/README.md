@@ -290,15 +290,23 @@ out, above`. A metric is left out when:
   every config inherits the recipe's launch args unless it drops them: a
   recipe that gains a flag changes what each of its configs serves, and
   before this dimension such a row pooled with the old rows unseen. The
-  environment is a dimension too, written as `K=V ...` or `none`. A row
-  records the environment it served in as `cfg.env_all` from 2026-12-09;
-  for an older row it is derived rather than left blank, from the recipe's
-  `launch.env` at the model-repo commit the row recorded plus the config's
-  own additions, which is what `production()` built it from. So rows
-  written on either side of that date pool when they served the same
-  environment. A row whose recipe commit cannot be read knows only its
+  environment is a dimension too, written as `K=V ...` or `none`. From
+  2026-12-09 a row records `cfg.env_all`: the variables the harness sets
+  for the server, which is what `load()` resolved from the recipe's
+  `launch.env` and the config's own, a `null` removing one. It is not the
+  server's whole environment, since `serve()` leaves the shell's
+  underneath. For an older row the same thing is derived rather than left
+  blank, from the recipe at the model-repo commit the row recorded, so
+  rows written on either side of that date pool when they served one
+  environment. A row that cannot be resolved that way knows only its
   config's own additions: its environment reads `unknown`, it pools with
-  no row whose environment is known, and `compare` names it. The harness dimension holds when the
+  no row whose environment is known, and `compare` names it with the
+  reason. Today every unknown row is unknown because it records no
+  model-repo commit at all, as rows before 2026-12-05 do not, and not
+  because a recipe is unreadable: 242 of the two ledgers' 300 rows. That
+  makes `unknown` a weak value, shared by rows that served different
+  environments, so the other dimensions do the narrowing. The harness
+  dimension holds when the
   row's harness descends from one in the key's `harness`, or equals one in
   its `harness_also`. A series measured over fewer than 2 windows, or one
   with a confound written down, judges nothing, and says so for each of its
@@ -409,15 +417,20 @@ harness and model-repo commits with the origin ref each sits on, the launch
 and the recipe's `launch_sha256`, the series key the arm's rows would carry,
 which noise series would judge each metric and which would not and why, the
 metrics no series holds, the ledger rows of this arm it would pool with and a
-`MISMATCH` line for any that recorded another launch, a `FLAGGED` line for
-any row that carries flags in a window one of those series was measured
-over, other arms that share its series at another launch, and the runs each metric would reach. It reads
+`MISMATCH` line for any that recorded another launch or environment, a
+`FLAGGED` line for any row that carries flags in a window one of those
+series was measured over, other arms that share its series at another
+setup, and, for a `run` step, how many of the arm's rows are already at
+this setup against how many it plans, per metric a series holds. A step
+that writes no ledger row, such as `warm`, `gates` or `kld`, says so
+instead of counting. It reads
 only: no server starts and nothing is written. A binary or pack not on this
 machine yet leaves its hashes unread and says so, and what a window would
 refuse to start on is reported rather than refused.
 
-`--drift` adds the same launch question over every config in the results home
-and the repo, each against the rows of its own name: the configs whose
+`--drift` adds the same launch and environment question over every config in
+the repo and the results home, each against the rows of its own name, and
+reads each config's provenance once: the configs whose
 resolution no longer matches the rows they would pool with. It is worth
 reading after any change to the recipe's launch, since every config inherits
 those args unless it drops them.
