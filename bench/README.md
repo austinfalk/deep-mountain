@@ -279,11 +279,34 @@ out, above`. A metric is left out when:
 
 - **its noise does not hold for the rows.** Each noise figure belongs to
   one series in `bench/noise.json`. A row's series is its pack's folder,
-  its engine release, its build's folder, its panel, its panel effort and
-  its harness commit (none while the harness was dirty). A key names some
-  of those; a dimension it leaves out matches any row. Outside a key, the
-  line names the first dimension that fails, in that order: `pack X, not
-  Y`, `engine E, not ...` and so on. The harness dimension holds when the
+  its engine release, its build's folder, the launch it served at, its
+  panel, its panel effort and its harness commit (none while the harness
+  was dirty). A key names some of those; a dimension it leaves out matches
+  any row. Outside a key, the line names the first dimension that fails,
+  in that order: `pack X, not Y`, `engine E, not ...` and so on. The
+  launch is the server's flags in one order, less the pack, the address,
+  the key flags and the log file, so `launch with --warmup-full` says a
+  row served at a flag the series was not measured at. It matters because
+  every config inherits the recipe's launch args unless it drops them: a
+  recipe that gains a flag changes what each of its configs serves, and
+  before this dimension such a row pooled with the old rows unseen. The
+  environment is a dimension too, written as `K=V ...` or `none`. From
+  2026-12-09 a row records `cfg.env_all`: the variables the harness sets
+  for the server, which is what `load()` resolved from the recipe's
+  `launch.env` and the config's own, a `null` removing one. It is not the
+  server's whole environment, since `serve()` leaves the shell's
+  underneath. For an older row the same thing is derived rather than left
+  blank, from the recipe at the model-repo commit the row recorded, so
+  rows written on either side of that date pool when they served one
+  environment. A row that cannot be resolved that way knows only its
+  config's own additions: its environment reads `unknown`, it pools with
+  no row whose environment is known, and `compare` names it with the
+  reason. Today every unknown row is unknown because it records no
+  model-repo commit at all, as no row before 2026-12-08 does, and not
+  because a recipe is unreadable: 242 of the two ledgers' 300 rows. That
+  makes `unknown` a weak value, shared by rows that served different
+  environments, so the other dimensions do the narrowing. The harness
+  dimension holds when the
   row's harness descends from one in the key's `harness`, or equals one in
   its `harness_also`. A series measured over fewer than 2 windows, or one
   with a confound written down, judges nothing, and says so for each of its
@@ -377,6 +400,41 @@ Until the client workloads exist, test a change to client behaviour by hand.
 Work on a real task in one OpenCode or pi session past 64K tokens of context.
 Note anything refused, dropped or sent again, and each turn's time to start.
 
+### Before a window: the manifest
+
+`bench.py manifest [--drift] STEP...` answers, from the resolution a window
+itself uses, what each planned arm would serve and what would judge it, so a
+plan is checked before the GPU is spent rather than after:
+
+```
+bench.py manifest --drift configs/ink8.json configs/inksb.json
+```
+
+Per arm it prints the config's `decision` (a config may state which decision
+it feeds), the resolved command and environment, the binary with its sha8,
+release and build folder, the pack with its file count and hashes, the
+harness and model-repo commits with the origin ref each sits on, the launch
+and the recipe's `launch_sha256`, the series key the arm's rows would carry,
+which noise series would judge each metric and which would not and why, the
+metrics no series holds, the ledger rows of this arm it would pool with and a
+`MISMATCH` line for any that recorded another launch or environment, a
+`FLAGGED` line for any row that carries flags in a window one of those
+series was measured over, other arms that share its series at another
+setup, and, for a `run` step, how many of the arm's rows are already at
+this setup against how many it plans, per metric a series holds. A step
+that writes no ledger row, such as `warm`, `gates` or `kld`, says so
+instead of counting. It reads
+only: no server starts and nothing is written. A binary or pack not on this
+machine yet leaves its hashes unread and says so, and what a window would
+refuse to start on is reported rather than refused.
+
+`--drift` adds the same launch and environment question over every config in
+the repo and the results home, each against the rows of its own name, and
+reads each config's provenance once: the configs whose
+resolution no longer matches the rows they would pool with. It is worth
+reading after any change to the recipe's launch, since every config inherits
+those args unless it drops them.
+
 ### Outside a window
 
 A study outside `window.sh` runs without these checks, but still takes the
@@ -438,7 +496,9 @@ Each entry is one series: the `key` its rows share, each metric's noise as a
 fraction of its mean, the windows it was measured over, where it comes from,
 and a `confound` (anything that ran beside those runs) or `null`. A key
 names `release` or `build`, and leaves out any dimension that should match
-every row. A metric belongs to exactly one series. `bench.py noise` prints
+every row. Paste a `launch` as `bench.py noise` printed it: a launch
+written by hand that names a flag a row's launch leaves out, such as
+`--log-file`, would match no row, and `check` refuses it. A metric belongs to exactly one series. `bench.py noise` prints
 an entry to paste in. A metric that read the same value in every run is
 left out of that entry, with a line saying so: a noise of 0 is what
 `check` refuses, and an MDE of 0 floors no interval. `compare` then judges
