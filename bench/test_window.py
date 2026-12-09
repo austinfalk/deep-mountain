@@ -419,8 +419,8 @@ class Window(Fixture):
         self.assertEqual(self.calls(), [], "a refusal must run nothing")
         self.assertFalse(self.lock.exists())
 
-    def test_refuses_a_model_repo_off_main_or_uncommitted(self):
-        """A window runs only at a model repo commit its origin/main holds, with nothing uncommitted: every row must
+    def test_refuses_a_model_repo_no_origin_ref_holds_or_uncommitted(self):
+        """A window runs only at a model repo commit an origin ref holds, with nothing uncommitted: every row must
         name a commit anyone can check out again. A refusal stops nothing and takes no lock."""
         (self.model / "bench" / "configs" / "control.json").write_text('{"name": "x"}')
         r, _ = self.window()
@@ -428,9 +428,9 @@ class Window(Fixture):
         git(self.model, "commit", "-qam", "off main", env=self.env)
         r, _ = self.window()
         self.refused(r, f"the model repo ({self.model}) is at commit {git(self.model, 'rev-parse', '--short', 'HEAD')}, "
-                        "which its origin/main does not hold")
+                        "which no origin branch holds")
 
-    def test_refuses_a_harness_off_main_or_uncommitted(self):
+    def test_refuses_a_harness_no_origin_ref_holds_or_uncommitted(self):
         """The same holds for the harness: deep-mountain's own checkout, the submodule."""
         h = self.dm / "bench"
         with open(h / "bench.py", "a") as f:
@@ -440,7 +440,7 @@ class Window(Fixture):
         git(self.dm, "commit", "-qam", "off main", env=self.env)
         r, _ = self.window()
         self.refused(r, f"the harness checkout ({h}) is at commit {git(self.dm, 'rev-parse', '--short', 'HEAD')}, "
-                        "which its origin/main does not hold")
+                        "which no origin branch holds")
 
     def test_refuses_a_model_repo_that_records_another_harness_commit(self):
         """deep-mountain at a commit its origin/main holds, but not the one the model repo records: the rows would
@@ -456,6 +456,40 @@ class Window(Fixture):
         git(self.model, "update-ref", "refs/remotes/origin/main", "HEAD", env=self.env)
         r, _ = self.window(loaded=False, pgrep=0)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_runs_from_a_branch_an_origin_ref_holds(self):
+        """A commit on a branch counts, not only one origin/main holds: a window can qualify a pull request before
+        it merges, and the rows name the ref they ran from."""
+        (self.model / "bench" / "configs" / "control.json").write_text('{"name": "control"}')
+        git(self.model, "commit", "-qam", "on a branch", env=self.env)
+        git(self.model, "update-ref", "refs/remotes/origin/a-branch", "HEAD", env=self.env)
+        r, _ = self.window(loaded=False, pgrep=0)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_refuses_a_commit_only_another_remote_holds(self):
+        """Only origin counts. A commit pushed to a fork, or held by any other remote-tracking ref, is one the next
+        reader cannot fetch by name, and ref_of would record no ref for the row."""
+        (self.model / "bench" / "configs" / "control.json").write_text('{"name": "control"}')
+        git(self.model, "commit", "-qam", "on a fork", env=self.env)
+        git(self.model, "update-ref", "refs/remotes/fork/wip", "HEAD", env=self.env)
+        r, _ = self.window()
+        self.refused(r, "which no origin branch holds")
+
+    def test_refuses_a_commit_whose_branch_origin_no_longer_has(self):
+        """A tracking ref left behind by a deleted branch must not vouch for its commit: the fetch prunes first, so
+        a commit nobody can fetch any more is refused even though refs/remotes/origin/a-branch was there."""
+        git(self.d, "init", "-q", "--bare", "origin.git", env=self.env)
+        bare = self.d / "origin.git"
+        git(self.model, "remote", "add", "origin", str(bare), env=self.env)
+        git(self.model, "push", "-q", "origin", "HEAD:refs/heads/main", env=self.env)
+        (self.model / "bench" / "configs" / "control.json").write_text('{"name": "control"}')
+        git(self.model, "commit", "-qam", "on a branch", env=self.env)
+        git(self.model, "push", "-q", "origin", "HEAD:refs/heads/a-branch", env=self.env)
+        git(self.model, "fetch", "-q", "origin", env=self.env)
+        self.assertTrue(git(self.model, "for-each-ref", "--contains", "HEAD", "refs/remotes/origin"))
+        git(bare, "update-ref", "-d", "refs/heads/a-branch", env=self.env)
+        r, _ = self.window()
+        self.refused(r, "which no origin branch holds")
 
     def test_refuses_a_checkout_in_a_temporary_folder(self):
         """Not from /tmp, the system's temporary folder, or TMPDIR: the system clears them, with any results

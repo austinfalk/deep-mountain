@@ -3807,5 +3807,151 @@ class Paths(unittest.TestCase):
         self.assertEqual(b.shown(Path("/other/x")), Path("/other/x"))
 
 
+class KeepRuleEdges(unittest.TestCase):
+    """The rule's edges: a metric with no noise row, a score's own resolution, and a run that never moved."""
+
+    def arms(self, noise=None, metric=None, values=()):
+        ctrl = [make_row("control", f"2026-12-06 10:0{i}:00", effort="minimal") for i in range(3)]
+        cand = [make_row("cand", f"2026-12-06 11:0{i}:00", effort="minimal") for i in range(3)]
+        for r, v in zip(cand, values):
+            r[metric] = v
+        use(inkling_settings(), noise or inkling_noise(), ctrl + cand)
+        return ctrl, cand
+
+    def test_a_lone_weak_loss_with_no_noise_row_names_the_runs_it_cannot_size(self):
+        """A metric the noise does not hold can still show a loss, and the rerun it asks for cannot be sized from a
+        noise it has not got. It used to raise TypeError on max(None, n + 1)."""
+        noise = inkling_noise()
+        for series in noise["series"]:
+            series["noise"].pop("depth_0", None)
+        ctrl, cand = self.arms(noise, "depth_0", (57.0, 58.0, 59.4))
+        lines, verdict = b.keep_rule(ctrl, cand)
+        self.assertIn("no noise row", line_of("\n".join(lines), "depth_0"))
+        self.assertTrue(verdict.startswith("CONFIRM: rerun depth_0 with more than 3 runs an arm"), verdict)
+        self.assertIn("so how many it takes is unmeasured", verdict)
+
+    def test_one_recorded_step_on_a_follow_up_is_no_gain(self):
+        """follow_*_s is recorded to 0.01 s, and 0.01 s on a 0.3 s follow-up is 3%, just over the MDE at three runs
+        an arm. The interval is no narrower than the resolution, so one tick reads as neither gain nor loss."""
+        ctrl, cand = self.arms(None, "follow_p3k_s", (0.29, 0.29, 0.29))
+        lines, verdict = b.keep_rule(ctrl, cand, targets=["follow_p3k_s"])
+        line = line_of("\n".join(lines), "follow_p3k_s")
+        self.assertNotIn("GAIN", line)
+        self.assertEqual(verdict, "NEUTRAL", line)
+
+    def test_a_loss_the_resolution_must_not_soften_still_counts(self):
+        """The resolution floors the gain side only, because the loss bar already carries it. Widening the loss side
+        too charged it twice and turned this case -- a lone non-target loss past its bar, whose interval sits just
+        under 1 - LOSS_BAR -- from the REJECT it is into a CONFIRM. 0.28 s against 0.30 s on a follow-up: the loss
+        is 7.1% against a 5.4% bar, and the interval's top is 0.966."""
+        ctrl, cand = self.arms(None, "follow_p3k_s", (0.30, 0.30, 0.30))
+        for r in ctrl:
+            r["follow_p3k_s"] = 0.28
+        lines, verdict = b.keep_rule(ctrl, cand, targets=["greedy_med"])
+        line = line_of("\n".join(lines), "follow_p3k_s")
+        self.assertIn("LOSS", line)
+        self.assertEqual(verdict, "REJECT", line + "\n" + verdict)
+
+    def test_a_metric_with_no_spread_is_left_out_of_the_noise_entry(self):
+        """noise_problems refuses a noise of 0 and no MDE can divide by one, so a metric that read the same value in
+        every run is left out of the entry, named in a line of its own."""
+        rows = [make_row("control", t, effort="minimal") for t in
+                ("2026-12-05 23:47:00", "2026-12-06 00:20:00", "2026-12-06 14:13:00", "2026-12-06 14:50:00")]
+        for i, r in enumerate(rows):  # one metric that moves, so the entry is not empty
+            r["depth_1"] = 60.0 + i
+        use(inkling_settings(), inkling_noise(), rows)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            b.noise(["control"])
+        text = out.getvalue()
+        self.assertIn("left out of the entry, the same value in every run: ", text)
+        self.assertIn("Keep the replaced entry's figure for", text,
+                      "the paste instruction must carry its own exception: the model repos' tests want a noise row "
+                      "for every metric, and the entry holds none for a metric it left out")
+        self.assertIn("greedy_med", text.split("left out of the entry, the same value in every run: ")[1])
+        entry = json.loads(next(l for l in text.splitlines() if l.startswith("{")))
+        self.assertNotIn("greedy_med", entry["noise"])
+        self.assertIn("depth_1", entry["noise"])
+        self.assertTrue(all(cv > 0 for cv in entry["noise"].values()))
+        self.assertEqual(b.noise_problems({"source": "x", "series": [entry]}), [])
+
+
+class NeedleCodes(unittest.TestCase):
+    def test_no_echo_of_the_planted_order_answers_the_follow_up(self):
+        """The follow-up asks for all three codes in alphabetical order, so the three are drawn until that order is
+        neither the planted order nor its reverse: a reply that repeats the list either way round is wrong, and no
+        fixed answer is right. Letters only, so the order asked for is unambiguous."""
+        seen = set()
+        for _ in range(200):
+            codes = b.new_codes()
+            self.assertEqual(len(codes), 3)
+            self.assertNotEqual(sorted(codes), codes, "echoing the planted order must never be right")
+            self.assertNotEqual(sorted(codes), codes[::-1], "echoing it reversed must never be right")
+            self.assertTrue(all(len(c) == 8 and c.isalpha() and c.isupper() for c in codes), codes)
+            seen.add(tuple(codes.index(c) for c in sorted(codes)))
+        # The property is that no one permutation is always the answer. A draw pinned to a single position, or to
+        # the two orders that put one code in the middle, passes every assertion above: this is what fails on it.
+        self.assertGreaterEqual(len(seen), 3, f"only {len(seen)} orders drawn: a fixed answer would pass too often")
+        self.assertIn("all three codes", b.FOLLOWUP_Q)
+        self.assertIn("alphabetical order", b.FOLLOWUP_Q)
+
+    def test_the_gate_checks_the_order_not_that_a_code_appears(self):
+        """in_order passes only when all three appear, their first appearances in the order asked for: the old
+        containment test passed a reply that echoed the codes in any order at all."""
+        want = ["AAA", "BBB", "CCC"]
+        self.assertTrue(b.in_order(want, "AAA BBB CCC"))
+        self.assertTrue(b.in_order(want, "the order is: AAA, then BBB, then CCC."))
+        self.assertTrue(b.in_order(want, "You listed CCC, AAA, BBB. In alphabetical order: AAA BBB CCC"),
+                        "a correct answer that restates the list first must pass: the gate blocks a release")
+        self.assertFalse(b.in_order(want, "CCC BBB AAA"), "the reverse must not pass")
+        self.assertFalse(b.in_order(want, "AAA CCC"), "a missing code must not pass")
+        self.assertFalse(b.in_order(want, "BBB AAA CCC"), "the planted order must not pass")
+
+
+class OriginRef(unittest.TestCase):
+    """prov.repo_ref and prov.harness_ref: which origin ref holds a checkout's commit, so a window run from a
+    branch to qualify a pull request can be told from one run on main."""
+
+    def repo(self, *refs):
+        d = Path(tempfile.mkdtemp(dir=TMP.name))
+        git = lambda *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True)
+        git("init", "-q")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false",
+            "commit", "-qm", "x", "--allow-empty")
+        for r in refs:
+            git("update-ref", f"refs/remotes/origin/{r}", "HEAD")
+        return d
+
+    def test_main_wins_a_branch_names_itself_and_an_unpushed_commit_has_none(self):
+        self.assertEqual(b.ref_of(self.repo("main", "a-branch")), "main")
+        self.assertEqual(b.ref_of(self.repo("a-branch")), "a-branch")
+        self.assertIsNone(b.ref_of(self.repo()))
+
+    def test_a_branch_name_keeps_its_slashes(self):
+        self.assertEqual(b.ref_of(self.repo("feature/qualify-the-recipe")), "feature/qualify-the-recipe")
+
+    def test_only_origin_counts_and_only_its_branches(self):
+        """What window.sh refuses, ref_of must also decline to name: a commit held by another remote, or by a tag
+        alone, is one the next reader cannot fetch by name."""
+        d = self.repo()
+        subprocess.run(["git", "-C", str(d), "update-ref", "refs/remotes/fork/wip", "HEAD"], check=True)
+        subprocess.run(["git", "-C", str(d), "tag", "v1"], check=True)
+        self.assertIsNone(b.ref_of(d))
+
+    def test_provenance_records_the_ref_of_both_checkouts(self):
+        """A row carries both checkouts' refs, each read from its own repo: provenance must not swap them."""
+        dm, repo = self.repo("main"), self.repo("a-branch")
+        keep = {k: getattr(b, k) for k in ("DM", "REPO", "sha256", "engine_of", "pack_identity", "launch_sha256")}
+        try:
+            b.DM, b.REPO = dm, repo
+            b.sha256, b.engine_of = (lambda *a: "sha"), (lambda *a: "engine")
+            b.pack_identity, b.launch_sha256 = (lambda *a: {}), (lambda *a: None)
+            prov = b.provenance({"argv": [str(dm / "mlx-serve")]})
+        finally:
+            for k, v in keep.items():
+                setattr(b, k, v)
+        self.assertEqual((prov["harness_ref"], prov["repo_ref"]), ("main", "a-branch"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
