@@ -82,17 +82,23 @@ for d in "$R" "$H"; do
 		exit 1
 	fi
 done
-# committed DIR WHAT: DIR's checkout is at a commit its origin/main holds, with
-# nothing uncommitted. A submodule's own changes are its checkout's to report,
-# so the model repo counts only deep-mountain at another commit than it
-# records: what bench.py marks repo_dirty in a row.
+# committed DIR WHAT: DIR's checkout is at a commit one of its origin refs
+# holds, with nothing uncommitted. A branch counts, not only origin/main, so a
+# window can measure a change before it merges; every row records which ref it
+# came from (bench.py's repo_ref and harness_ref), so rows off main can be told
+# apart. A submodule's own changes are its checkout's to report, so the model
+# repo counts only deep-mountain at another commit than it records: what
+# bench.py marks repo_dirty in a row.
 committed() {
-	if ! git -C "$1" merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
-		echo "window not started: $2 is at commit $(git -C "$1" rev-parse --short HEAD 2>/dev/null), which its origin/main does not hold; merge it, or git fetch"
-		exit 1
-	fi
 	if ! git -C "$1" diff --quiet --ignore-submodules=dirty HEAD 2>/dev/null; then
 		echo "window not started: $2 has uncommitted changes, so its rows would name a commit that did not run; commit or stash them"
+		exit 1
+	fi
+	# Best effort: with no reachable origin the refs already fetched decide, which
+	# still refuses a commit that was never pushed.
+	git -C "$1" fetch -q origin 2>/dev/null || :
+	if [ -z "$(git -C "$1" branch -r --contains HEAD 2>/dev/null)" ]; then
+		echo "window not started: $2 is at commit $(git -C "$1" rev-parse --short HEAD 2>/dev/null), which no origin ref holds; push it, or git fetch"
 		exit 1
 	fi
 }

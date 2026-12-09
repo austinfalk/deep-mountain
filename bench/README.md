@@ -102,7 +102,10 @@ The run also records:
   release from the binary's version string, the pack's identity (its
   `config.json`, its index, a converter's recipe file, and one hash over
   every file's path, size and time), `harness` (this repo's commit),
-  `harness_dirty`, `harness_repo` (`deep-mountain`), `repo` (the model
+  `harness_dirty`, `harness_repo` (`deep-mountain`), `harness_ref` and
+  `repo_ref` (which origin ref holds each checkout's commit: `main`, or a
+  branch's name for a window run to qualify a pull request, so those rows
+  can be told apart), `repo` (the model
   repo's commit), `repo_dirty`, and `launch_sha256`, the hash of the
   recipe's engine, weights and launch, computed by
   `deep-mountain/scripts/check-recipe.py`. A step, `serve` and `check`
@@ -160,7 +163,7 @@ gates timed against them say `bounds provisional`.
 | `graded` | all 16 cases pass, at settings' two `gates.graded` efforts |
 | `followtools`, `longctx` and `needle` follow-ups | `cached` is at least the previous turn's prompt less 64 tokens, and the first token comes within 2 s plus 1 s for each 25K tokens of prompt |
 | `longctx` cold sessions | `cached` is at most 64: the nonce leaves nothing to restore |
-| `needle` | every code is found, and the follow-up names the right one. Both turns go at settings' `gates.needle.effort`: a follow-up at another effort would miss the cache. A needle that needs more of `gate.txt` than there is fails without sending anything |
+| `needle` | every code is found, and the follow-up names the right one: it asks which code comes first in alphabetical order, and the three are drawn so that one is the second listed, which no positional guess ("the first I listed", "the last I listed") reaches. The row records it as `followup_want`. Both turns go at settings' `gates.needle.effort`: a follow-up at another effort would miss the cache. A needle that needs more of `gate.txt` than there is fails without sending anything |
 | `odd` | at most 1 answer holds an out-of-script character |
 | `mem` | the gate before it wrote at most 256 MiB to swap |
 | `grow` | the session reaches TARGET, every code is found, the code survives the restart, and the turn past `--ctx-size` is refused within 60 s |
@@ -246,8 +249,11 @@ verdict. The candidate's config declares its `targets` before the window
 metrics the change is for.
 
 - The **interval** is a bootstrap of the candidate/control ratio over each
-  arm's runs, widened to at least the ratio ± MDE, since a bootstrap of a
-  few runs is too narrow. Where both arms ran the same prompts it pairs
+  arm's runs, widened to at least the ratio ± MDE, and never narrower than
+  the score's own resolution (1.5 recorded steps, which is 0.015 s on a
+  follow-up's seconds), since a bootstrap of a few runs is too narrow and
+  one timer tick is not a result. The resolution widens both sides, so a
+  tick cannot read as a gain any more than as a loss. Where both arms ran the same prompts it pairs
   them: the median over prompts of the candidate's mean rate over the
   control's (`_med`), or total tokens over total time (`_tot`).
 - A **gain** counts only on a target: a tok/s target whose interval lies
@@ -259,7 +265,9 @@ metrics the change is for.
 - The verdict is `KEEP` (a gain, no loss), `TRADE` (both: ships only as an
   accepted trade written before the PR opens), `REJECT` (a loss, no gain),
   `CONFIRM` (the one loss is weak and off target: rerun that workload with
-  the runs an arm it names, sized to resolve the loss's excess over 3%) or
+  the runs an arm it names, sized to resolve the loss's excess over 3%, or
+  with more runs than it has when the metric carries no noise row to size
+  them from) or
   `NEUTRAL` (neither).
 
 `compare` judges each metric on its own. A metric it cannot judge gets a
@@ -429,8 +437,11 @@ fraction of its mean, the windows it was measured over, where it comes from,
 and a `confound` (anything that ran beside those runs) or `null`. A key
 names `release` or `build`, and leaves out any dimension that should match
 every row. A metric belongs to exactly one series. `bench.py noise` prints
-an entry to paste in. Measure the noise again when the control setup
-changes.
+an entry to paste in. A metric that read the same value in every run is
+left out of that entry, with a line saying so: a noise of 0 is what
+`check` refuses and what no MDE can divide by, and `compare` judges a
+metric with no noise against the loss bar instead. Measure the noise again
+when the control setup changes.
 
 ## A config
 
@@ -490,9 +501,13 @@ how to start it.
 
 It refuses to start from a checkout in a temporary folder (`/tmp`,
 `/var/folders` or `$TMPDIR`, which the system clears with any results
-inside), or when the model repo or deep-mountain is at a commit its
-`origin/main` does not hold or has uncommitted changes: every row must name
-commits anyone can check out again. For the model repo, deep-mountain
+inside), or when the model repo or deep-mountain has uncommitted changes or
+is at a commit no origin ref holds, after a best-effort `git fetch`: every
+row must name commits anyone can check out again. A branch counts, not only
+`origin/main`, so a window can qualify a pull request before it merges;
+results stay in the one shared results home, and each row's `repo_ref` and
+`harness_ref` name the ref it ran from, so rows off main can be filtered
+out. For the model repo, deep-mountain
 checked out at another commit than the model repo records counts as a
 change, as it does in the row's `repo_dirty`.
 

@@ -419,8 +419,8 @@ class Window(Fixture):
         self.assertEqual(self.calls(), [], "a refusal must run nothing")
         self.assertFalse(self.lock.exists())
 
-    def test_refuses_a_model_repo_off_main_or_uncommitted(self):
-        """A window runs only at a model repo commit its origin/main holds, with nothing uncommitted: every row must
+    def test_refuses_a_model_repo_no_origin_ref_holds_or_uncommitted(self):
+        """A window runs only at a model repo commit an origin ref holds, with nothing uncommitted: every row must
         name a commit anyone can check out again. A refusal stops nothing and takes no lock."""
         (self.model / "bench" / "configs" / "control.json").write_text('{"name": "x"}')
         r, _ = self.window()
@@ -428,7 +428,7 @@ class Window(Fixture):
         git(self.model, "commit", "-qam", "off main", env=self.env)
         r, _ = self.window()
         self.refused(r, f"the model repo ({self.model}) is at commit {git(self.model, 'rev-parse', '--short', 'HEAD')}, "
-                        "which its origin/main does not hold")
+                        "which no origin ref holds")
 
     def test_refuses_a_harness_off_main_or_uncommitted(self):
         """The same holds for the harness: deep-mountain's own checkout, the submodule."""
@@ -440,7 +440,7 @@ class Window(Fixture):
         git(self.dm, "commit", "-qam", "off main", env=self.env)
         r, _ = self.window()
         self.refused(r, f"the harness checkout ({h}) is at commit {git(self.dm, 'rev-parse', '--short', 'HEAD')}, "
-                        "which its origin/main does not hold")
+                        "which no origin ref holds")
 
     def test_refuses_a_model_repo_that_records_another_harness_commit(self):
         """deep-mountain at a commit its origin/main holds, but not the one the model repo records: the rows would
@@ -454,6 +454,15 @@ class Window(Fixture):
         self.refused(r, f"the model repo ({self.model}) has uncommitted changes")
         git(self.model, "commit", "-qam", "move deep-mountain", env=self.env)
         git(self.model, "update-ref", "refs/remotes/origin/main", "HEAD", env=self.env)
+        r, _ = self.window(loaded=False, pgrep=0)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_runs_from_a_branch_an_origin_ref_holds(self):
+        """A commit on a branch counts, not only one origin/main holds: a window can qualify a pull request before
+        it merges, and the rows name the ref they ran from."""
+        (self.model / "bench" / "configs" / "control.json").write_text('{"name": "control"}')
+        git(self.model, "commit", "-qam", "on a branch", env=self.env)
+        git(self.model, "update-ref", "refs/remotes/origin/a-branch", "HEAD", env=self.env)
         r, _ = self.window(loaded=False, pgrep=0)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 

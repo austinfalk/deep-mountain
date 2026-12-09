@@ -3807,5 +3807,96 @@ class Paths(unittest.TestCase):
         self.assertEqual(b.shown(Path("/other/x")), Path("/other/x"))
 
 
+class KeepRuleEdges(unittest.TestCase):
+    """The rule's edges: a metric with no noise row, a score's own resolution, and a run that never moved."""
+
+    def arms(self, noise=None, metric=None, values=()):
+        ctrl = [make_row("control", f"2026-12-06 10:0{i}:00", effort="minimal") for i in range(3)]
+        cand = [make_row("cand", f"2026-12-06 11:0{i}:00", effort="minimal") for i in range(3)]
+        for r, v in zip(cand, values):
+            r[metric] = v
+        use(inkling_settings(), noise or inkling_noise(), ctrl + cand)
+        return ctrl, cand
+
+    def test_a_lone_weak_loss_with_no_noise_row_names_the_runs_it_cannot_size(self):
+        """A metric the noise does not hold can still show a loss, and the rerun it asks for cannot be sized from a
+        noise it has not got. It used to raise TypeError on max(None, n + 1)."""
+        noise = inkling_noise()
+        for series in noise["series"]:
+            series["noise"].pop("depth_0", None)
+        ctrl, cand = self.arms(noise, "depth_0", (57.0, 58.0, 59.4))
+        lines, verdict = b.keep_rule(ctrl, cand)
+        self.assertIn("no noise row", line_of("\n".join(lines), "depth_0"))
+        self.assertTrue(verdict.startswith("CONFIRM: rerun depth_0 with more than 3 runs an arm"), verdict)
+        self.assertIn("so how many it takes is unmeasured", verdict)
+
+    def test_one_recorded_step_on_a_follow_up_is_no_gain(self):
+        """follow_*_s is recorded to 0.01 s, and 0.01 s on a 0.3 s follow-up is 3%, just over the MDE at three runs
+        an arm. The interval is no narrower than the resolution, so one tick reads as neither gain nor loss."""
+        ctrl, cand = self.arms(None, "follow_p3k_s", (0.29, 0.29, 0.29))
+        lines, verdict = b.keep_rule(ctrl, cand, targets=["follow_p3k_s"])
+        line = line_of("\n".join(lines), "follow_p3k_s")
+        self.assertNotIn("GAIN", line)
+        self.assertEqual(verdict, "NEUTRAL", line)
+
+    def test_a_metric_with_no_spread_is_left_out_of_the_noise_entry(self):
+        """noise_problems refuses a noise of 0 and no MDE can divide by one, so a metric that read the same value in
+        every run is left out of the entry, named in a line of its own."""
+        rows = [make_row("control", t, effort="minimal") for t in
+                ("2026-12-05 23:47:00", "2026-12-06 00:20:00", "2026-12-06 14:13:00", "2026-12-06 14:50:00")]
+        for i, r in enumerate(rows):  # one metric that moves, so the entry is not empty
+            r["depth_1"] = 60.0 + i
+        use(inkling_settings(), inkling_noise(), rows)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            b.noise(["control"])
+        text = out.getvalue()
+        self.assertIn("left out of the entry, the same value in every run: ", text)
+        self.assertIn("greedy_med", text.split("left out of the entry, the same value in every run: ")[1])
+        entry = json.loads(next(l for l in text.splitlines() if l.startswith("{")))
+        self.assertNotIn("greedy_med", entry["noise"])
+        self.assertIn("depth_1", entry["noise"])
+        self.assertTrue(all(cv > 0 for cv in entry["noise"].values()))
+        self.assertEqual(b.noise_problems({"source": "x", "series": [entry]}), [])
+
+
+class NeedleCodes(unittest.TestCase):
+    def test_the_alphabetical_first_is_the_second_listed(self):
+        """The follow-up asks for the alphabetically first code, so the three are drawn until that one is in the
+        middle: neither "the first I listed" nor "the last I listed" answers it. Letters only, so the order the
+        question asks for is unambiguous."""
+        for _ in range(50):
+            codes = b.new_codes()
+            self.assertEqual(len(codes), 3)
+            self.assertEqual(min(codes), codes[1])
+            self.assertTrue(all(len(c) == 8 and c.isalpha() and c.isupper() for c in codes), codes)
+        self.assertIn("comes first in alphabetical order", b.FOLLOWUP_Q)
+
+
+class OriginRef(unittest.TestCase):
+    """prov.repo_ref and prov.harness_ref: which origin ref holds a checkout's commit, so a window run from a
+    branch to qualify a pull request can be told from one run on main."""
+
+    def repo(self, *refs):
+        d = Path(tempfile.mkdtemp(dir=TMP.name))
+        git = lambda *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True)
+        git("init", "-q")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x", "--allow-empty")
+        for r in refs:
+            git("update-ref", f"refs/remotes/origin/{r}", "HEAD")
+        return d
+
+    def test_main_wins_a_branch_names_itself_and_an_unpushed_commit_has_none(self):
+        self.assertEqual(b.ref_of(self.repo("main", "a-branch")), "main")
+        self.assertEqual(b.ref_of(self.repo("a-branch")), "a-branch")
+        self.assertIsNone(b.ref_of(self.repo()))
+
+    def test_provenance_records_the_ref_of_both_checkouts(self):
+        """provenance() reads the harness's checkout and the model repo's, so a row carries both refs."""
+        src = inspect.getsource(b.provenance)
+        self.assertIn('"harness_ref": ref_of(DM)', src)
+        self.assertIn('"repo_ref": ref_of(REPO)', src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

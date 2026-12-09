@@ -175,6 +175,10 @@ def fresh(text):
     return f"Session {nonce()}. " + text
 
 
+# The needle and grow gates' follow-up, which needs the codes the answer just listed and an order over them.
+FOLLOWUP_Q = "Which of them comes first in alphabetical order? Just the code."
+
+
 def plant(body, codes):
     """Codes 1, 2 and 3 at 10%, 50% and 90% of body, each on its own line."""
     for depth, (i, c) in zip((0.9, 0.5, 0.1), reversed(list(enumerate(codes)))):
@@ -184,7 +188,14 @@ def plant(body, codes):
 
 
 def new_codes():
-    return ["".join(random.choice(string.ascii_uppercase + string.digits) for _ in range(8)) for _ in range(3)]
+    """Three codes, letters only so alphabetical order is unambiguous, drawn until the alphabetically first is the
+    second listed: then the follow-up that asks for it is answered by neither "the first I listed" nor "the last I
+    listed", which a model can hit without reading the codes at all."""
+    draw = lambda: "".join(random.choice(string.ascii_uppercase) for _ in range(8))
+    while True:
+        codes = [draw() for _ in range(3)]
+        if min(codes) == codes[1]:
+            return codes
 
 
 
@@ -1430,9 +1441,21 @@ def commit_of(repo):
                                                    "--ignore-submodules=dirty"))
 
 
+def ref_of(repo):
+    """Which origin ref holds a checkout's HEAD: "main" when origin/main does, else another origin branch's name,
+    else None for a commit no origin ref holds. A row carries it for the model repo and the harness, so rows from a
+    branch -- a window run to qualify a pull request -- can be told from main's."""
+    out = subprocess.run(["git", "-C", str(repo), "branch", "-r", "--contains", "HEAD"],
+                         capture_output=True, text=True).stdout
+    names = [l.strip().split("/", 1)[1] for l in out.splitlines()
+             if l.strip().startswith("origin/") and "->" not in l]
+    return "main" if "main" in names else (names[0] if names else None)
+
+
 def provenance(cfg):
     """What produced a row: the binary, its release and its libraries, the pack, this harness's commit (a
-    deep-mountain commit, harness_repo) and the model repo's, and the recipe's launch hash."""
+    deep-mountain commit, harness_repo) and the model repo's, the origin ref each sits on, and the recipe's launch
+    hash."""
     b = Path(cfg["argv"][0])
     lib = sorted((b.parent / "lib").glob("*")) if (b.parent / "lib").is_dir() else []
     (harness, h_dirty), (repo, r_dirty) = commit_of(DM), commit_of(REPO)
@@ -1440,7 +1463,7 @@ def provenance(cfg):
             "lib_sha256": hashlib.sha256("".join(f"{p.name} {sha256(p)}\n" for p in lib).encode()).hexdigest() if lib else None,
             **pack_identity(flag(cfg, "--model")),
             "harness": harness, "harness_dirty": h_dirty, "harness_repo": "deep-mountain",
-            "repo": repo, "repo_dirty": r_dirty,
+            "harness_ref": ref_of(DM), "repo": repo, "repo_dirty": r_dirty, "repo_ref": ref_of(REPO),
             "launch_sha256": launch_sha256(RECIPE)}
 
 
@@ -1990,9 +2013,13 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
         med_c, med_n = statistics.median(cv), statistics.median(nv)
         change = ((med_n / med_c - 1) if up else (1 - med_n / med_c)) if med_c else 0.0  # above 0 is better
         r, lo, hi, paired = ratio_interval(m, up, cr, nr, rng)
-        if d is not None:  # a bootstrap of a few runs is too narrow: no interval is narrower than the noise allows
-            lo, hi = min(lo, r - d), max(hi, r + d)
-        bar = max(LOSS_BAR, d or 0.0, 1.5 * STEP.get(m, 0) / med_c if med_c else 0.0)
+        # A bootstrap of a few runs is too narrow: no interval is narrower than the noise, or than the score's
+        # own resolution, allows. Both sides widen, so one timer tick cannot read as a gain any more than as a loss.
+        tick = 1.5 * STEP.get(m, 0) / med_c if med_c else 0.0
+        wide = max(d or 0.0, tick)
+        if wide:
+            lo, hi = min(lo, r - wide), max(hi, r + wide)
+        bar = max(LOSS_BAR, d or 0.0, tick)
         verdict = "-"
         if m in INFO_ONLY or (m in MECHANISM and m not in targets):
             verdict = "info"
@@ -2022,8 +2049,11 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
         return lines, "TRADE" if gains else "REJECT"
     if lone:  # enough runs to resolve how far the loss passes LOSS_BAR, at least CONFIRM_MIN, and more than now
         m, loss, n = lone[0], lone[1], lone[4]
-        need = max(runs_for(m, max(loss - LOSS_BAR, CONFIRM_MIN)), n + 1)
-        return lines, f"CONFIRM: rerun {m} with {need} runs an arm, for its {loss:.1%} loss"
+        want = runs_for(m, max(loss - LOSS_BAR, CONFIRM_MIN))
+        if want is None:  # no noise row for the metric: the runs it would take cannot be sized
+            return lines, (f"CONFIRM: rerun {m} with more than {n} runs an arm, for its {loss:.1%} loss; it has no "
+                           f"noise row, so how many it takes is unmeasured")
+        return lines, f"CONFIRM: rerun {m} with {max(want, n + 1)} runs an arm, for its {loss:.1%} loss"
     return lines, "KEEP" if gains else "NEUTRAL"
 
 
@@ -2325,9 +2355,17 @@ def noise(args):
     if len(wins) < MIN_WINDOWS:
         print(f"no entry: the rows come from {len(wins)} window; a NOISE series pools {MIN_WINDOWS} or more")
     elif got:  # a metric under 3 runs keeps no row
+        flat = sorted(m for m, (cv, _) in got.items() if cv <= 0)
+        if flat:  # noise_problems refuses a 0, and mde cannot divide by one: leave the metric out of the entry
+            print("left out of the entry, the same value in every run: " + ", ".join(flat) +
+                  "; a metric with no noise is judged against the loss bar instead")
+        kept = {m: cv for m, (cv, _) in got.items() if cv > 0}
+        if not kept:
+            print("no entry: every metric read the same value in every run")
+            return
         ss = [series(r) for r in rows]
         key = {k: sorted({s[k] for s in ss}) for k in DIMS if all(s[k] is not None for s in ss)}
-        print(json.dumps({"key": key, "noise": {m: cv for m, (cv, _) in got.items()}, "windows": wins,
+        print(json.dumps({"key": key, "noise": kept, "windows": wins,
                           "source": "ROWS", "confound": None}))
         print("Put that entry in bench/noise.json's series in place of the one it replaces (a metric belongs to one "
               "series), name the rows in its source, set confound to anything that ran beside them, and update the "
@@ -2514,10 +2552,11 @@ def needle(path, target, n_ctx=None, unfitted=None):
            "ttft_s": round(r["ttft"], 1), "wall_s": round(r["wall"], 1),
            "found": [c in r["text"] for c in codes], "answer": r["text"][:200], "finish": r["finish"]}
     msgs += [{"role": "assistant", "content": r["text"]},
-             {"role": "user", "content": "Which of them comes last in alphabetical order? Just the code."}]
+             {"role": "user", "content": FOLLOWUP_Q}]
     r2 = chat(msgs, GATES["needle"]["reply"], temperature=0, effort=GATES["needle"]["effort"])
     out.update(followup_ttft_s=round(r2["ttft"], 2), followup_wall_s=round(r2["wall"], 2), followup=r2["text"][:60],
-               followup_ok=max(codes) in r2["text"], followup_cached=r2["cached"], followup_finish=r2["finish"],
+               followup_want=min(codes), followup_ok=min(codes) in r2["text"], followup_cached=r2["cached"],
+               followup_finish=r2["finish"],
                followup_tokens=r2["server_tokens"], followup_reasoning=r2["reasoning"][-200:])
     out["reasoning"] = r["reasoning"][-200:]
     emit(path, judged(out))
@@ -2600,7 +2639,7 @@ def grow(path, cfg, target, restart):
     r = turn("needle-answer", 1024)
     found = [c in (r["text"] if r else "") for c in codes]
     check("needle", all(found), None if all(found) else f"found {found}")
-    msgs.append({"role": "user", "content": "Which of them comes last in alphabetical order? Just the code."})
+    msgs.append({"role": "user", "content": FOLLOWUP_Q})
     turn("followup", 512)
     if restart:
         stop(); time.sleep(5)
