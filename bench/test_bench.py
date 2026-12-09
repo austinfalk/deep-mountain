@@ -4271,15 +4271,22 @@ class GuardGaps(unittest.TestCase):
         self.assertEqual(b.flagged_in(entry, list(enumerate(rows, 1))), [])
 
     def test_the_flagged_line_names_the_row_own_window_when_ledger_lines_are_skipped(self):
-        """manifest keeps ledger line numbers when it skips an unreadable line, so numbering has gaps. The inferred
-        window must come from the row's own number, never from its position in the list."""
-        rows = [make_row("control", t, panel="ink-1", effort=dict(WL))
-                for t in ("2026-12-05 10:00:00", "2026-12-07 10:00:00")]
-        rows[1]["flags"] = ["ODD:thinkdef"]
-        ledger = [(1, rows[0]), (3, rows[1])]  # line 2 was unreadable
-        self.assertEqual(b.ledger_windows(ledger), {1: "2026-12-05T10:00", 3: "2026-12-07T10:00"})
-        with self.assertRaises(IndexError):  # the old positional lookup, for the record
-            b.window_names([r for _, r in ledger])[3 - 1]
+        """manifest keeps ledger line numbers when it skips an unreadable line, so numbering has gaps. The FLAGGED
+        line must name the window of the flagged row itself: by list position it named the next row's window."""
+        with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
+            rows = [self.historical("control", "--ctx-size", "262144", "--warmup-full") for _ in range(3)]
+            for r, t in zip(rows, ("2026-12-05 10:00:00", "2026-12-07 10:00:00", "2026-12-09 10:00:00")):
+                r["t"] = t
+            rows[1]["flags"] = ["ODD:thinkdef"]
+            repo = self.repo(rows=rows)
+            lines = b.LEDGER.read_text().splitlines()
+            b.LEDGER.write_text("\n".join([lines[0], "{not json", *lines[1:]]) + "\n")  # line 2 is unreadable
+            out = printed(b.manifest, str(repo / "bench" / "configs" / "control.json"))
+            self.assertIn("ledger line 2 is not readable", out)
+            flagged = [l for l in out.splitlines() if "FLAGGED" in l]
+            self.assertEqual(len(flagged), 1, out)
+            self.assertIn("row 3 control 2026-12-07 10:00:00", flagged[0])
+            self.assertIn("in window 2026-12-07T10:00 (inferred)", flagged[0])
 
     def test_a_step_that_writes_no_row_brings_no_metric_closer(self):
         with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
