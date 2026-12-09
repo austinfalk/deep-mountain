@@ -22,10 +22,13 @@
 #       bench/configs/control.json kv4.json bench/configs/control.json kv4.json
 #
 # It refuses to start from a checkout in a temporary folder, or when the model
-# repo or this harness's checkout is at a commit its origin/main does not
-# hold or has uncommitted changes (for the model repo, deep-mountain at
-# another commit than it records counts): every row must name commits anyone
-# can check out again. Results and logs go to the results home
+# repo or this harness's checkout has uncommitted changes or is at a commit no
+# origin branch holds (for the model repo, deep-mountain at another commit than
+# it records counts): every row must name commits anyone can fetch. A commit an
+# origin branch holds but origin/main does not -- a pull request's -- runs, and
+# its rows carry prov.repo_ref; a squash merge plus a deleted branch makes such
+# a commit unfetchable, so those rows are evidence for the merge decision and
+# not for a noise series. Results and logs go to the results home
 # (python3 deep-mountain/bench/bench.py where); the log is logs/window-NAME.log
 # there.
 #
@@ -90,15 +93,25 @@ done
 # repo counts only deep-mountain at another commit than it records: what
 # bench.py marks repo_dirty in a row.
 committed() {
+	if ! git -C "$1" rev-parse --verify -q HEAD >/dev/null 2>&1; then
+		echo "window not started: $2 is not a git checkout with a commit"
+		exit 1
+	fi
 	if ! git -C "$1" diff --quiet --ignore-submodules=dirty HEAD 2>/dev/null; then
 		echo "window not started: $2 has uncommitted changes, so its rows would name a commit that did not run; commit or stash them"
 		exit 1
 	fi
 	# Best effort: with no reachable origin the refs already fetched decide, which
-	# still refuses a commit that was never pushed.
-	git -C "$1" fetch -q origin 2>/dev/null || :
-	if [ -z "$(git -C "$1" branch -r --contains HEAD 2>/dev/null)" ]; then
-		echo "window not started: $2 is at commit $(git -C "$1" rev-parse --short HEAD 2>/dev/null), which no origin ref holds; push it, or git fetch"
+	# still refuses a commit that was never pushed. --prune drops a branch deleted
+	# on origin, whose stale tracking ref would otherwise vouch for its commit. The
+	# prompt and timeout settings keep an unreachable or credential-less remote from
+	# hanging a window that has already said it started.
+	GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' \
+		git -C "$1" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch -q --prune origin 2>/dev/null || :
+	# Only origin, and only its branches: ref_of records the same ref, and a commit
+	# held by a fork or by a tag alone is one the next reader cannot fetch by name.
+	if [ -z "$(git -C "$1" for-each-ref --contains HEAD refs/remotes/origin 2>/dev/null)" ]; then
+		echo "window not started: $2 is at commit $(git -C "$1" rev-parse --short HEAD 2>/dev/null), which no origin branch holds; push it, or git fetch"
 		exit 1
 	fi
 }

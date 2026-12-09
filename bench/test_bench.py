@@ -3851,8 +3851,10 @@ class KeepRuleEdges(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             b.noise(["control"])
         text = out.getvalue()
-        self.assertIn("left out of the entry, the same value in every run: ", text)
-        self.assertIn("greedy_med", text.split("left out of the entry, the same value in every run: ")[1])
+        self.assertIn("left out of the entry, no spread it can record (noise rounds to 0.000): ", text)
+        self.assertIn("carry each one's earlier figure in another series", text,
+                      "the model repos' tests want a noise row for every metric, so the line must say so")
+        self.assertIn("greedy_med", text.split("left out of the entry, no spread it can record")[1])
         entry = json.loads(next(l for l in text.splitlines() if l.startswith("{")))
         self.assertNotIn("greedy_med", entry["noise"])
         self.assertIn("depth_1", entry["noise"])
@@ -3861,16 +3863,27 @@ class KeepRuleEdges(unittest.TestCase):
 
 
 class NeedleCodes(unittest.TestCase):
-    def test_the_alphabetical_first_is_the_second_listed(self):
-        """The follow-up asks for the alphabetically first code, so the three are drawn until that one is in the
-        middle: neither "the first I listed" nor "the last I listed" answers it. Letters only, so the order the
-        question asks for is unambiguous."""
+    def test_no_echo_of_the_planted_order_answers_the_follow_up(self):
+        """The follow-up asks for all three codes in alphabetical order, so the three are drawn until that order is
+        neither the planted order nor its reverse: a reply that repeats the list either way round is wrong, and no
+        fixed answer is right. Letters only, so the order asked for is unambiguous."""
         for _ in range(50):
             codes = b.new_codes()
             self.assertEqual(len(codes), 3)
-            self.assertEqual(min(codes), codes[1])
+            self.assertNotEqual(sorted(codes), codes)
+            self.assertNotEqual(sorted(codes), codes[::-1])
             self.assertTrue(all(len(c) == 8 and c.isalpha() and c.isupper() for c in codes), codes)
-        self.assertIn("comes first in alphabetical order", b.FOLLOWUP_Q)
+        self.assertIn("alphabetical order", b.FOLLOWUP_Q)
+
+    def test_the_gate_checks_the_order_not_that_a_code_appears(self):
+        """in_order passes only when all three appear, their first appearances in the order asked for: the old
+        containment test passed a reply that echoed the codes in any order at all."""
+        want = ["AAA", "BBB", "CCC"]
+        self.assertTrue(b.in_order(want, "AAA BBB CCC"))
+        self.assertTrue(b.in_order(want, "the order is: AAA, then BBB, then CCC."))
+        self.assertFalse(b.in_order(want, "CCC BBB AAA"), "the reverse must not pass")
+        self.assertFalse(b.in_order(want, "AAA CCC"), "a missing code must not pass")
+        self.assertFalse(b.in_order(want, "BBB AAA CCC"), "the planted order must not pass")
 
 
 class OriginRef(unittest.TestCase):
@@ -3881,7 +3894,8 @@ class OriginRef(unittest.TestCase):
         d = Path(tempfile.mkdtemp(dir=TMP.name))
         git = lambda *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True)
         git("init", "-q")
-        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x", "--allow-empty")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false",
+            "commit", "-qm", "x", "--allow-empty")
         for r in refs:
             git("update-ref", f"refs/remotes/origin/{r}", "HEAD")
         return d
@@ -3891,11 +3905,30 @@ class OriginRef(unittest.TestCase):
         self.assertEqual(b.ref_of(self.repo("a-branch")), "a-branch")
         self.assertIsNone(b.ref_of(self.repo()))
 
+    def test_a_branch_name_keeps_its_slashes(self):
+        self.assertEqual(b.ref_of(self.repo("feature/qualify-the-recipe")), "feature/qualify-the-recipe")
+
+    def test_only_origin_counts_and_only_its_branches(self):
+        """What window.sh refuses, ref_of must also decline to name: a commit held by another remote, or by a tag
+        alone, is one the next reader cannot fetch by name."""
+        d = self.repo()
+        subprocess.run(["git", "-C", str(d), "update-ref", "refs/remotes/fork/wip", "HEAD"], check=True)
+        subprocess.run(["git", "-C", str(d), "tag", "v1"], check=True)
+        self.assertIsNone(b.ref_of(d))
+
     def test_provenance_records_the_ref_of_both_checkouts(self):
-        """provenance() reads the harness's checkout and the model repo's, so a row carries both refs."""
-        src = inspect.getsource(b.provenance)
-        self.assertIn('"harness_ref": ref_of(DM)', src)
-        self.assertIn('"repo_ref": ref_of(REPO)', src)
+        """A row carries both checkouts' refs, each read from its own repo: provenance must not swap them."""
+        dm, repo = self.repo("main"), self.repo("a-branch")
+        keep = {k: getattr(b, k) for k in ("DM", "REPO", "sha256", "engine_of", "pack_identity", "launch_sha256")}
+        try:
+            b.DM, b.REPO = dm, repo
+            b.sha256, b.engine_of = (lambda *a: "sha"), (lambda *a: "engine")
+            b.pack_identity, b.launch_sha256 = (lambda *a: {}), (lambda *a: None)
+            prov = b.provenance({"argv": [str(dm / "mlx-serve")]})
+        finally:
+            for k, v in keep.items():
+                setattr(b, k, v)
+        self.assertEqual((prov["harness_ref"], prov["repo_ref"]), ("main", "a-branch"))
 
 
 if __name__ == "__main__":

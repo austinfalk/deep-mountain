@@ -176,7 +176,7 @@ def fresh(text):
 
 
 # The needle and grow gates' follow-up, which needs the codes the answer just listed and an order over them.
-FOLLOWUP_Q = "Which of them comes first in alphabetical order? Just the code."
+FOLLOWUP_Q = "List all three codes in alphabetical order, separated by spaces. Nothing else."
 
 
 def plant(body, codes):
@@ -188,13 +188,14 @@ def plant(body, codes):
 
 
 def new_codes():
-    """Three codes, letters only so alphabetical order is unambiguous, drawn until the alphabetically first is the
-    second listed: then the follow-up that asks for it is answered by neither "the first I listed" nor "the last I
-    listed", which a model can hit without reading the codes at all."""
+    """Three codes, letters only so alphabetical order is unambiguous, drawn until their alphabetical order is
+    neither the order they are planted in nor its reverse. The follow-up asks for that order, so echoing the list
+    either way round is wrong, and no fixed answer is right: asking instead for one code of the three let "the
+    last one I listed", or whichever position the draw pinned, pass without reading the codes at all."""
     draw = lambda: "".join(random.choice(string.ascii_uppercase) for _ in range(8))
     while True:
         codes = [draw() for _ in range(3)]
-        if min(codes) == codes[1]:
+        if sorted(codes) not in (codes, codes[::-1]):
             return codes
 
 
@@ -1442,14 +1443,19 @@ def commit_of(repo):
 
 
 def ref_of(repo):
-    """Which origin ref holds a checkout's HEAD: "main" when origin/main does, else another origin branch's name,
-    else None for a commit no origin ref holds. A row carries it for the model repo and the harness, so rows from a
-    branch -- a window run to qualify a pull request -- can be told from main's."""
-    out = subprocess.run(["git", "-C", str(repo), "branch", "-r", "--contains", "HEAD"],
-                         capture_output=True, text=True).stdout
-    names = [l.strip().split("/", 1)[1] for l in out.splitlines()
-             if l.strip().startswith("origin/") and "->" not in l]
-    return "main" if "main" in names else (names[0] if names else None)
+    """Which origin branch holds a checkout's HEAD: "main" when origin/main does, else the branch whose tip HEAD is,
+    else the first other origin branch that holds it, else None. Only origin, and only branches, so this answers the
+    same question window.sh refuses on. A row carries it for the model repo and the harness, so rows from a branch --
+    a window run to qualify a pull request -- can be told from main's."""
+    def refs(*flags):  # for-each-ref sorts by refname, so the answer does not depend on branch.sort or on colour
+        out = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname:lstrip=3)",
+                              *flags, "refs/remotes/origin"], capture_output=True, text=True).stdout
+        return [l.strip() for l in out.splitlines() if l.strip() and l.strip() != "HEAD"]
+    held = refs("--contains", "HEAD")
+    if "main" in held:
+        return "main"
+    tip = [n for n in refs("--points-at", "HEAD") if n in held]
+    return (tip or held or [None])[0]
 
 
 def provenance(cfg):
@@ -1969,7 +1975,8 @@ def void(row):
 def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
     """The keep rule (bench/README.md, "The method") on two arms of ledger rows: one line a metric, and the
     verdict. MDE is the smallest change the runs resolve, Z * noise * sqrt(1/n1 + 1/n2). The interval is the
-    bootstrap 95% interval of the ratio, widened to at least the ratio +- MDE.
+    bootstrap 95% interval of the ratio, with its gain side at or below the ratio - max(MDE, 1.5 * the score's
+    recording step over the control median) and its loss side at or above the ratio + MDE.
 
     Only a target gains: a tok/s target whose interval lies above 1, or a mechanism target that improves by more
     than its MDE. A tok/s metric shows a loss when its median loss passes its bar, max(LOSS_BAR, MDE), or its
@@ -2015,10 +2022,12 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
         r, lo, hi, paired = ratio_interval(m, up, cr, nr, rng)
         # A bootstrap of a few runs is too narrow: no interval is narrower than the noise, or than the score's
         # own resolution, allows. Both sides widen, so one timer tick cannot read as a gain any more than as a loss.
+        # bar already floors the loss side at the score's own resolution, so only the gain side widens by it: one
+        # recorded step is no more a gain than it is a loss, and no loss verdict moves.
         tick = 1.5 * STEP.get(m, 0) / med_c if med_c else 0.0
-        wide = max(d or 0.0, tick)
-        if wide:
-            lo, hi = min(lo, r - wide), max(hi, r + wide)
+        lo = min(lo, r - max(d or 0.0, tick))
+        if d:
+            hi = max(hi, r + d)
         bar = max(LOSS_BAR, d or 0.0, tick)
         verdict = "-"
         if m in INFO_ONLY or (m in MECHANISM and m not in targets):
@@ -2029,8 +2038,10 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
             verdict = "LOSS"
             shown.append((m, max(-change, 1 - r), -change > bar and hi < 1 - LOSS_BAR, bar, max(len(cr), len(nr))))
         elif lo > 1:
-            verdict = "GAIN" if m in targets else "-"
-            tag = tag or " (not a target)"
+            # With no noise row there is no MDE to floor the interval with, so a few runs' bootstrap can read a gain
+            # that nothing sizes: a target needs a measured noise before a gain counts.
+            verdict = "GAIN" if m in targets and d is not None else "-"
+            tag = tag or (" (no noise row to size a gain)" if m in targets else " (not a target)")
         if verdict == "GAIN":
             gains.append(m)
         judged = f"noise {NOISE[m]:.1%}" if m in MECHANISM and m in NOISE else f"loss bar {bar:.1%}"
@@ -2224,6 +2235,20 @@ def series_refusals(entry):
     return why
 
 
+def off_main(rows):
+    """"name t (refs)" for each row whose model repo or harness was not main. A branch row is traceable only while
+    the branch lives: this repo squash-merges, so merging the branch and deleting it leaves the commit the row names
+    unfetchable. A row from before repo_ref was recorded carries neither field and is not counted here."""
+    out = []
+    for r in rows:
+        p = r.get("prov") or {}
+        refs = {k: p[k] for k in ("repo_ref", "harness_ref") if k in p}
+        if any(v != "main" for v in refs.values()):
+            out.append(f"{r['name']} {r['t']} (" +
+                       ", ".join(f"{k.split('_')[0]} {v or 'no origin branch'}" for k, v in refs.items()) + ")")
+    return out
+
+
 def noise_skips(rows):
     """{metric: why} for each metric whose noise series cannot judge rows: the series' own refusals, then the rows
     outside its key."""
@@ -2265,6 +2290,10 @@ def compare(args):
         sys.exit(USAGE_COMPARE)
     (ctrl, cand), ledgers = select(args)
     rows = ctrl + cand
+    off = off_main(rows)
+    if off:
+        print("rows not from main, whose commits a squash merge and a branch delete leave unfetchable: " +
+              "; ".join(off) + "; they judge the pull request, not a series")
     skip = noise_skips(rows)
     for w, why in different_text(ctrl, cand).items():
         mine = {m for m in TEXT_OF if TEXT_OF[m] == w}
@@ -2338,6 +2367,10 @@ def noise(args):
     (rows,), _ = select(args)
     if mixed_efforts(rows):  # a series of the low-effort metrics holds one effort: others time different text
         sys.exit("the rows asked the low-effort workloads at different efforts: select rows of one effort")
+    off = off_main(rows)
+    if off:  # the entry's key names the rows' harness commits, and outside_series needs them fetchable for good
+        sys.exit("no entry: these rows did not come from main, so the key would name a commit a squash merge can "
+                 "leave unfetchable, after which the series matches nothing: " + "; ".join(off))
     runs = [setup(r) for r in rows]
     alone = [r for r, k in zip(rows, runs) if runs.count(k) < 2]
     if alone:
@@ -2356,9 +2389,11 @@ def noise(args):
         print(f"no entry: the rows come from {len(wins)} window; a NOISE series pools {MIN_WINDOWS} or more")
     elif got:  # a metric under 3 runs keeps no row
         flat = sorted(m for m, (cv, _) in got.items() if cv <= 0)
-        if flat:  # noise_problems refuses a 0, and mde cannot divide by one: leave the metric out of the entry
-            print("left out of the entry, the same value in every run: " + ", ".join(flat) +
-                  "; a metric with no noise is judged against the loss bar instead")
+        if flat:  # noise_problems refuses a 0, and an MDE of 0 floors no interval: leave the metric out
+            print("left out of the entry, no spread it can record (noise rounds to 0.000): " + ", ".join(flat) +
+                  "; compare judges such a metric against the loss bar and counts no gain on it. The model repos' "
+                  "tests want a noise row for every metric, so carry each one's earlier figure in another series "
+                  "rather than leaving it with none")
         kept = {m: cv for m, (cv, _) in got.items() if cv > 0}
         if not kept:
             print("no entry: every metric read the same value in every run")
@@ -2533,6 +2568,13 @@ def longctx(path, targets=LONGCTX, n_ctx=None):
                            "cached": r["cached"], "prompt_tokens": r["prompt_tokens"], "cold_prompt": cold}))
 
 
+def in_order(want, text):
+    """Whether every code of want appears in text, first appearance in want's order. A reply that repeats the codes
+    in the order they were planted fails, which a containment test let pass."""
+    at = [text.find(c) for c in want]
+    return all(i >= 0 for i in at) and at == sorted(at)
+
+
 def needle(path, target, n_ctx=None, unfitted=None):
     """Three random codes at 10%, 50% and 90% depth of a ~target-token prompt, answered exactly; then a cached
     follow-up that needs them, both at settings.gates.needle's effort and reply length. The row gives the targets it
@@ -2555,7 +2597,8 @@ def needle(path, target, n_ctx=None, unfitted=None):
              {"role": "user", "content": FOLLOWUP_Q}]
     r2 = chat(msgs, GATES["needle"]["reply"], temperature=0, effort=GATES["needle"]["effort"])
     out.update(followup_ttft_s=round(r2["ttft"], 2), followup_wall_s=round(r2["wall"], 2), followup=r2["text"][:60],
-               followup_want=min(codes), followup_ok=min(codes) in r2["text"], followup_cached=r2["cached"],
+               followup_want=" ".join(sorted(codes)), followup_ok=in_order(sorted(codes), r2["text"]),
+               followup_cached=r2["cached"],
                followup_finish=r2["finish"],
                followup_tokens=r2["server_tokens"], followup_reasoning=r2["reasoning"][-200:])
     out["reasoning"] = r["reasoning"][-200:]
