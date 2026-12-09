@@ -162,7 +162,7 @@ gates timed against them say `bounds provisional`.
 | `graded` | all 16 cases pass, at settings' two `gates.graded` efforts |
 | `followtools`, `longctx` and `needle` follow-ups | `cached` is at least the previous turn's prompt less 64 tokens, and the first token comes within 2 s plus 1 s for each 25K tokens of prompt |
 | `longctx` cold sessions | `cached` is at most 64: the nonce leaves nothing to restore |
-| `needle` | every code is found, and the follow-up names the right one: it asks for all three codes in alphabetical order, and the three are drawn so that their alphabetical order is neither the order they were planted in nor its reverse, so a reply that echoes the list either way round fails and no fixed answer passes. It passes only when all three codes appear, their first appearances in alphabetical order; the row records that order as `followup_want`. Both turns go at settings' `gates.needle.effort`: a follow-up at another effort would miss the cache. A needle that needs more of `gate.txt` than there is fails without sending anything |
+| `needle` | every code is found, and the follow-up names the right one: it asks for all three codes in alphabetical order, and the three are drawn so that their alphabetical order is neither the order they were planted in nor its reverse, so a reply that echoes the list either way round fails. Four of the six orders remain, so one fixed permutation still answers about one row in four, against one in three before, and a run's three needle rows must all pass. It passes only when all three codes appear, their **last** appearances in alphabetical order, so a reply that restates the list before answering it still passes; the row records the wanted order as `followup_want`. Both turns go at settings' `gates.needle.effort`: a follow-up at another effort would miss the cache. A needle that needs more of `gate.txt` than there is fails without sending anything |
 | `odd` | at most 1 answer holds an out-of-script character |
 | `mem` | the gate before it wrote at most 256 MiB to swap |
 | `grow` | the session reaches TARGET, every code is found, the code survives the restart, and the turn past `--ctx-size` is refused within 60 s |
@@ -512,7 +512,11 @@ counts, not only `origin/main`, so a window can qualify a pull request
 before it merges; results stay in the one shared results home, and each
 row's `repo_ref` and `harness_ref` name an origin branch that held the
 commit. Only origin counts, and only its branches: a commit held by a fork,
-or by a tag alone, is refused. `compare` prints a line when it reads a row
+or by a tag alone, is refused. The fetch writes: it prunes tracking refs
+origin no longer has, in both checkouts, on the refusal path as well. When
+it fails, from no network or no credentials, the refs already there decide,
+which still refuses a commit that was never pushed but lets a stale ref
+vouch for one; nothing in the log says the fetch failed. `compare` prints a line when it reads a row
 that did not come from main, and `noise` refuses such rows outright, since
 this repo squash-merges and a deleted branch leaves the commit its key
 names unfetchable. A branch row is evidence for the merge decision, not for

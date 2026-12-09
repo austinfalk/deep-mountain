@@ -2040,8 +2040,8 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
         elif lo > 1:
             # With no noise row there is no MDE to floor the interval with, so a few runs' bootstrap can read a gain
             # that nothing sizes: a target needs a measured noise before a gain counts.
-            verdict = "GAIN" if m in targets and d is not None else "-"
-            tag = tag or (" (no noise row to size a gain)" if m in targets else " (not a target)")
+            verdict = "GAIN" if m in targets and d is not None else "-"  # size already reads "no noise row"
+            tag = tag or " (not a target)"
         if verdict == "GAIN":
             gains.append(m)
         judged = f"noise {NOISE[m]:.1%}" if m in MECHANISM and m in NOISE else f"loss bar {bar:.1%}"
@@ -2367,10 +2367,7 @@ def noise(args):
     (rows,), _ = select(args)
     if mixed_efforts(rows):  # a series of the low-effort metrics holds one effort: others time different text
         sys.exit("the rows asked the low-effort workloads at different efforts: select rows of one effort")
-    off = off_main(rows)
-    if off:  # the entry's key names the rows' harness commits, and outside_series needs them fetchable for good
-        sys.exit("no entry: these rows did not come from main, so the key would name a commit a squash merge can "
-                 "leave unfetchable, after which the series matches nothing: " + "; ".join(off))
+
     runs = [setup(r) for r in rows]
     alone = [r for r, k in zip(rows, runs) if runs.count(k) < 2]
     if alone:
@@ -2385,15 +2382,17 @@ def noise(args):
     got = noise_of(rows)
     for m, (cv, n) in got.items():
         print(f"{m:18} {cv:.3f}  n={n}")
-    if len(wins) < MIN_WINDOWS:
+    off = off_main(rows)
+    if off:  # the entry's key names the rows' harness commits, and outside_series needs them fetchable for good
+        print("no entry: these rows did not come from main, so the key would name a commit a squash merge can "
+              "leave unfetchable, after which the series matches nothing: " + "; ".join(off))
+    elif len(wins) < MIN_WINDOWS:
         print(f"no entry: the rows come from {len(wins)} window; a NOISE series pools {MIN_WINDOWS} or more")
     elif got:  # a metric under 3 runs keeps no row
         flat = sorted(m for m, (cv, _) in got.items() if cv <= 0)
         if flat:  # noise_problems refuses a 0, and an MDE of 0 floors no interval: leave the metric out
-            print("left out of the entry, no spread it can record (noise rounds to 0.000): " + ", ".join(flat) +
-                  "; compare judges such a metric against the loss bar and counts no gain on it. The model repos' "
-                  "tests want a noise row for every metric, so carry each one's earlier figure in another series "
-                  "rather than leaving it with none")
+            print("left out of the entry, the same value in every run: " + ", ".join(flat) +
+                  "; compare judges such a metric against the loss bar and counts no gain on it")
         kept = {m: cv for m, (cv, _) in got.items() if cv > 0}
         if not kept:
             print("no entry: every metric read the same value in every run")
@@ -2404,7 +2403,9 @@ def noise(args):
                           "source": "ROWS", "confound": None}))
         print("Put that entry in bench/noise.json's series in place of the one it replaces (a metric belongs to one "
               "series), name the rows in its source, set confound to anything that ran beside them, and update the "
-              "noise table in the model repo's bench/README.md")
+              "noise table in the model repo's bench/README.md" +
+              (f". Keep the replaced entry's figure for {', '.join(flat)} in another series: the model repos' tests "
+               "want a noise row for every metric, and this entry holds none for those" if flat else ""))
 
 
 # ---------------------------------------------------------------- gates
@@ -2569,9 +2570,10 @@ def longctx(path, targets=LONGCTX, n_ctx=None):
 
 
 def in_order(want, text):
-    """Whether every code of want appears in text, first appearance in want's order. A reply that repeats the codes
-    in the order they were planted fails, which a containment test let pass."""
-    at = [text.find(c) for c in want]
+    """Whether every code of want appears in text, last appearance in want's order. Last and not first, so a reply
+    that restates the list before answering it ("you listed C, A, B; in order: A B C") passes on its answer, while
+    one that only echoes the planted order, or its reverse, fails. A containment test passed either."""
+    at = [text.rfind(c) for c in want]
     return all(i >= 0 for i in at) and at == sorted(at)
 
 

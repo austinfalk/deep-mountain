@@ -3839,6 +3839,19 @@ class KeepRuleEdges(unittest.TestCase):
         self.assertNotIn("GAIN", line)
         self.assertEqual(verdict, "NEUTRAL", line)
 
+    def test_a_loss_the_resolution_must_not_soften_still_counts(self):
+        """The resolution floors the gain side only, because the loss bar already carries it. Widening the loss side
+        too charged it twice and turned this case -- a lone non-target loss past its bar, whose interval sits just
+        under 1 - LOSS_BAR -- from the REJECT it is into a CONFIRM. 0.28 s against 0.30 s on a follow-up: the loss
+        is 7.1% against a 5.4% bar, and the interval's top is 0.966."""
+        ctrl, cand = self.arms(None, "follow_p3k_s", (0.30, 0.30, 0.30))
+        for r in ctrl:
+            r["follow_p3k_s"] = 0.28
+        lines, verdict = b.keep_rule(ctrl, cand, targets=["greedy_med"])
+        line = line_of("\n".join(lines), "follow_p3k_s")
+        self.assertIn("LOSS", line)
+        self.assertEqual(verdict, "REJECT", line + "\n" + verdict)
+
     def test_a_metric_with_no_spread_is_left_out_of_the_noise_entry(self):
         """noise_problems refuses a noise of 0 and no MDE can divide by one, so a metric that read the same value in
         every run is left out of the entry, named in a line of its own."""
@@ -3851,10 +3864,11 @@ class KeepRuleEdges(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             b.noise(["control"])
         text = out.getvalue()
-        self.assertIn("left out of the entry, no spread it can record (noise rounds to 0.000): ", text)
-        self.assertIn("carry each one's earlier figure in another series", text,
-                      "the model repos' tests want a noise row for every metric, so the line must say so")
-        self.assertIn("greedy_med", text.split("left out of the entry, no spread it can record")[1])
+        self.assertIn("left out of the entry, the same value in every run: ", text)
+        self.assertIn("Keep the replaced entry's figure for", text,
+                      "the paste instruction must carry its own exception: the model repos' tests want a noise row "
+                      "for every metric, and the entry holds none for a metric it left out")
+        self.assertIn("greedy_med", text.split("left out of the entry, the same value in every run: ")[1])
         entry = json.loads(next(l for l in text.splitlines() if l.startswith("{")))
         self.assertNotIn("greedy_med", entry["noise"])
         self.assertIn("depth_1", entry["noise"])
@@ -3867,12 +3881,18 @@ class NeedleCodes(unittest.TestCase):
         """The follow-up asks for all three codes in alphabetical order, so the three are drawn until that order is
         neither the planted order nor its reverse: a reply that repeats the list either way round is wrong, and no
         fixed answer is right. Letters only, so the order asked for is unambiguous."""
-        for _ in range(50):
+        seen = set()
+        for _ in range(200):
             codes = b.new_codes()
             self.assertEqual(len(codes), 3)
-            self.assertNotEqual(sorted(codes), codes)
-            self.assertNotEqual(sorted(codes), codes[::-1])
+            self.assertNotEqual(sorted(codes), codes, "echoing the planted order must never be right")
+            self.assertNotEqual(sorted(codes), codes[::-1], "echoing it reversed must never be right")
             self.assertTrue(all(len(c) == 8 and c.isalpha() and c.isupper() for c in codes), codes)
+            seen.add(tuple(codes.index(c) for c in sorted(codes)))
+        # The property is that no one permutation is always the answer. A draw pinned to a single position, or to
+        # the two orders that put one code in the middle, passes every assertion above: this is what fails on it.
+        self.assertGreaterEqual(len(seen), 3, f"only {len(seen)} orders drawn: a fixed answer would pass too often")
+        self.assertIn("all three codes", b.FOLLOWUP_Q)
         self.assertIn("alphabetical order", b.FOLLOWUP_Q)
 
     def test_the_gate_checks_the_order_not_that_a_code_appears(self):
@@ -3881,6 +3901,8 @@ class NeedleCodes(unittest.TestCase):
         want = ["AAA", "BBB", "CCC"]
         self.assertTrue(b.in_order(want, "AAA BBB CCC"))
         self.assertTrue(b.in_order(want, "the order is: AAA, then BBB, then CCC."))
+        self.assertTrue(b.in_order(want, "You listed CCC, AAA, BBB. In alphabetical order: AAA BBB CCC"),
+                        "a correct answer that restates the list first must pass: the gate blocks a release")
         self.assertFalse(b.in_order(want, "CCC BBB AAA"), "the reverse must not pass")
         self.assertFalse(b.in_order(want, "AAA CCC"), "a missing code must not pass")
         self.assertFalse(b.in_order(want, "BBB AAA CCC"), "the planted order must not pass")
