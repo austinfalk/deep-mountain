@@ -19,7 +19,7 @@ D=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 top=$(git rev-parse --show-toplevel) || exit 1
 cd "$top" || exit 1
 
-RE='(^|[^A-Za-z0-9_.-])bench/out([^A-Za-z0-9_-]|$)|\.mlx-serve/bench([^A-Za-z0-9_-]|$)|migrate-(out|home)([^A-Za-z0-9_-]|$)'
+RE='(^|[^A-Za-z0-9_.-])bench/out([^A-Za-z0-9_-]|$)|\.mlx-serve/bench([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_-])migrate-(out|home)([^A-Za-z0-9_-]|$)'
 EXEMPT="bench/README.md bench/bench.py bench/lib.sh bench/migrate-home.sh bench/migrate-out.sh bench/refusal-judge.py
 	bench/test_bench.py bench/test_refusal_judge.py bench/test_window.py bench/window.sh"
 

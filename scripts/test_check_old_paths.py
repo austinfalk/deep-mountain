@@ -5,7 +5,7 @@ are built from parts, so this file names none. Standard library and git only:
 
   python3 scripts/test_check_old_paths.py
 """
-import re, subprocess, tempfile, unittest
+import os, re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "check-old-paths.sh"
@@ -16,7 +16,7 @@ EXEMPT = re.search(r'^EXEMPT="([^"]*)"', SCRIPT.read_text(), re.M).group(1).spli
 
 
 class OldPaths(unittest.TestCase):
-    def repo(self, files, own_copy=False, setup=()):
+    def repo(self, files, own_copy=False, setup=(), env=None):
         """A scratch repo holding files, committed, and the script to run on it: deep-mountain's own copy in its
         scripts/ when own_copy, else this checkout's, from outside the repo, as a model repo runs it."""
         tmp = tempfile.TemporaryDirectory()
@@ -31,7 +31,7 @@ class OldPaths(unittest.TestCase):
         for args in (["init", "-q"], *setup, ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "c"]):
             subprocess.run(git + args, cwd=root, check=True, capture_output=True)
         script = root / "scripts" / "check-old-paths.sh" if own_copy else SCRIPT
-        r = subprocess.run(["sh", str(script)], cwd=root, capture_output=True, text=True)
+        r = subprocess.run(["sh", str(script)], cwd=root, capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr
 
     def test_each_old_path_fails_with_its_place(self):
@@ -47,16 +47,33 @@ class OldPaths(unittest.TestCase):
     def test_the_results_home_and_lookalikes_pass(self):
         rc, out = self.repo({"a.md": "~/.deep-mountain/bench/inkling\nbench/output.txt\nmybench/out\n"
                                      "~/.mlx-serve/benchmarks\n~/.mlx-serve/builds\n~/.mlx-serve/window.lock\n"
-                                     "brew " + "migrate" + "-homebrew\n" + "migrate" + "-outbox\n"})
+                                     "brew " + "migrate" + "-homebrew\n" + "migrate" + "-outbox\n"
+                                     "auto" + "migrate" + "-home\ndb-" + "migrate" + "-out\n"})
         self.assertEqual(rc, 0, out)
         self.assertIn("ok   results paths", out)
 
     def test_outside_a_repo_it_fails(self):
         with tempfile.TemporaryDirectory() as t:
             r = subprocess.run(["sh", str(SCRIPT)], cwd=t, capture_output=True, text=True,
-                               env={"PATH": "/usr/bin:/bin", "GIT_CEILING_DIRECTORIES": t})
+                               env={"PATH": "/usr/bin:/bin",
+                                    "GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.realpath(t))})
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertNotIn("ok   results paths", r.stdout)
+
+    def test_a_git_grep_that_fails_fails(self):
+        """git grep exits 1 on no match and above 1 on an error, which must not read as a clean repo."""
+        real = shutil.which("git")
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "git").write_text(f'#!/bin/sh\nfor a; do [ "$a" = grep ] && exit 128; done\nexec "{real}" "$@"\n')
+            (Path(t) / "git").chmod(0o755)
+            env = {**os.environ, "PATH": f"{t}:{os.environ['PATH']}"}
+            for own_copy in (False, True):
+                with self.subTest(own_copy=own_copy):
+                    files = {f: f"{OLD_HOME}\n" for f in EXEMPT} if own_copy else {"README.md": "fine\n"}
+                    rc, out = self.repo(files, own_copy=own_copy, env=env)
+                    self.assertEqual(rc, 2, out)
+                    self.assertIn("FAIL git grep exited 128", out)
+                    self.assertNotIn("ok   results paths", out)
 
     def test_a_submodule_is_its_own_repo_to_check(self):
         """deep-mountain, a model repo's submodule, keeps its exemptions to itself: a model repo with

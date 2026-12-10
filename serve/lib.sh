@@ -147,9 +147,9 @@ json_value() { printf '%s' "$1" | plutil -extract "$2" raw -o - - 2>/dev/null ||
 # --- templates ----------------------------------------------------------------
 # render TEMPLATE DEST MODE OWNER:GROUP
 # Fills @NAME@ in the file TEMPLATE with $NAME, for each NAME in RENDER_VARS,
-# an upper-case shell name such as LLM_PORT, and installs it atomically. Refuses to install anything with a placeholder
-# left unfilled, and lints plists. A model repo's lib.sh adds its own names to
-# RENDER_VARS.
+# an upper-case shell name such as LLM_PORT, and installs it atomically.
+# Refuses to install anything with a placeholder left unfilled, and lints
+# plists. A model repo's lib.sh adds its own names to RENDER_VARS.
 RENDER_VARS=LLM_BATTERY_SHUTDOWN_PCT
 render() {
 	_src=$1 _dest=$2 _mode=$3 _owner=$4
