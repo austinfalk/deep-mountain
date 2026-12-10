@@ -812,6 +812,18 @@ class OwnNoise(unittest.TestCase):
         lines, verdict = b.keep_rule(ctrl, cand, ["p10k_med"])
         self.assertIn("the control and the candidate read one value in every run", line_of("\n".join(lines), "p10k_med"))
         self.assertEqual(verdict, "NEUTRAL")
+        # A mechanism metric too: a target that moved well past its MDE counts no gain where an arm read it flat.
+        noise = own_noise()
+        del noise["series"][1]["noise"]["plain_step_ms"]
+        noise["series"][1]["flat"] = ["plain_step_ms"]
+        use(inkling_settings(), noise, ctrl + cand)
+        for r in cand:
+            r["server"] = {**r["server"], "plain_step_ms": 15.0}
+        lines, _ = b.keep_rule(ctrl, cand, ["plain_step_ms"])
+        self.assertRegex(line_of("\n".join(lines), "plain_step_ms"), r"^plain_step_ms +- ")
+        use(inkling_settings(), own_noise(c=0.0001), ctrl + cand)
+        lines, _ = b.keep_rule(ctrl, cand, ["plain_step_ms"])
+        self.assertRegex(line_of("\n".join(lines), "plain_step_ms"), r"^plain_step_ms +GAIN ")  # held by a noise
 
     def test_a_flat_metric_is_held_as_a_noise_is(self):
         """flat lists metrics the harness scores, none of which has a noise in the same entry, and two series that
@@ -1081,24 +1093,29 @@ class Logs(unittest.TestCase):
 
     def test_disturbed(self):
         """Power, video, a backup, disk traffic over IO_MAX_MBS (50 MB/s), other processes' CPU over CPU_MAX_CORES
-        and a GPU fault each void a run."""
+        and a GPU fault each void a run, read from what its row records: io_mbs, cpu_other, gpu_faults, env1."""
         quiet = {"ac": True, "video_cpu": 0.0, "backup_cpu": 0.0}
         cfg = {"argv": ["/b/x/mlx-serve"]}
+        row = lambda **k: {"env1": quiet, "io_mbs": 12.0, "gpu_faults": [], "cpu_other": {"peak": 0.4}, **k}
         self.assertEqual(b.IO_MAX_MBS, 50.0)
-        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(12.0, cfg), [], False), set())
-        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(None, cfg), [], False), set())
-        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(50.0, cfg), [], False), set())
-        self.assertEqual(b.disturbed(quiet, {**quiet, "ac": False}, b.io_busy(51.0, cfg), ["gpuEvent-x.ips"], False),
-                         {"ON_BATTERY", "IO_BUSY", "GPU_FAULT"})
-        self.assertEqual(b.disturbed({**quiet, "video_cpu": 6.0}, {**quiet, "backup_cpu": 21.0}, False, [], False),
+        self.assertEqual(b.disturbed(quiet, row(), cfg), set())
+        self.assertEqual(b.disturbed(quiet, row(io_mbs=None, cpu_other=None), cfg), set())
+        self.assertEqual(b.disturbed(quiet, row(io_mbs=50.0), cfg), set())
+        self.assertEqual(b.disturbed(quiet, row(env1={**quiet, "ac": False}, io_mbs=51.0, gpu_faults=["gpuEvent-x.ips"]),
+                                     cfg), {"ON_BATTERY", "IO_BUSY", "GPU_FAULT"})
+        self.assertEqual(b.disturbed(quiet, row(io_mbs=51.0), {"argv": ["/b/x/mlx-serve", "--prefix-cache-disk", "/d"]}),
+                         set())
+        self.assertEqual(b.disturbed({**quiet, "video_cpu": 6.0}, row(env1={**quiet, "backup_cpu": 21.0}), cfg),
                          {"VIDEO_ENCODING", "BACKUP_RUNNING"})
-        self.assertEqual(b.disturbed(quiet, quiet, False, [], b.cpu_busy({"peak": 1.6})), {"CPU_BUSY"})
+        self.assertEqual(b.disturbed(quiet, row(cpu_other={"peak": 1.6, "host_peak": 0.2}), cfg), {"CPU_BUSY"})
+        self.assertEqual(b.disturbed(quiet, row(cpu_other={"peak": 0.4, "host_peak": 9.0}), cfg), set())
 
     def test_cpu_busy_counts_only_what_the_harness_did_not_start(self):
         """CPU_BUSY sums the CPU time of every process outside the harness between two `ps` reads. The harness is
         told by pid, its own and the server's and their children's, since a name cannot tell it: ps and top name a
         window's python `Python`, so matching "bench.py" never fired. A process that started between the reads
-        counts all its time, and a pid that names another command now is another process."""
+        counts all its time; a pid in both reads counts the difference even when its command reads otherwise, as a
+        process may rewrite the argv[0] that `comm` shows; and one whose time fell is another process."""
         self.assertEqual([b.cpu_seconds(t) for t in ("0:01.50", "112:01.59", "1:02:03", "2-00:00:01")],
                          [1.5, 6721.59, 3723.0, 172801.0])
         before = b.parse_cpu_times("    1     0  44:53.00 /sbin/launchd\n  100     1   1:00.00 /bin/zsh\n"
@@ -1106,14 +1123,16 @@ class Logs(unittest.TestCase):
                                    "  400     1   0:05.00 /Applications/Rex Server.app/Contents/MacOS/rex\n"
                                    "  500     1   0:01.00 /usr/bin/clang\n  garbage\n")
         self.assertEqual(before[400], (1, 5.0, "/Applications/Rex Server.app/Contents/MacOS/rex"))
-        after = {**before, 1: (0, 2694.0, "/sbin/launchd"), 200: (100, 70.0, "/usr/bin/python3"),
+        after = {**before, 1: (0, 2694.0, "/sbin/launchd"), 100: (1, 61.0, "postgres: checkpointer"),
+                 200: (100, 70.0, "/usr/bin/python3"),
                  300: (200, 300.0, "/x/builds/b/mlx-serve"), 310: (300, 9.0, "/x/builds/b/helper"),
                  400: (1, 7.5, "/Applications/Rex Server.app/Contents/MacOS/rex"), 500: (1, 0.5, "/bin/cat"),
                  600: (1, 30.0, "/usr/bin/clang")}
         harness = b.process_tree(after, {200})
         self.assertEqual(harness, {200, 300, 310})
         self.assertEqual(b.other_cpu(before, after, harness),
-                         {"launchd": 1.0, "rex": 2.5, "cat": 0.5, "clang": 30.0})
+                         {"launchd": 1.0, "postgres: checkpointer": 1.0, "rex": 2.5, "cat": 0.5, "clang": 30.0})
+        self.assertEqual(b.cpu_used({7: (1, 50.0, "a")}, {7: (1, 2.0, "b")}), {7: 2.0})  # a reused pid
         self.assertEqual(b.process_tree(after, {999}), {999})
         self.assertEqual(b.busiest([(5, 5.0)] * 12), 1.0)
         self.assertEqual(b.busiest([(5, 0.0)] * 12 + [(5, 10.0)] * 12 + [(5, 0.0)] * 12), 2.0)
@@ -1129,18 +1148,45 @@ class Logs(unittest.TestCase):
         server PIDFILE names counts as the harness's own when the server is not this process's child (soak.py)."""
         reads = iter([
             "  10     1   0:00.00 /bin/zsh\n  20     1   0:00.00 /x/mlx-serve\n  30     1   0:00.00 /usr/bin/clang\n",
-            "  10     1   0:00.00 /bin/zsh\n  20     1   9:00.00 /x/mlx-serve\n  30     1   1:30.00 /usr/bin/clang\n"])
-        times = iter([100.0, 160.0])
+            "  10     1   0:00.00 /bin/zsh\n  20     1   9:00.00 /x/mlx-serve\n  30     1   1:30.00 /usr/bin/clang\n",
+            "  10     1   0:00.00 /bin/zsh\n  20     1   9:30.00 /x/mlx-serve\n  30     1   1:30.00 /usr/bin/clang\n"])
+        times, host = iter([100.0, 160.0, 220.0]), iter([1000.0, 1000.0 + 540 + 90 + 30, 1000.0 + 660 + 30 + 120])
         with tempfile.TemporaryDirectory() as t:
-            patch(self, PIDFILE=Path(t) / "server.pid", sh=lambda *cmd: next(reads),
+            patch(self, PIDFILE=Path(t) / "server.pid", sh=lambda *cmd: next(reads), host_busy=lambda: next(host),
                   time=type("T", (), {"monotonic": staticmethod(lambda: next(times))}))
             b.PIDFILE.write_text("20\n")
             s = b.Sampler(on=False)
             s.read_cpu()
             s.read_cpu(force=True)
-            self.assertEqual(s.cpu_result(), {"mean": 1.5, "peak": 1.5, "seconds": 60, "top": [["clang", 90.0]]})
+            # The host spent 30 s more than ps saw outside the server: the kernel's, or a process too short to see.
+            self.assertEqual(s.cpu_result(), {"mean": 1.5, "peak": 1.5, "host_mean": 2.0, "host_peak": 2.0,
+                                              "seconds": 60, "top": [["clang", 90.0]]})
+            self.assertEqual(s.cpu_section(), {"mean": 1.5, "peak": 1.5, "host_mean": 2.0, "host_peak": 2.0,
+                                               "seconds": 60})
+            self.assertIsNone(s.cpu_section())  # no read since
+            s.read_cpu(force=True)
+            self.assertEqual(s.cpu_section(), {"mean": 0.0, "peak": 0.0, "host_mean": 2.0, "host_peak": 2.0,
+                                               "seconds": 60})
+            self.assertEqual(s.cpu_result()["peak"], 1.5)
         self.assertIsNone(b.Sampler(on=False).cpu_result())
         self.assertIn("CPU_BUSY", b.VOID_FLAGS)
+        self.assertIsNone(b.host_busy() if sys.platform != "darwin" else None)  # off macOS, no figure and no error
+
+    def test_a_failing_memory_read_does_not_stop_the_cpu_reads(self):
+        s, got = b.Sampler(on=False), []
+
+        def sample():  # vm_stat failing; the second time, the loop ends whatever happened
+            if got.count("mem"):
+                s.done.set()
+            got.append("mem")
+            return 1 / 0
+        s.sample = sample
+        s.read_cpu = lambda: (got.append("cpu"), s.done.set())
+        s.done.wait = lambda t: None
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            s.loop()
+        self.assertEqual(got, ["mem", "cpu"])
+        self.assertIn("division by zero", out.getvalue())
 
     def test_disk_and_gpu_faults(self):
         """IO_BUSY reads every disk's bytes read and written; GPU_FAULT, gpuEvent reports newer than the run's start.
@@ -4459,6 +4505,15 @@ class KeepRuleEdges(unittest.TestCase):
         self.assertIn("depth_1", entry["noise"])
         self.assertTrue(all(cv > 0 for cv in entry["noise"].values()))
         self.assertEqual(b.noise_problems({"source": "x", "series": [entry]}), [])
+        for r in rows:  # every metric flat: the entry is all flat, which still judges these rows
+            r["depth_1"] = 60.0
+        use(inkling_settings(), inkling_noise(), rows)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            b.noise(["control"])
+        entry = json.loads(next(l for l in out.getvalue().splitlines() if l.startswith("{")))
+        self.assertEqual(entry["noise"], {})
+        self.assertIn("depth_1", entry["flat"])
+        self.assertEqual(b.noise_problems({"source": "x", "series": [entry]}), [])
 
 
 class NeedleCodes(unittest.TestCase):
@@ -4759,10 +4814,11 @@ class GuardGaps(unittest.TestCase):
 
     PROV = dict(Manifest.PROV)
 
-    def repo(self, rows=(), launch=None):
+    def repo(self, rows=(), launch=None, flat=()):
         noise = {"source": "f", "series": [
             {"key": {"model": ["Pack-8bit"], "launch": ["--ctx-size 262144 --warmup-full"]},
-             "noise": {m: 0.02 for m, _ in b.METRICS}, "windows": ["w1", "w2"], "source": "f", "confound": None}]}
+             "noise": {m: 0.02 for m, _ in b.METRICS if m not in flat}, **({"flat": list(flat)} if flat else {}),
+             "windows": ["w1", "w2"], "source": "f", "confound": None}]}
         return use(inkling_settings(), noise, rows=rows, launch=launch)
 
     def historical(self, name, *flags):
@@ -4883,6 +4939,15 @@ class GuardGaps(unittest.TestCase):
             self.assertTrue(flagged[1].endswith("and the key HOLDS IT, so it may be among the rows the noise was"
                                                 " pooled over"), flagged[1])
             self.assertNotIn("the key is void", out)
+
+    def test_the_manifest_names_the_metrics_its_series_read_flat(self):
+        with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
+            repo = self.repo(flat=("p10k_med", "plain_step_ms"))
+            out = printed(b.manifest, str(repo / "bench" / "configs" / "control.json"))
+        self.assertRegex(out, rf"\n  noise     {len(b.METRICS) - 2} metrics judged, measured over ")
+        self.assertRegex(out, r"\n  flat      2 metrics read one value in every run over .*, judged against the loss bar"
+                              r" with no gain: p10k_med, plain_step_ms\n")
+        self.assertNotIn("p10k_med", next(l for l in out.splitlines() if l.startswith("  noise ")))
 
     def test_a_step_that_writes_no_row_brings_no_metric_closer(self):
         with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):

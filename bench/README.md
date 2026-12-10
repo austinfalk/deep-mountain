@@ -122,7 +122,12 @@ The run also records:
   the most CPU seconds (`top`). The harness is the step's own process, the
   server and every process they started, told apart by pid, since `ps` and
   `top` name a window's python `Python`, not `bench.py`. A process that
-  starts and ends between two reads is not seen;
+  starts and ends between two reads is not seen: a stream of 1 s processes
+  reads at about a tenth of its load. `host_mean` and `host_peak` are the
+  same for all the CPU the host spent outside the harness's processes, from
+  the kernel's tick counts, which see those processes but also the kernel's
+  own work, the harness's included; they are recorded, not judged, until
+  rows show what a quiet run reads;
 - `window`: the window the row ran in;
 - flags: `LOOP:`, `EMPTY:`, `BAD:` and `ODD:` (an out-of-script character)
   for a workload's output; `VIDEO_ENCODING`, `BACKUP_RUNNING`, `ON_BATTERY`;
@@ -668,14 +673,14 @@ production with `launchctl bootstrap gui/$(id -u)
 ## A soak
 
 `soak.py` loads a running server the way its clients do, for a request
-budget, and logs what goes wrong. It needs the server up and the lock held,
-as a study outside a window does (above):
+budget, and logs what goes wrong. `bench.py serve` takes the lock and
+`bench.py stop` gives it back:
 
 ```sh
-BENCH_LOCK_HELD=1 python3 deep-mountain/bench/bench.py serve CONFIG
-python3 deep-mountain/bench/soak.py --config NAME --captures DIR --out FILE \
+python3 deep-mountain/bench/bench.py serve CONFIG
+python3 deep-mountain/bench/soak.py --config CONFIG --captures DIR --out FILE \
     --worker pi=MODEL_A --worker opencode=MODEL_A --worker pi=MODEL_B [--requests 1100] [--minutes 300]
-BENCH_LOCK_HELD=1 python3 deep-mountain/bench/bench.py stop
+python3 deep-mountain/bench/bench.py stop
 ```
 
 Each `--worker CLIENT=MODEL` replays one client's captured requests
@@ -683,16 +688,18 @@ Each `--worker CLIENT=MODEL` replays one client's captured requests
 in the results home since they name local paths) against one model id, so
 each model a shared server serves gets its own traffic. Every id must be
 one `/v1/models` lists, as `switch` requires. A worker keeps two
-conversations open, answers tool calls read-only over `--proj` (the model
-repo), and opens one session of about 110K tokens of the gate corpus
-partway through. The soak stops at the budget, at `--minutes`, or when the
-server dies. `--out` gets a row a request (the model that answered, timings,
-cache reuse, malformed tool calls, out-of-script characters, looping text,
-errors and hangs) and a row for each new `gpuEvent` report, error line in
-`logs/NAME.log` and death of the server `bench.py serve` started; memory
-peaks, swap writes and other processes' CPU every 10 minutes and over the
-run; and last, one line per model and client. `--base URL` soaks another
-server, such as a stub, with no process or log to watch.
+conversations open, answers tool calls read-only from the files git tracks
+in `--proj` (the model repo), and opens one session of about 110K tokens of
+the gate corpus once 15% of the budget is spent (every other worker, 55%).
+The soak stops at the budget, at `--minutes`, when the server dies, or
+after 20 failed requests in a row. `--out` gets a row a request (the model
+that answered, timings, cache reuse, malformed tool calls, out-of-script
+characters, looping text, errors and hangs) and a row for each new
+`gpuEvent` report, fault line in the config's server log and death of the
+server `bench.py serve` started; memory peaks, swap writes and other
+processes' CPU every 10 minutes and over the run; and last, one line per
+model and client. `--base URL` soaks another server, such as a stub, with
+no process or log to watch; it sends that server the API key.
 
 ## Watching the sources
 

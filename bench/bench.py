@@ -53,7 +53,7 @@ settings.port and requires the key on every request, loopback included (--api-ke
 Tokens are recounted from the streamed text with the pack's own tokenizer, because mlx-serve's completion_tokens
 varies up to 2x for the same text. decode = tokens after the first / time after the first.
 """
-import hashlib, http.client, json, math, os, random, re, runpy, signal, socket, statistics, string, subprocess
+import ctypes, hashlib, http.client, json, math, os, random, re, runpy, signal, socket, statistics, string, subprocess
 import sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
@@ -1522,20 +1522,45 @@ def harness_roots():
     return {os.getpid(), *([int(pid)] if pid.isdigit() else [])}
 
 
-def other_cpu(before, after, harness):
-    """CPU seconds each command outside the pids in harness used between two reads, by its executable's name: a
-    process in both reads, the difference; one started since, all of its time. A pid that names another command now,
-    or reads less time, is another process. A process that started and ended between the reads is not seen."""
+def cpu_used(before, after):
+    """{pid: CPU seconds} each process used between two reads of parse_cpu_times: a pid in both, the difference,
+    whatever its command reads now (a process may rewrite its argv[0], which `comm` shows); one started since, or
+    whose time fell (a reused pid), all of its time. A process that started and ended between the reads is not seen:
+    a stream of processes shorter than CPU_EVERY reads at about their mean lifetime over twice CPU_EVERY of their load
+    (1 s ones, a tenth), which host_other in cpu_other does see."""
     used = {}
-    for pid, (_, t, comm) in after.items():
-        if pid in harness:
-            continue
+    for pid, (_, t, _) in after.items():
         old = before.get(pid)
-        d = t - old[1] if old and old[2] == comm and t >= old[1] else t
+        d = t - old[1] if old and t >= old[1] else t
         if d > 0:
-            name = os.path.basename(comm) or comm
-            used[name] = used.get(name, 0.0) + d
+            used[pid] = d
     return used
+
+
+def other_cpu(before, after, harness):
+    """CPU seconds each command outside the pids in harness used between two reads (cpu_used), by its executable's
+    name."""
+    out = {}
+    for pid, d in cpu_used(before, after).items():
+        if pid not in harness:
+            comm = after[pid][2]
+            name = os.path.basename(comm) or comm
+            out[name] = out.get(name, 0.0) + d
+    return out
+
+
+def host_busy():
+    """CPU seconds every core has spent busy since boot, the kernel's included (host_statistics' tick counts, 100
+    a second), or None off macOS or when the call fails."""
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.dylib")
+        lib.mach_host_self.restype = ctypes.c_uint
+        info, n = (ctypes.c_uint * 4)(), ctypes.c_uint(4)
+        if lib.host_statistics(lib.mach_host_self(), 3, info, ctypes.byref(n)) != 0:  # HOST_CPU_LOAD_INFO
+            return None
+        return (info[0] + info[1] + info[3]) / 100  # user, system and nice; info[2] is idle
+    except (OSError, AttributeError):
+        return None
 
 
 def busiest(reads, span=CPU_SPAN):
@@ -1558,13 +1583,16 @@ def cpu_busy(cpu):
     return bool(cpu) and cpu.get("peak") is not None and cpu["peak"] > CPU_MAX_CORES
 
 
-def disturbed(e0, e1, busy, faults, cpu):
-    """The void flags a run's surroundings earn: power, video encoding, a backup, disk traffic, other processes'
-    CPU, a GPU fault."""
+def disturbed(e0, row, cfg):
+    """The void flags a run's surroundings earn, from what its row records of them: power, video encoding and a
+    backup (env1, and e0 from before the run), disk traffic (io_mbs), other processes' CPU (cpu_other), a GPU fault
+    (gpu_faults)."""
+    e1 = row["env1"]
     return ({"ON_BATTERY"} if not e1["ac"] else set()) | \
         ({"VIDEO_ENCODING"} if max(e0["video_cpu"], e1["video_cpu"]) > 5 else set()) | \
         ({"BACKUP_RUNNING"} if max(e0["backup_cpu"], e1["backup_cpu"]) > 20 else set()) | \
-        ({"IO_BUSY"} if busy else set()) | ({"CPU_BUSY"} if cpu else set()) | ({"GPU_FAULT"} if faults else set())
+        ({"IO_BUSY"} if io_busy(row.get("io_mbs"), cfg) else set()) | \
+        ({"CPU_BUSY"} if cpu_busy(row.get("cpu_other")) else set()) | ({"GPU_FAULT"} if row.get("gpu_faults") else set())
 
 
 def sh(*cmd):
@@ -1592,7 +1620,7 @@ class Sampler:
     the step). `section()` gives the same for the stretch since its last call. The server's footprint is read once,
     when the step ends, and is not a peak: `footprint` walks every region of a 42 GB process, and reading it each
     second slowed prompt reading. Every CPU_EVERY seconds it also reads the CPU time of every process, for
-    `cpu_result()`: what the processes outside the harness used."""
+    `cpu_result()` (and `cpu_section()`, since its last call): what the processes outside the harness used."""
     KEYS = ("wired_compressed_gib", "swap_gib", "gpu_in_use_gib")
 
     def __init__(self, on=True):
@@ -1605,8 +1633,10 @@ class Sampler:
         self.samples = 0
         self.lock = threading.Lock()
         self.cpu_lock = threading.Lock()
-        self.cpu_at = None  # (monotonic time, parse_cpu_times) of the last CPU read
-        self.cpu_reads, self.cpu_top = [], {}  # (seconds, CPU seconds outside the harness) a read; {command: seconds}
+        self.cpu_at = None  # (monotonic time, parse_cpu_times, host_busy) of the last CPU read
+        # A read: (seconds, CPU seconds of processes outside the harness, CPU seconds of everything outside them,
+        # short-lived processes and the kernel included, or None); and {command: seconds}.
+        self.cpu_reads, self.cpu_top, self.cpu_sec0 = [], {}, 0
         self.done = threading.Event()
         self.t = threading.Thread(target=self.loop, daemon=True)
 
@@ -1631,23 +1661,27 @@ class Sampler:
             now = time.monotonic()
             if self.cpu_at and not force and now - self.cpu_at[0] < CPU_EVERY:
                 return
+            host = host_busy()
             procs = parse_cpu_times(sh("ps", "-Ao", "pid=,ppid=,time=,comm="))
             if not procs:
                 return
             if self.cpu_at:
-                used = other_cpu(self.cpu_at[1], procs, process_tree(procs, harness_roots()))
-                self.cpu_reads.append((now - self.cpu_at[0], sum(used.values())))
+                harness = process_tree(procs, harness_roots())
+                used = other_cpu(self.cpu_at[1], procs, harness)
+                ours = sum(d for pid, d in cpu_used(self.cpu_at[1], procs).items() if pid in harness)
+                wide = host - self.cpu_at[2] - ours if host is not None and self.cpu_at[2] is not None else None
+                self.cpu_reads.append((now - self.cpu_at[0], sum(used.values()), wide if wide is None else max(wide, 0.0)))
                 for k, v in used.items():
                     self.cpu_top[k] = self.cpu_top.get(k, 0.0) + v
-            self.cpu_at = (now, procs)
+            self.cpu_at = (now, procs, host)
 
     def loop(self):
         while not self.done.is_set():
-            try:
-                self.sample()
-                self.read_cpu()
-            except Exception as e:  # a sampler that dies silently would report a false peak
-                log("memory sampler:", e)
+            for read in (self.sample, self.read_cpu):  # one failing read must not stop the other
+                try:
+                    read()
+                except Exception as e:  # a sampler that dies silently would report a false peak
+                    log("sampler:", e)
             self.done.wait(1)
 
     def __enter__(self):
@@ -1674,17 +1708,30 @@ class Sampler:
             self.sec_swapouts0 = self.swapouts
         return out
 
-    def cpu_result(self):
+    def cpu_result(self, since=0, top=True):
         """cpu_other: the cores processes outside the harness used, on average over the step (mean) and over its
         busiest CPU_SPAN seconds (peak), over how many seconds, and the commands that used the most CPU seconds
-        (top). None when no two reads were taken."""
+        (top); and host_mean and host_peak, the same for all the CPU the host spent outside the harness's processes,
+        which sees processes too short-lived for `ps` and the kernel's own work, the harness's included, so they are
+        recorded and not judged. None when no two reads were taken. since: the first read to count."""
         with self.cpu_lock:
-            secs = sum(dt for dt, _ in self.cpu_reads)
+            reads = self.cpu_reads[since:]
+            secs = sum(r[0] for r in reads)
             if not secs:
                 return None
-            return {"mean": round(sum(c for _, c in self.cpu_reads) / secs, 2), "peak": round(busiest(self.cpu_reads), 2),
-                    "seconds": round(secs), "top": [[k, round(v, 1)] for k, v in
-                                                    sorted(self.cpu_top.items(), key=lambda kv: -kv[1])[:5]]}
+            wide = [(r[0], r[2]) for r in reads] if all(r[2] is not None for r in reads) else None
+            out = {"mean": round(sum(r[1] for r in reads) / secs, 2), "peak": round(busiest([r[:2] for r in reads]), 2),
+                   "host_mean": round(sum(c for _, c in wide) / secs, 2) if wide else None,
+                   "host_peak": round(busiest(wide), 2) if wide else None, "seconds": round(secs)}
+            if top:
+                out["top"] = [[k, round(v, 1)] for k, v in sorted(self.cpu_top.items(), key=lambda kv: -kv[1])[:5]]
+            return out
+
+    def cpu_section(self):
+        """cpu_result over the reads since cpu_section's last call, without top."""
+        with self.cpu_lock:
+            start, self.cpu_sec0 = self.cpu_sec0, len(self.cpu_reads)
+        return self.cpu_result(since=start, top=False) if start < self.cpu_sec0 else None
 
     def result(self):
         if not self.on:
@@ -2041,8 +2088,7 @@ def run(cfg, scored=True):
     res["cpu_other"] = mem.cpu_result()
     res["env1"] = env_state()
     res["gpu_faults"] = gpu_faults(started)
-    res["flags"] = sorted(set(res["flags"]) | disturbed(e0, res["env1"], io_busy(res["io_mbs"], cfg), res["gpu_faults"],
-                                                        cpu_busy(res["cpu_other"])))
+    res["flags"] = sorted(set(res["flags"]) | disturbed(e0, res, cfg))
     if scored:
         with open(LEDGER, "a") as f:
             f.write(json.dumps(res) + "\n")
@@ -2982,10 +3028,7 @@ def noise(args):
             print("left out of the entry's noise and listed as flat, the same value in every run: " + ", ".join(flat)
                   + "; compare judges such a metric on a row of this series against the loss bar and counts no gain "
                   "on it")
-        kept = {m: cv for m, (cv, _) in got.items() if cv > 0}
-        if not kept:
-            print("no entry: every metric read the same value in every run")
-            return
+        kept = {m: cv for m, (cv, _) in got.items() if cv > 0}  # none when every metric was flat: flat holds them
         ss = [series(r) for r in rows]
         key = {k: sorted({s[k] for s in ss}) for k in DIMS if all(s[k] is not None for s in ss)}
         for k in DIMS:

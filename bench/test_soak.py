@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """soak.py against a stub server on this machine: no GPU, no mlx-serve. python3 bench/test_soak.py"""
-import contextlib, io, json, os, sys, tempfile, threading, unittest
+import contextlib, io, json, shutil, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -13,8 +13,9 @@ b = soak.bench
 class Stub(BaseHTTPRequestHandler):
     """Lists m-a and m-b. A first turn with tools gets a read call on note.txt, a later one text. m-b is answered
     as m-a, as mlx-serve answers a name it does not serve with its default model. The third request gets an error
-    event, and the first writes a gpuEvent report."""
-    seen, lock, reports = [], threading.Lock(), None
+    event, and the first writes a gpuEvent report. on_post(k), when set, runs before the k-th request's answer and
+    may return a status to answer with instead."""
+    seen, lock, reports, on_post = [], threading.Lock(), None, None
 
     def log_message(self, *a):
         pass
@@ -35,6 +36,9 @@ class Stub(BaseHTTPRequestHandler):
             k = len(Stub.seen)
         if k == 1:
             (Stub.reports / "gpuEvent-stub.ips").write_text('{"restart_reason_desc":"stub hang"}')
+        status = Stub.on_post(k) if Stub.on_post else None
+        if status:
+            return self.reply(status, '{"error": "stub"}')
         chunk = lambda delta, finish=None: "data: " + json.dumps({
             "model": "m-a", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
             "usage": {"prompt_tokens": 100 * k, "completion_tokens": 3,
@@ -51,10 +55,38 @@ class Stub(BaseHTTPRequestHandler):
         self.reply(200, "".join(out) + "data: [DONE]\n\n", "text/event-stream")
 
 
+class FakeSampler:
+    """bench.Sampler's interface with fixed figures: CI has no vm_stat or ps to read, and test_bench tests the
+    real one."""
+    sections = 0
+
+    def __init__(self, on=True):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def section(self):
+        FakeSampler.sections += 1
+        return {"wired_compressed_gib": 2.0}
+
+    def cpu_section(self):
+        return {"mean": 0.1, "peak": 0.2}
+
+    def result(self):
+        return {"wired_compressed_gib": 3.0}
+
+    def cpu_result(self):
+        return {"mean": 0.3, "peak": 0.4, "top": [["clang", 1.0]]}
+
+
 class Soak(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(self.d, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(self.d, ignore_errors=True))
         for client, folder in soak.CAPTURES.items():
             (self.d / "cap" / folder).mkdir(parents=True)
         tools = [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
@@ -73,31 +105,33 @@ class Soak(unittest.TestCase):
         (self.d / "out" / "corpus").mkdir(parents=True)
         (self.d / "out" / "corpus" / "gate.txt").write_text("=== a.zig ===\nconst x = 1;\n")
         (self.d / "reports").mkdir()
-        Stub.seen, Stub.reports = [], self.d / "reports"
+        Stub.seen, Stub.reports, Stub.on_post, FakeSampler.sections = [], self.d / "reports", None, 0
         server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.base = f"http://127.0.0.1:{server.server_address[1]}"
-        sampler = b.Sampler
-        saved = {"OUT": b.OUT, "BASE": b.BASE, "key": b.key, "Sampler": b.Sampler}
+        saved = {k: getattr(b, k) for k in ("OUT", "BASE", "PIDFILE", "key", "Sampler")}
         self.addCleanup(lambda: [setattr(b, k, v) for k, v in saved.items()])
-        b.OUT, b.key, b.Sampler = self.d / "out", (lambda: "k"), (lambda: sampler(on=False))  # CI has no vm_stat
-        reports = soak.REPORTS
-        self.addCleanup(lambda: setattr(soak, "REPORTS", reports))
-        soak.REPORTS = [self.d / "reports"]
+        b.OUT, b.PIDFILE, b.key, b.Sampler = self.d / "out", self.d / "out" / "server.pid", (lambda: "k"), FakeSampler
+        kept = {k: getattr(soak, k) for k in ("REPORTS", "ERROR_PAUSE_S", "MEM_EVERY_S")}
+        self.addCleanup(lambda: [setattr(soak, k, v) for k, v in kept.items()])
+        soak.REPORTS, soak.ERROR_PAUSE_S = [self.d / "reports"], 0
 
-    def soak(self, *args):
+    def soak(self, *args, server=None):
         out = self.d / "soak.jsonl"
         with contextlib.redirect_stdout(io.StringIO()) as printed:
-            soak.main(["--base", self.base, "--captures", str(self.d / "cap"), "--out", str(out),
+            soak.main([*(server or ["--base", self.base]), "--captures", str(self.d / "cap"), "--out", str(out),
                        "--proj", str(self.d / "proj"), *args])
         return [json.loads(l) for l in out.read_text().splitlines()], printed.getvalue()
 
     def test_each_worker_sends_its_own_model_until_the_budget_ends(self):
         """Every request names its worker's model id, never the captured name, and the soak stops at the budget,
-        title requests counted. Answers from another model, errors and gpuEvent reports are rows, and the summary
-        has a line per model and client."""
+        title requests counted. Answers from another model, errors and gpuEvent reports are rows; each worker opens
+        its long session; memory and CPU rows come each MEM_EVERY_S and at the end; and the summary has a line per
+        model and client."""
+        soak.MEM_EVERY_S = 0.2
+        Stub.on_post = lambda k: time.sleep(0.1)  # a soak long enough for a memory row
         rows, printed = self.soak("--requests", "9", "--worker", "pi=m-a", "--worker", "opencode=m-b")
         reqs = [r for r in rows if r["kind"] == "request"]
         self.assertEqual(len(reqs), 9)
@@ -113,36 +147,97 @@ class Soak(unittest.TestCase):
         self.assertFalse(any(r["wrong_model"] for r in ok if r["model"] == "m-a"))
         self.assertIn({"report": "gpuEvent-stub.ips", "reason": "stub hang"},
                       [{k: r[k] for k in ("report", "reason")} for r in rows if r["kind"] == "gpuEvent"])
-        self.assertTrue(any(r["kind"] == "session" and r["long"] for r in rows))
+        self.assertEqual({r["client"] for r in rows if r["kind"] == "session" and r["long"]}, {"pi", "opencode"})
+        mem = [r for r in rows if r["kind"] == "mem"]
+        self.assertEqual(len(mem), FakeSampler.sections)
+        self.assertGreater(len(mem), 0)
+        self.assertEqual(mem[0]["cpu_other"], {"mean": 0.1, "peak": 0.2})
+        total = next(r for r in rows if r["kind"] == "mem_total")
+        self.assertEqual((total["wired_compressed_gib"], total["cpu_other"]["peak"]), (3.0, 0.4))
         end = rows[-1]
         self.assertEqual((end["kind"], end["stopped_by"], end["requests"]), ("end", "requests", 9))
         self.assertEqual(len(end["summary"]), 2)
-        self.assertIn("m-b opencode: ", printed)
         self.assertRegex(printed, r"m-b opencode: \d+ requests, \d+ errors, \d+ from another model")
-        self.assertIn("mem_total", [r["kind"] for r in rows])
 
-    def test_a_model_the_server_does_not_list_or_a_used_file_refuses(self):
+    def test_a_server_that_fails_every_request_stops_the_soak(self):
+        """A refusing server fails each request at once: the soak stops after ERRORS_IN_A_ROW, not at the budget."""
+        Stub.on_post = lambda k: 503
+        rows, _ = self.soak("--requests", "1100", "--worker", "pi=m-a", "--worker", "opencode=m-b")
+        end = rows[-1]
+        self.assertEqual(end["stopped_by"], f"errors: {soak.ERRORS_IN_A_ROW} in a row")
+        self.assertLess(end["requests"], soak.ERRORS_IN_A_ROW + 4)
+
+    def test_a_bench_server_is_watched_by_its_pid_and_log(self):
+        """With --config, the server bench.py serve started: its death stops the soak at the next failed request,
+        and a fault in its log is a row, but not a line that echoes a request or merely says "default"."""
+        server = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (server.kill(), server.wait()))
+        b.PIDFILE.write_text(f"{server.pid}\n")
+        (self.d / "out" / "logs").mkdir()
+        log = self.d / "out" / "logs" / "shared.log"
+        log.write_text("[server] listening\n")
+        cfg = self.d / "shared.json"
+        cfg.write_text("{}")
+        b.BASE = self.base
+
+        def on_post(k):
+            if k == 2:
+                with open(log, "a") as f:
+                    f.write("PLD speculative decoding: ENABLED (n=3; default for new requests)\n"
+                            '  > "Error: file not found: docs/notes.md"\n'
+                            "[mlx] [METAL] Command buffer execution failed: Discarded (victim of GPU error/recovery)\n")
+            if k >= 4:
+                server.kill()
+                server.wait()
+                return 503
+        Stub.on_post = on_post
+        with self.assertRaises(SystemExit) as e:
+            self.soak("--worker", "pi=m-a", server=["--config", "other"])
+        self.assertIn("no server log", str(e.exception))
+        rows, _ = self.soak("--requests", "1100", "--worker", "pi=m-a", server=["--config", str(cfg)])
+        self.assertEqual(rows[0]["config"], "shared")
+        self.assertEqual([r["line"] for r in rows if r["kind"] == "server_log"],
+                         ["[mlx] [METAL] Command buffer execution failed: Discarded (victim of GPU error/recovery)"])
+        self.assertEqual([r["pid"] for r in rows if r["kind"] == "server_dead"], [server.pid])
+        self.assertEqual((rows[-1]["stopped_by"], rows[-1]["server_dead"]), ("server_dead", True))
+        self.assertLess(rows[-1]["requests"], 8)
+        with self.assertRaises(SystemExit) as e:
+            self.soak("--worker", "pi=m-a", server=["--config", str(cfg)])
+        self.assertIn("exists", str(e.exception))
+        (self.d / "soak.jsonl").unlink()
+        with self.assertRaises(SystemExit) as e:
+            self.soak("--worker", "pi=m-a", server=["--config", str(cfg)])
+        self.assertIn("no live bench server", str(e.exception))
+
+    def test_a_model_the_server_does_not_list_or_a_bad_worker_refuses(self):
         with self.assertRaises(SystemExit) as e:
             self.soak("--worker", "pi=m-x")
         self.assertIn("/v1/models does not list m-x", str(e.exception))
         self.assertEqual(Stub.seen, [])
-        (self.d / "soak.jsonl").write_text("")
-        with self.assertRaises(SystemExit) as e:
-            self.soak("--worker", "pi=m-a")
-        self.assertIn("exists", str(e.exception))
         for bad in ("pi", "claude=m-a"):
             with self.assertRaises(SystemExit) as e:
                 self.soak("--worker", bad)
             self.assertIn("--worker takes CLIENT=MODEL", str(e.exception))
 
-    def test_tool_answers_stay_inside_the_project(self):
-        t = soak.Tools(self.d / "proj", "pi")
+    def test_tool_answers_read_only_what_git_tracks_inside_the_project(self):
+        proj = self.d / "proj"
+        (proj / ".gitignore").write_text("config.env\n")
+        (proj / "config.env").write_text("SECRET=heron\n")
+        (self.d / "outside.txt").write_text("heron outside\n")
+        (proj / "link.txt").symlink_to(self.d / "outside.txt")
+        git = lambda *a: subprocess.run(["git", "-C", str(proj), *a], check=True, capture_output=True)
+        git("init", "-q")
+        git("add", "note.txt", ".gitignore", "link.txt")
+        t = soak.Tools(proj, "pi")
         self.assertEqual(t.run("read", {"path": "note.txt"}), "blue heron\n")
-        self.assertIn("file not found", t.run("read", {"path": "../cap/cap-pi/001.json"}))
-        self.assertEqual(t.run("bash", {"command": "rm -rf note.txt"}), "(this command was not run)\n\nCommand "
-                         "exited with code 1")
-        self.assertTrue((self.d / "proj" / "note.txt").exists())
+        for path in ("config.env", "link.txt", "../outside.txt"):
+            self.assertIn("file not found", t.run("read", {"path": path}))
         self.assertEqual(t.run("grep", {"pattern": "heron"}), "note.txt:1: blue heron")
+        self.assertEqual(t.run("glob", {"pattern": "../*"}), "No files found")
+        self.assertEqual(t.run("bash", {"command": "ls"}), ".gitignore\nnote.txt")
+        self.assertEqual(t.run("bash", {"command": "rm -rf note.txt"}),
+                         "(this command was not run)\n\nCommand exited with code 1")
+        self.assertTrue((proj / "note.txt").exists())
 
 
 if __name__ == "__main__":

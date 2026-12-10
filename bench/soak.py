@@ -2,10 +2,10 @@
 """A production-shaped soak of a running bench server, a request budget long, with each model it serves getting its
 own traffic:
 
-    python3 deep-mountain/bench/bench.py serve CONFIG          # in the model repo; holds the GPU lock
-    python3 deep-mountain/bench/soak.py --config NAME --captures DIR --out FILE \\
+    python3 deep-mountain/bench/bench.py serve CONFIG    # in the model repo: takes the GPU lock
+    python3 deep-mountain/bench/soak.py --config CONFIG --captures DIR --out FILE \\
         --worker pi=MODEL_ID --worker opencode=MODEL_ID [--worker ...] [--requests 1100] [--minutes 300]
-    python3 deep-mountain/bench/bench.py stop
+    python3 deep-mountain/bench/bench.py stop            # stops the server and gives the lock back
 
 Each worker replays one client's captured request as that client sends a turn (system prompt, tool schemas,
 sampling keys, effort, message format) against one model id, which every request names, so a shared server's
@@ -13,17 +13,19 @@ models each carry their own load. DIR holds the captures stub.py-style recorders
 request: cap-oc/ for OpenCode, cap-pi/ for pi. OpenCode sends no effort (the template's default) and a title request
 at effort none with each new session; pi sends the effort its capture holds. A worker keeps two sessions open and
 alternates turns between them, as a user switching between two conversations, and opens one long session (about
-110K tokens of the gate corpus pasted in the first turn) partway through its share. Tool calls are answered here,
-read-only, from --proj (the model repo by default): read, grep, glob and ls/cat-like commands read real files; edits
-and writes change nothing and answer as the client would; other commands are not run.
+110K tokens of the gate corpus pasted in the first turn) once 15% of the budget is spent (every other worker: 55%).
+Tool calls are answered here, read-only, from the files git tracks in --proj (the model repo by default): read, grep,
+glob and ls/cat-like commands read them; edits and writes change nothing and answer as the client would; other
+commands are not run.
 
 Every model id must be one /v1/models lists: mlx-serve answers an unlisted name with its default model, so the soak
 would load the wrong one. Watched and written to --out as rows: each request (its model, the model that answered,
 timings, cache reuse, tool calls and malformed ones, out-of-script characters, looping, errors and hangs), new
-gpuEvent reports, the server's death, error lines in its log, and memory peaks, swap writes and other processes'
-CPU (bench.py's Sampler) every 10 minutes and over the whole run. It ends with one line per model and client.
---base URL soaks another server, such as a stub for a dry run, with no process or log to watch."""
-import argparse, collections, glob, json, os, random, re, statistics, sys, threading, time
+gpuEvent reports, the server's death, error lines in its log (not the lines that echo a request), and memory peaks,
+swap writes and other processes' CPU (bench.py's Sampler) every 10 minutes and over the whole run. It stops at the
+budget, at --minutes, when the server dies, or after ERRORS_IN_A_ROW failed requests. It ends with one line per
+model and client. --base URL soaks another server, such as a stub for a dry run, with no process or log to watch."""
+import argparse, collections, glob, json, random, re, statistics, subprocess, sys, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -34,7 +36,13 @@ LIMIT_S = 1800  # a request past 30 min is a hang: a cold 120K read takes ~6 min
 IDLE_S = 300  # no byte for 5 min: the server sends a keepalive every 5 s while it reads a prompt
 REPORTS = [Path("/Library/Logs/DiagnosticReports"), Path.home() / "Library/Logs/DiagnosticReports"]
 CAPTURES = {"opencode": "cap-oc", "pi": "cap-pi"}
-LOG_RE = re.compile(r"(?i)\berror\b|fault|abort|panic|IOGPU|command buffer|metal.*fail|out of memory")
+# A server log line that reads as a fault: a failed Metal command buffer, an aborted decode, a failed load. A line
+# that echoes a request ("  > ...") is the client's text, such as a tool answer's "Error: file not found".
+LOG_RE = re.compile(r"(?i)\berror\b|\bfault\b|\babort|panic|IOGPU|command buffer|metal.*fail|out of memory|insufficient memory")
+ECHO_RE = re.compile(r"^\s*>")
+ERRORS_IN_A_ROW = 20  # a dead or refusing server fails each request at once: stop before the budget is spent on it
+ERROR_PAUSE_S = 2  # a worker waits this long after a failed request
+MEM_EVERY_S = 600  # a memory and CPU row this often
 # Asks over a model repo's own files, each with its follow-ups: what a user asks in a session on the repo.
 TASKS = [
     ("Read recipe.json and explain what each launch flag does.",
@@ -59,10 +67,20 @@ LONG_FOLLOWUPS = ["Which file in the pasted source restarts the server, and how?
 
 
 class Budget:
-    """The requests the soak may still send, shared by every worker; and why it stopped taking them."""
+    """The requests the soak may still send, shared by every worker; how many it has sent; the failures in a row; and
+    why it stopped taking them."""
 
     def __init__(self, n, deadline):
-        self.left, self.deadline, self.lock, self.why = n, deadline, threading.Lock(), None
+        self.n, self.left, self.deadline, self.lock, self.why, self.fails = n, n, deadline, threading.Lock(), None, 0
+
+    def spent(self):
+        return self.n - self.left
+
+    def result(self, ok):
+        with self.lock:
+            self.fails = 0 if ok else self.fails + 1
+            if self.fails >= ERRORS_IN_A_ROW:
+                self.why = self.why or f"errors: {self.fails} in a row"
 
     def take(self):
         with self.lock:
@@ -99,6 +117,15 @@ class Watch:
         with self.lock:
             bench.emit(self.out, {"t": round(time.time() - self.t0, 1), **row})
 
+    def dead(self):
+        """Whether the server watched has died; the first time, its row."""
+        with self.lock:
+            if not self.pid or self.server_dead or bench.alive(self.pid):
+                return self.server_dead
+            self.server_dead = True
+        self.emit({"kind": "server_dead", "pid": self.pid})
+        return True
+
     def poll(self):
         for p in sorted(self.reports() - self.seen):
             self.seen.add(p)
@@ -109,16 +136,14 @@ class Watch:
             ev = {"report": Path(p).name, "reason": desc[1] if desc else None}
             self.gpu_events.append(ev)
             self.emit({"kind": "gpuEvent", **ev})
-        if self.pid and not self.server_dead and not bench.alive(self.pid):
-            self.server_dead = True
-            self.emit({"kind": "server_dead", "pid": self.pid})
+        self.dead()
         if self.log and self.log.exists():
             with open(self.log, "rb") as f:
                 f.seek(self.logpos)
                 new = f.read().decode("utf-8", "replace")
                 self.logpos = f.tell()
             for line in new.splitlines():
-                if LOG_RE.search(line):
+                if LOG_RE.search(line) and not ECHO_RE.match(line):
                     self.log_hits += 1
                     if self.log_hits <= 50:
                         self.emit({"kind": "server_log", "line": line[:300]})
@@ -174,18 +199,36 @@ def stream(body):
             "cached": (usage.get("prompt_tokens_details") or {}).get("cached_tokens")}
 
 
+def tracked(root):
+    """The files git tracks under root, its submodules' included, resolved; None when root is no git checkout."""
+    r = subprocess.run(["git", "-C", str(root), "ls-files", "--recurse-submodules", "-z"], capture_output=True)
+    return {(root / f).resolve() for f in r.stdout.decode("utf-8", "replace").split("\0") if f} if r.returncode == 0 \
+        else None
+
+
 class Tools:
-    """Read-only answers to a client's tool calls, in that client's result format, over a folder of files."""
+    """Read-only answers to a client's tool calls, in that client's result format, over a folder of files: in a git
+    checkout, only the files it tracks, so an ignored one (a local env file, settings) never reaches the model or a
+    row; never a path that leaves the folder, through `..` or a link."""
 
     def __init__(self, root, client):
         self.root, self.client = Path(root).resolve(), client
+        self.tracked = tracked(self.root)
+        self.dirs = None if self.tracked is None else {d for f in self.tracked for d in f.parents}
+
+    def shown(self, q):
+        """Whether a resolved path may be read or listed."""
+        if not (q == self.root or self.root in q.parents) or ".git" in q.relative_to(self.root).parts:
+            return False
+        return self.tracked is None or q in self.tracked or q in self.dirs
 
     def path(self, p):
         q = (self.root / (p or ".")).resolve()
-        return q if q == self.root or self.root in q.parents else None
+        return q if self.shown(q) else None
 
     def files(self):
-        return [p for p in self.root.rglob("*") if p.is_file() and ".git" not in p.relative_to(self.root).parts]
+        return sorted({q for q in (p.resolve() for p in self.root.rglob("*")) if q.is_file() and self.shown(q)}
+                      if self.tracked is None else (f for f in self.tracked if f.is_file() and self.shown(f)))
 
     def read(self, a):
         p = self.path(a.get("path") or a.get("filePath"))
@@ -222,8 +265,8 @@ class Tools:
 
     def glob(self, a):
         base = self.path(a.get("path")) or self.root
-        hits = sorted(str(p.relative_to(self.root)) for p in base.glob(a.get("pattern") or "*")
-                      if ".git" not in p.relative_to(self.root).parts)
+        hits = sorted(str(q.relative_to(self.root)) for q in (p.resolve() for p in base.glob(a.get("pattern") or "*"))
+                      if q != self.root and self.shown(q))
         return "\n".join(hits[:int(a.get("limit") or 100)]) or "No files found"
 
     def shell(self, a):
@@ -232,7 +275,7 @@ class Tools:
         if m:
             p = self.path(m[3] or ".")
             if p and p.is_dir():
-                return "\n".join(sorted(x.name for x in p.iterdir() if x.name != ".git"))
+                return "\n".join(sorted(x.name for x in p.iterdir() if self.shown(x.resolve())))
             if p and p.is_file():
                 t = p.read_text("utf-8", "replace")
                 return (f"{len(t.splitlines())} {m[3]}" if m[1] == "wc -l" else
@@ -305,7 +348,12 @@ class Worker(threading.Thread):
             r = stream(self.body(msgs, base))
         except Exception as e:
             self.w.emit({**row, "error": repr(e)[:300]})
+            self.budget.result(False)
+            if self.w.dead():  # a dead server refuses each request at once: stop now, not at the next poll
+                self.budget.stop("server_dead")
+            time.sleep(ERROR_PAUSE_S)
             return None
+        self.budget.result(True)
         odd = bench.ODD.findall(r["reasoning"] + r["text"])
         bad = [c["name"] for c in r["calls"] if c["name"] not in self.names or not json_object(c["arguments"])]
         self.w.emit({**row, "served": r["served"], "wrong_model": r["served"] not in (None, self.model),
@@ -370,7 +418,7 @@ class Worker(threading.Thread):
     def sessions(self):
         open_, tasks, i = [], random.sample(TASKS, len(TASKS)), 0
         while self.budget.why is None and not self.w.server_dead:
-            if not self.long_done and self.n_req >= self.long_at:
+            if not self.long_done and self.budget.spent() >= self.long_at:
                 self.long_done = True
                 task = ("Session " + bench.nonce() + ". I pasted mlx-serve's source below. Read it; I will ask about "
                         "it.\n\n" + bench.corpus()[:330000] + "\n\nFirst: which language is most of this written in? "
@@ -420,7 +468,8 @@ def main(argv=None):
     ap.add_argument("--requests", type=int, default=1100, help="stop after this many requests in all")
     ap.add_argument("--minutes", type=float, default=300, help="or after this long")
     ap.add_argument("--proj", help="the files tool calls read: the model repo by default")
-    ap.add_argument("--config", help="the name of the config `bench.py serve` started: its log and pid are watched")
+    ap.add_argument("--config", help="the config `bench.py serve` started, its path or name: its log and pid are "
+                    "watched")
     ap.add_argument("--base", help="another server's URL, such as a stub's: no process or log to watch")
     a = ap.parse_args(argv)
     workers = [w.partition("=")[::2] for w in a.worker]
@@ -428,12 +477,22 @@ def main(argv=None):
     if bad:
         sys.exit(f"--worker takes CLIENT=MODEL, CLIENT one of {', '.join(CAPTURES)}: not {', '.join(bad)}")
     if not (a.config or a.base) or (a.config and a.base):
-        sys.exit("give --config NAME for the bench server `bench.py serve` started, or --base URL for another")
+        sys.exit("give --config CONFIG for the bench server `bench.py serve` started, or --base URL for another")
     if bench.OUT is None:
         sys.exit(bench.NO_REPO)
     bench.corpus()  # the long sessions paste it: exits now, naming corpus.py, rather than in a worker
     if Path(a.out).exists():
         sys.exit(f"{a.out} exists: a soak writes a file of its own, so its summary is of one run")
+    pid, log, name = None, None, None
+    if a.config:
+        p = Path(a.config)
+        name = (json.loads(p.read_text()).get("name") or p.stem) if p.is_file() else a.config  # as bench.load names it
+        pid = bench.PIDFILE.read_text().strip() if bench.PIDFILE.exists() else None
+        if not (pid and pid.isdigit() and bench.alive(int(pid))):
+            sys.exit(f"no live bench server in {bench.PIDFILE}: start it with bench.py serve CONFIG first")
+        pid, log = int(pid), bench.OUT / "logs" / f"{name}.log"
+        if not log.is_file():
+            sys.exit(f"no server log {log}: give --config the config `bench.py serve` started, by its path or name")
     if a.base:
         bench.BASE = a.base.rstrip("/")
     listed = list(bench.listed())
@@ -441,32 +500,27 @@ def main(argv=None):
     if unlisted:
         sys.exit(f"/v1/models does not list {', '.join(unlisted)} (it lists {', '.join(map(str, listed))}): mlx-serve "
                  "answers an unlisted name with its default model")
-    pid = None
-    if a.config:
-        pid = bench.PIDFILE.read_text().strip() if bench.PIDFILE.exists() else None
-        if not (pid and pid.isdigit() and bench.alive(int(pid))):
-            sys.exit(f"no live bench server in {bench.PIDFILE}: start it with bench.py serve CONFIG first")
-        pid = int(pid)
-    w = Watch(a.out, bench.OUT / "logs" / f"{a.config}.log" if a.config else None, pid)
+    w = Watch(a.out, log, pid)
     budget = Budget(a.requests, time.time() + a.minutes * 60)
-    share = a.requests / len(workers)
     w.emit({"kind": "start", "requests": a.requests, "minutes": a.minutes, "workers": a.worker, "listed": listed,
-            "base": bench.BASE, "config": a.config, "pid": pid, "gpu_reports_before": len(w.seen)})
-    threading.Thread(target=w.loop, daemon=True).start()
+            "base": bench.BASE, "config": name, "pid": pid, "gpu_reports_before": len(w.seen)})
+    watcher = threading.Thread(target=w.loop, daemon=True)
+    watcher.start()
     with bench.Sampler() as mem:
-        ws = [Worker(c, m, a.captures, a.proj or bench.REPO, w, budget, long_at=int(share * (0.15 + 0.4 * (i % 2))))
+        ws = [Worker(c, m, a.captures, a.proj or bench.REPO, w, budget, long_at=int(a.requests * (0.15 + 0.4 * (i % 2))))
               for i, (c, m) in enumerate(workers)]
         for x in ws:
             x.start()
         last = time.time()
         while any(x.is_alive() for x in ws):
-            time.sleep(1)
+            time.sleep(min(1, MEM_EVERY_S))
             if w.server_dead:
                 budget.stop("server_dead")
-            if time.time() - last >= 600:
+            if time.time() - last >= MEM_EVERY_S:
                 last = time.time()
-                w.emit({"kind": "mem", **mem.section()})
+                w.emit({"kind": "mem", **mem.section(), "cpu_other": mem.cpu_section()})
         w.stop.set()
+        watcher.join()  # its last poll ends before this one starts, so no row is written twice
         w.poll()
     w.emit({"kind": "mem_total", **mem.result(), "cpu_other": mem.cpu_result()})
     rows = [json.loads(l) for l in Path(a.out).read_text().splitlines()]
