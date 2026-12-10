@@ -1,75 +1,103 @@
 # deep-mountain
 
-One harness and one recipe format for serving a local model with
-[mlx-serve](https://github.com/ddalcu/mlx-serve) on an Apple Silicon Mac.
-Each model lives in its own repo as a recipe. This repo holds what those
-repos share:
+The shared tooling for a private, fast LLM server on an M1 Max with 64 GB.
+The setup it builds toward is one
+[mlx-serve](https://github.com/ddalcu/mlx-serve) process that serves
+Qwen4-35B-A3B and Inkling 2 Mini. Each request names its model, and only
+one model is resident at a time. pi is the primary client. It reaches the
+server's OpenAI-compatible API over Tailscale.
 
-- the recipe schema and its check;
-- `recipes.json`, which names the model repos and the release each serves;
-- the repo checks every model repo runs in CI;
-- the bench harness that qualifies a build, in [`bench/`](bench/README.md);
-- [`serve/`](serve/README.md), which sets up the Mac that serves a recipe:
-  Tailscale, hardening and the battery watchdog.
+## The fastest setup that qualifies
 
-Its own state goes under `~/.deep-mountain/`, bench results in
-`~/.deep-mountain/bench/<series>/`, and its variables start
-`DEEP_MOUNTAIN_`.
+A setup qualifies when it meets all four bars:
 
-## Recipes
+| Bar | What it takes | Checked by |
+|---|---|---|
+| Speed | Decode, prefill and follow-ups, with speculative decoding, as close to each model's bandwidth limit as measured | speed runs, `probe` |
+| Accuracy | KLD, top-1 agreement and perplexity against the original weights, within a measured numerics band | `kld`, `kldref`, `kldcompare` |
+| Gates | The full 262,144-token context, needles and vision | `gates`, `longgates`, `grow`. No vision gate yet |
+| Stability | A soak under client-shaped load | Not a bench step yet |
 
-A model repo keeps `recipe.json` at its root. It is read at a released tag,
-so a recipe always describes a build that was qualified. Its schema is
-`deep-mountain/recipe/v1`, in [`schema/recipe.v1.json`](schema/recipe.v1.json).
+Every decision rests on measurement. Each arm is judged against the noise
+of its own setup, such as its pack, build, launch and environment, measured
+over 5 clean runs in 2 windows or more. No arm borrows another setup's noise.
 
-| Field | What it holds |
+## The repos
+
+| Repo | Role |
 |---|---|
-| `model`, `variant` | The model, as `recipes.json` names it, and which pack of it |
-| `machine` | The chip and memory the evidence was measured on |
-| `engine` | mlx-serve's git URL, tag and commit, the patches applied with their sha256, and the build's pinned downloads |
-| `weights` | `source`, and optionally `adapter` and `draft`, each a Hugging Face `repo@<40-hex commit>` with the manifest of its files; `pack`, the folder served, either such a repo or one the model repo builds |
-| `launch` | The engine's flags and environment. serve/ adds the model path, host, port and API key, which a recipe never holds |
-| `launch_sha256` | The sha256 of the canonical JSON of `engine`, `weights` and `launch`. Every bench run records it, so a result is bound to the whole launch |
-| `needs` | Memory and disk the launch takes, measured while it served, with where the numbers come from |
-| `bench` | The results series (`~/.deep-mountain/bench/<series>`), the model repo's noise file, and its settings file: what the harness needs to know of the model (its panel, gates and paths) |
-| `evidence` | Pointers to what qualified the build: the release, the windows, the instrument check, KLD, gates, refusals and the decision card |
-| `withdrawn` | `null`, or `{src, reason}` when a release is pulled. The recipe stays as history |
+| deep-mountain, this repo | The shared tooling: the bench harness, the machine setup, the recipe schema and the repo checks |
+| [inkling-2-mini-m1-max](https://github.com/austinfalk/inkling-2-mini-m1-max) | The Inkling 2 Mini recipe |
+| [qwen4-35b-a3b-m1-max](https://github.com/austinfalk/qwen4-35b-a3b-m1-max) | The Qwen4-35B-A3B recipe |
 
-Check a recipe from its repo's top level:
+A recipe is a model repo's `recipe.json` and the files it names: the
+engine pin and its patches, the pack and its revision, the launch flags,
+and the noise and evidence that qualified them.
+[`recipes.json`](recipes.json) lists the model repos.
 
-    python3 deep-mountain/scripts/check-recipe.py      # the schema, the hash, the files it names
-    python3 deep-mountain/scripts/check-recipe.py --hash recipe.json
+## How it works
 
-A changed engine, weights or launch changes `launch_sha256`, and the
-evidence starts over.
+- Each model repo holds deep-mountain as a git submodule at
+  `deep-mountain/`, and runs its scripts from the model repo's top level.
+- [`bench/`](bench/README.md) is the bench harness. A window takes the GPU
+  lock, stops production, runs its steps on the bench's own port and
+  starts production again. Each speed run adds a row to the ledger.
+  `compare` applies the keep rule, `noise` measures a setup's noise,
+  `kld` and the gates qualify a candidate, and `manifest` and `plan`
+  check a window before it spends GPU time.
+- [`serve/`](serve/README.md) sets up the machine: Tailscale as a system
+  daemon, hardening (SSH, pf firewall rules and power) and the battery
+  watchdog. `uninstall.sh` removes the hardening and the watchdog. The
+  mlx-serve service that serves both models is planned for serve/.
+- [`schema/recipe.v1.json`](schema/recipe.v1.json) defines `recipe.json`,
+  and `scripts/check-recipe.py` checks it. Every ledger row records the
+  recipe's `launch_sha256`, so a change to the engine, the weights or the
+  launch starts the evidence over.
+- Results live outside the repos, in the results home,
+  `~/.deep-mountain/bench/<model>`, where `<model>` is the recipe's
+  `bench.series` (`inkling` or `qwen4`).
+  Every checkout of a model writes the same ledger. Never commit results.
 
-## Checks
+## Quick start
 
-`scripts/check.sh` runs what CI runs: shellcheck, every tracked
-`test_*.py`, the public scan, the recipe check and the repo's own
-`scripts/check-*.sh`. A model repo runs it as
-`sh deep-mountain/scripts/check.sh origin/main`.
+Clone a model repo with its submodule, and run everything from its top
+level:
 
-| Script | What it checks |
-|---|---|
-| `check-public.sh` | No home path, tailnet name or address, private address, personal email or token in tracked files, commit messages or a PR's title and body |
-| `check-old-paths.sh` | No results path from before the results home, `~/.deep-mountain/bench/<series>`, nor the one-time scripts that moved them. deep-mountain's own bench files that still carry the move are listed as exempt |
-| `check-tradeoffs.sh` | A PR body has a `## Tradeoffs` section, and repeats there each Verification item that opens "Pending" |
-| `decision-card.sh PR` | Prints a PR's Tradeoffs and every line that says pending, inferred, not measured, floor or provisional |
-| `check-recipe.py` | A recipe against the schema, its launch hash, its patches and manifests |
-| `check-default-model.py` | The default-model comparison in [`docs/default-model.md`](docs/default-model.md) against both models' ledgers |
+```sh
+git clone --recurse-submodules https://github.com/austinfalk/qwen4-35b-a3b-m1-max
+cd qwen4-35b-a3b-m1-max
+```
 
-## serve/
+1. Set up the machine with serve/'s
+   [steps on a new Mac](serve/README.md#steps-on-a-new-mac).
+2. Make the bench harness's Python environments and its frozen texts, as
+   [once per machine](bench/README.md#once-per-machine) says. The texts
+   come from `python3 deep-mountain/bench/corpus.py`.
+3. Write a candidate config in `configs/` in the results home, such as
+   `configs/kv4.json`. `python3 deep-mountain/bench/bench.py where` prints
+   the results home, and [a config](bench/README.md#a-config) lists the
+   keys.
+4. Check the plan, run a window that alternates the control and the
+   candidate, and compare them:
 
-[`serve/`](serve/README.md) sets up the machine: Tailscale as a system
-daemon, the tailnet policy, SSH and pf hardening, and the battery watchdog.
-A model repo runs it from its submodule, as
-`sudo sh deep-mountain/serve/harden.sh`, and its own scripts source
-`serve/lib.sh`.
+   ```sh
+   python3 deep-mountain/bench/bench.py manifest bench/configs/control.json configs/kv4.json
+   python3 deep-mountain/bench/bench.py plan 3%
+   sh deep-mountain/bench/window.sh --detach kv4 bench/configs/control.json configs/kv4.json bench/configs/control.json configs/kv4.json
+   python3 deep-mountain/bench/bench.py compare -4 -2 vs -3 -1
+   ```
 
-Planned: build the engine a recipe pins (commit, patches, deps), fetch and
-verify the weights against their manifests, install the LaunchAgent from
-`launch`, switch models with `pick MODEL`, and check health after a start.
+`compare` gives a verdict only for a build with an
+[instrument check](bench/README.md#the-instrument-check), and only on
+metrics whose noise was measured on the arm's own setup.
+
+To change deep-mountain itself, run what CI runs before each commit:
+
+```sh
+sh scripts/check.sh origin/main
+```
+
+CI also requires a `## Tradeoffs` section in each pull request's body.
 
 ## Licence
 
