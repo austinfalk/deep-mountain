@@ -16,7 +16,7 @@ EXEMPT = re.search(r'^EXEMPT="([^"]*)"', SCRIPT.read_text(), re.M).group(1).spli
 
 
 class OldPaths(unittest.TestCase):
-    def repo(self, files, own_copy=False):
+    def repo(self, files, own_copy=False, setup=()):
         """A scratch repo holding files, committed, and the script to run on it: deep-mountain's own copy in its
         scripts/ when own_copy, else this checkout's, from outside the repo, as a model repo runs it."""
         tmp = tempfile.TemporaryDirectory()
@@ -27,8 +27,8 @@ class OldPaths(unittest.TestCase):
         for path, text in files.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(text)
-        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
-        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "c"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always"]
+        for args in (["init", "-q"], *setup, ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "c"]):
             subprocess.run(git + args, cwd=root, check=True, capture_output=True)
         script = root / "scripts" / "check-old-paths.sh" if own_copy else SCRIPT
         r = subprocess.run(["sh", str(script)], cwd=root, capture_output=True, text=True)
@@ -46,7 +46,31 @@ class OldPaths(unittest.TestCase):
 
     def test_the_results_home_and_lookalikes_pass(self):
         rc, out = self.repo({"a.md": "~/.deep-mountain/bench/inkling\nbench/output.txt\nmybench/out\n"
-                                     "~/.mlx-serve/benchmarks\n~/.mlx-serve/builds\n~/.mlx-serve/window.lock\n"})
+                                     "~/.mlx-serve/benchmarks\n~/.mlx-serve/builds\n~/.mlx-serve/window.lock\n"
+                                     "brew " + "migrate" + "-homebrew\n" + "migrate" + "-outbox\n"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ok   results paths", out)
+
+    def test_outside_a_repo_it_fails(self):
+        with tempfile.TemporaryDirectory() as t:
+            r = subprocess.run(["sh", str(SCRIPT)], cwd=t, capture_output=True, text=True,
+                               env={"PATH": "/usr/bin:/bin", "GIT_CEILING_DIRECTORIES": t})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("ok   results paths", r.stdout)
+
+    def test_a_submodule_is_its_own_repo_to_check(self):
+        """deep-mountain, a model repo's submodule, keeps its exemptions to itself: a model repo with
+        submodule.recurse set still checks only its own files."""
+        with tempfile.TemporaryDirectory() as t:
+            sub = Path(t) / "sub"
+            sub.mkdir()
+            (sub / "a.md").write_text(f"{OUT}\n")
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always"]
+            for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "c"]):
+                subprocess.run(git + args, cwd=sub, check=True, capture_output=True)
+            rc, out = self.repo({"README.md": "fine\n"},
+                                setup=[["submodule", "add", "-q", str(sub), "deep-mountain"],
+                                       ["config", "submodule.recurse", "true"]])
         self.assertEqual(rc, 0, out)
         self.assertIn("ok   results paths", out)
 

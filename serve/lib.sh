@@ -8,7 +8,8 @@
 #
 # The machine's settings are the model repo's config.env: LLM_REPO, which a
 # model repo's script sets, or else the repo that holds this checkout as its
-# deep-mountain/ submodule.
+# deep-mountain/ submodule, as its .gitmodules says. A clone of its own, also
+# named deep-mountain/ by default, has no such repo above it, and stops.
 #
 # A setup script is idempotent: a second run changes nothing and says so. It
 # checks its own result before it reports success, and if it stops the
@@ -29,7 +30,8 @@ die()  { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 # --- the model repo -------------------------------------------------------------
 if [ -z "${LLM_REPO:-}" ]; then
 	LLM_REPO=$(cd "$SERVE/../.." && pwd)
-	[ "$(cd "$LLM_REPO/deep-mountain/serve" 2>/dev/null && pwd)" = "$SERVE" ] \
+	{ [ "$(cd "$LLM_REPO/deep-mountain/serve" 2>/dev/null && pwd)" = "$SERVE" ] \
+		&& grep -Eq '^[[:space:]]*path[[:space:]]*=[[:space:]]*deep-mountain[[:space:]]*$' "$LLM_REPO/.gitmodules" 2>/dev/null; } \
 		|| die "no model repo: run serve/ from a model repo that holds deep-mountain as a submodule, as sudo sh deep-mountain/serve/$(basename "$0")"
 fi
 
@@ -145,7 +147,7 @@ json_value() { printf '%s' "$1" | plutil -extract "$2" raw -o - - 2>/dev/null ||
 # --- templates ----------------------------------------------------------------
 # render TEMPLATE DEST MODE OWNER:GROUP
 # Fills @NAME@ in the file TEMPLATE with $NAME, for each NAME in RENDER_VARS,
-# and installs it atomically. Refuses to install anything with a placeholder
+# an upper-case shell name such as LLM_PORT, and installs it atomically. Refuses to install anything with a placeholder
 # left unfilled, and lints plists. A model repo's lib.sh adds its own names to
 # RENDER_VARS.
 RENDER_VARS=LLM_BATTERY_SHUTDOWN_PCT
@@ -155,15 +157,15 @@ render() {
 	[ -f "$_src" ] || die "missing template $_src"
 	set -- -e ''
 	for _v in $RENDER_VARS; do
-		case $_v in '' | *[!A-Z0-9_]*) die "RENDER_VARS names '$_v', not a variable" ;; esac
+		case $_v in '' | [!A-Z_]* | *[!A-Z0-9_]*) die "RENDER_VARS names '$_v', not a variable" ;; esac
 		_val=
 		eval "_val=\$$_v"
 		set -- "$@" -e "s|@$_v@|$_val|g"
 	done
 	( umask 077
 	  sed "$@" "$_src" > "$_tmp" ) || die "could not render $_src"
-	if grep -q '@[A-Z_]*@' "$_tmp"; then
-		_left=$(grep -o '@[A-Z_]*@' "$_tmp" | head -1)
+	if grep -q '@[A-Z0-9_]*@' "$_tmp"; then
+		_left=$(grep -o '@[A-Z0-9_]*@' "$_tmp" | head -1)
 		rm -f "$_tmp"
 		die "template $_src still contains $_left after rendering"
 	fi

@@ -66,6 +66,18 @@ class Templates(unittest.TestCase):
         ranges = re.search(r"^pass in quick .* from \{ ([^}]*) \} to any port", pf, re.M).group(1).split(", ")
         self.assertEqual({n.lstrip("!") for n in negated} - {"127.0.0.1", "::1"}, set(ranges))
 
+    def test_each_template_a_script_names_is_there_and_each_template_is_named(self):
+        tailscaled = lib("L_TAILSCALED")["L_TAILSCALED"]
+        named = set()
+        for f in sorted(SERVE.glob("*.sh")):
+            for ref in re.findall(r'\$SERVE/config/([^"\s]+)', f.read_text()):
+                ref = ref.replace("$L_TAILSCALED", tailscaled)
+                self.assertTrue((CONFIG / ref).is_file(), f"{f.name} names config/{ref}, which is not there")
+                named.add(ref)
+        readme = (SERVE / "README.md").read_text()
+        for t in sorted(p.name for p in CONFIG.iterdir()):
+            self.assertTrue(t in named or f"config/{t}" in readme, f"config/{t}: no script installs it, nor README names it")
+
     def test_only_lib_calls_launchctl_bootout_or_bootstrap(self):
         """The others use start_job and stop_job, which wait for a job to go before it starts again."""
         for f in sorted(SERVE.glob("*.sh")):
@@ -97,23 +109,36 @@ class Render(unittest.TestCase):
 
     def test_it_refuses_a_placeholder_it_does_not_fill(self):
         (self.dir / "out.conf").write_text("before\n")
-        rc, _, err = self.render("dir @MODEL_DIR@\n")
-        self.assertEqual(rc, 1)
-        self.assertIn("still contains @MODEL_DIR@ after rendering", err)
-        self.assertEqual((self.dir / "out.conf").read_text(), "before\n")
-        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["out.conf", "t.conf"])
+        for name in ("MODEL_DIR", "PORT2"):
+            with self.subTest(name=name):
+                rc, _, err = self.render(f"dir @{name}@\n")
+                self.assertEqual(rc, 1)
+                self.assertIn(f"still contains @{name}@ after rendering", err)
+                self.assertEqual((self.dir / "out.conf").read_text(), "before\n")
+                self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["out.conf", "t.conf"])
+
+    def test_it_fills_a_name_with_a_digit_and_refuses_one_that_is_no_variable(self):
+        rc, _, err = self.render("port @PORT2@\n", 'RENDER_VARS="$RENDER_VARS PORT2"; PORT2=8443;')
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((self.dir / "out.conf").read_text(), "port 8443\n")
+        for bad in ("2PORT", "port", "A-B"):
+            with self.subTest(name=bad):
+                rc, _, err = self.render("x\n", f'RENDER_VARS="$RENDER_VARS {bad}";')
+                self.assertEqual(rc, 1)
+                self.assertIn(f"RENDER_VARS names '{bad}', not a variable", err)
 
 
 class Watchdog(unittest.TestCase):
-    """The installed llm-battery-watchdog.sh, rendered at 15%, with pmset, logger and shutdown swapped for stubs."""
+    """The installed llm-battery-watchdog.sh, rendered at a threshold, with pmset, logger and shutdown swapped for
+    stubs."""
     AC = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t{}%; charging; 0:40 remaining present: true\n"
     BATTERY = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=4653155)\t{}%; discharging; 1:02 remaining present: true\n"
 
-    def shuts_down(self, batt):
+    def shuts_down(self, batt, pct="15"):
         with tempfile.TemporaryDirectory() as t:
             d = Path(t)
             rc, _, err = sh(f'render "$SERVE/config/llm-battery-watchdog.sh" "{d}/w.sh" 700 {os.getuid()}:{os.getgid()}',
-                            {"LLM_REPO": "/nonexistent", "LLM_BATTERY_SHUTDOWN_PCT": "15"})
+                            {"LLM_REPO": "/nonexistent", "LLM_BATTERY_SHUTDOWN_PCT": pct})
             self.assertEqual(rc, 0, err)
             (d / "batt").write_text(batt)
             stubs = {"/usr/bin/pmset": f'cat "{d}/batt"', "/usr/bin/logger": f'echo "$*" >> "{d}/logged"',
@@ -144,17 +169,26 @@ class Watchdog(unittest.TestCase):
                      "Now drawing from 'Battery Power'\n"):
             self.assertFalse(self.shuts_down(batt), batt)
 
+    def test_it_uses_the_threshold_the_settings_give(self):
+        self.assertTrue(self.shuts_down(self.BATTERY.format(20), pct="20"))
+        self.assertFalse(self.shuts_down(self.BATTERY.format(21), pct="20"))
+
 
 class Settings(unittest.TestCase):
     """serve/ reads the machine's settings from the config.env of the model repo that holds it as deep-mountain/."""
+    SUBMODULE = '[submodule "deep-mountain"]\n\tpath = deep-mountain\n\turl = https://example.com/deep-mountain.git\n'
 
-    def layout(self, model_repo=True, config=None):
+    def layout(self, config=None, gitmodules=SUBMODULE, top="model"):
+        """A model repo, top/, holding deep-mountain/serve/lib.sh, its .gitmodules and its config.env. With top="",
+        a clone of its own: deep-mountain/ in a plain folder that may hold a .gitmodules and a config.env."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        top = Path(tmp.name) / "model"
-        serve = (top / "deep-mountain" / "serve") if model_repo else (top / "serve")
+        top = Path(tmp.name) / top
+        serve = top / "deep-mountain" / "serve"
         serve.mkdir(parents=True)
         shutil.copy(SERVE / "lib.sh", serve / "lib.sh")
+        if gitmodules is not None:
+            (top / ".gitmodules").write_text(gitmodules)
         if config is not None:
             (top / "config.env").write_text(config)
         return serve
@@ -176,10 +210,14 @@ class Settings(unittest.TestCase):
         self.assertEqual((rc, out), (0, "no 15 tag:a\n"), err)
 
     def test_outside_a_model_repo_it_stops(self):
-        """Run from a deep-mountain clone of its own, it would apply the defaults to the machine."""
-        rc, _, err = self.settings(self.layout(model_repo=False, config="LLM_DISABLE_SLEEP=yes\n"))
-        self.assertEqual(rc, 1)
-        self.assertIn("no model repo", err)
+        """Run from a deep-mountain clone of its own, it would apply the defaults, or a stray config.env, to the
+        machine. A clone is named deep-mountain/ too, so the folder above it has to declare it a submodule."""
+        for case, gitmodules in (("no .gitmodules", None),
+                                 ("another submodule", self.SUBMODULE.replace("= deep-mountain\n", "= deep-mountain-old\n"))):
+            with self.subTest(case=case):
+                rc, _, err = self.settings(self.layout(config="LLM_DISABLE_SLEEP=yes\n", gitmodules=gitmodules, top=""))
+                self.assertEqual(rc, 1)
+                self.assertIn("no model repo", err)
 
 
 if __name__ == "__main__":
