@@ -9,7 +9,8 @@ repos share:
 - `recipes.json`, which names the model repos and the release each serves;
 - the repo checks every model repo runs in CI;
 - the bench harness that qualifies a build, in [`bench/`](bench/README.md);
-- serve/, which builds and installs a recipe (planned, see below).
+- [`serve/`](serve/README.md), which sets up the Mac that serves a recipe:
+  Tailscale, hardening and the battery watchdog.
 
 Its own state goes under `~/.deep-mountain/`, bench results in
 `~/.deep-mountain/bench/<series>/`, and its variables start
@@ -52,17 +53,23 @@ evidence starts over.
 | Script | What it checks |
 |---|---|
 | `check-public.sh` | No home path, tailnet name or address, private address, personal email or token in tracked files, commit messages or a PR's title and body |
+| `check-old-paths.sh` | No results path from before the results home, `~/.deep-mountain/bench/<series>`, nor the one-time scripts that moved them. deep-mountain's own bench files that still carry the move are listed as exempt |
 | `check-tradeoffs.sh` | A PR body has a `## Tradeoffs` section, and repeats there each Verification item that opens "Pending" |
 | `decision-card.sh PR` | Prints a PR's Tradeoffs and every line that says pending, inferred, not measured, floor or provisional |
 | `check-recipe.py` | A recipe against the schema, its launch hash, its patches and manifests |
 | `check-default-model.py` | The default-model comparison in [`docs/default-model.md`](docs/default-model.md) against both models' ledgers |
 
-## serve/ (planned)
+## serve/
 
-Not written yet. It will build the engine a recipe pins (commit, patches,
-deps), fetch and verify the weights against their manifests, install the
-LaunchAgent from `launch`, switch models with `pick MODEL`, and check
-health after a start.
+[`serve/`](serve/README.md) sets up the machine: Tailscale as a system
+daemon, the tailnet policy, SSH and pf hardening, and the battery watchdog.
+A model repo runs it from its submodule, as
+`sudo sh deep-mountain/serve/harden.sh`, and its own scripts source
+`serve/lib.sh`.
+
+Planned: build the engine a recipe pins (commit, patches, deps), fetch and
+verify the weights against their manifests, install the LaunchAgent from
+`launch`, switch models with `pick MODEL`, and check health after a start.
 
 ## Licence
 
