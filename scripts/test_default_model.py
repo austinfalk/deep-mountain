@@ -92,6 +92,8 @@ class Check(unittest.TestCase):
         for flag in sorted(cdm.VOID):
             led = dict(LEDGERS, inkling=[{**LEDGERS["inkling"][0], "flags": [flag]}] + LEDGERS["inkling"][1:])
             self.assertTrue(any("void row" in f for f in self.fails(BEST, led)), flag)
+        led = dict(LEDGERS, inkling=[{**LEDGERS["inkling"][0], "excluded": "a reviewer's reads"}] + LEDGERS["inkling"][1:])
+        self.assertTrue(any("void row(s) among them: excluded: a reviewer's reads" in f for f in self.fails(BEST, led)))
         led = dict(LEDGERS, qwen4=[{**r, "panel_effort": {"thinkdef": "low"}} for r in LEDGERS["qwen4"]])
         self.assertTrue(any("sent effort low" in f for f in self.fails(BEST, led)))
         led = dict(LEDGERS, qwen4=[{**r, "panel_effort": {"thinkdef": None}} for r in LEDGERS["qwen4"]])
@@ -144,6 +146,22 @@ class Check(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(cdm.main(["--doc", str(doc)]), 0)
             self.assertIn("0 row(s) hold", out.getvalue())
+
+    def test_a_row_bench_py_excluded_is_void_here_too(self):
+        """bench.py exclude records a row beside the ledger, in LEDGER.excluded.jsonl, by its name and time; the
+        check reads it, so a row left out of compare is not counted here either."""
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "ledger.jsonl"
+            f.write_text("".join(json.dumps(r) + "\n" for r in LEDGERS["inkling"]))
+            r = LEDGERS["inkling"][1]
+            side = Path(t) / "ledger.excluded.jsonl"
+            side.write_text(json.dumps({"row": 2, "name": r["name"], "t": r["t"], "why": "disk reads"}) + "\n\n")
+            rows = cdm.read_ledger(f)
+            self.assertEqual([x.get("excluded") for x in rows], [None, "disk reads", None, None, None])
+            self.assertEqual(cdm.void(rows[1]), "excluded: disk reads")
+            side.write_text("{not json\n")
+            with self.assertRaises(ValueError):
+                cdm.read_ledger(f)
 
     def test_ledger_defaults_to_the_results_folder(self):
         """With no --ledger, a model's ledger is its bench results folder's, never one in the checkout."""

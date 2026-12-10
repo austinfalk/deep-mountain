@@ -75,10 +75,31 @@ def effort_of(row, workload):
 
 
 def void(row):
-    """Why bench.py would void a row, or None: a void flag, or a start above MAX_LOAD1."""
+    """Why bench.py would void a row, or None: a void flag, a start above MAX_LOAD1, or an exclusion (read_ledger)."""
     bad = sorted(VOID & set(row.get("flags", [])))
     load = (row.get("env0") or {}).get("load1") or 0
-    return ", ".join(bad + ([f"started at load {load}"] if load > MAX_LOAD1 else [])) or None
+    return ", ".join(bad + ([f"started at load {load}"] if load > MAX_LOAD1 else [])
+                     + ([f"excluded: {row['excluded']}"] if row.get("excluded") else [])) or None
+
+
+def read_ledger(f):
+    """A ledger's rows, each that `bench.py exclude` left out carrying its why in `excluded`, from the
+    LEDGER.excluded.jsonl beside it, as bench.py reads them. A line that is not an exclusion fails the check."""
+    rows = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+    side = f.with_name(f.stem + ".excluded.jsonl")
+    lines = side.read_text(encoding="utf-8").splitlines() if side.exists() else []
+    out = {}
+    for n, line in enumerate(lines, 1):
+        if line.strip():
+            try:
+                e = json.loads(line)
+                out[(e["name"], e["t"])] = e["why"]
+            except (ValueError, KeyError, TypeError) as why:
+                raise ValueError(f"{side} line {n} is not an exclusion ({why})")
+    for r in rows:
+        if (r.get("name"), r.get("t")) in out:
+            r["excluded"] = out[(r.get("name"), r.get("t"))]
+    return rows
 
 
 def series(row):
@@ -214,7 +235,11 @@ def main(argv=None):
             print(f"FAIL the comparison has {m} rows: give --repo {m}=PATH")
             return 1
         f = ledger_files.get(m, Path(LEDGER.format(model=m)).expanduser())
-        ledgers[m] = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+        try:
+            ledgers[m] = read_ledger(f)
+        except ValueError as e:
+            print(f"FAIL {e}")
+            return 1
         for c in rows:
             if c["model"] == m:
                 where = harness_checkout(ledgers[m], c["harness"], repos[m])
