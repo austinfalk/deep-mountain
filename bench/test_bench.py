@@ -1146,6 +1146,7 @@ class Logs(unittest.TestCase):
     def test_the_sampler_reads_other_processes_cpu_beside_memory(self):
         """A step's Sampler reads every process's CPU time each CPU_EVERY seconds and once more as it ends; the
         server PIDFILE names counts as the harness's own when the server is not this process's child (soak.py)."""
+        self.assertIsNone(b.host_busy() if sys.platform != "darwin" else None)  # off macOS, no figure and no error
         reads = iter([
             "  10     1   0:00.00 /bin/zsh\n  20     1   0:00.00 /x/mlx-serve\n  30     1   0:00.00 /usr/bin/clang\n",
             "  10     1   0:00.00 /bin/zsh\n  20     1   9:00.00 /x/mlx-serve\n  30     1   1:30.00 /usr/bin/clang\n",
@@ -1170,7 +1171,6 @@ class Logs(unittest.TestCase):
             self.assertEqual(s.cpu_result()["peak"], 1.5)
         self.assertIsNone(b.Sampler(on=False).cpu_result())
         self.assertIn("CPU_BUSY", b.VOID_FLAGS)
-        self.assertIsNone(b.host_busy() if sys.platform != "darwin" else None)  # off macOS, no figure and no error
 
     def test_a_failing_memory_read_does_not_stop_the_cpu_reads(self):
         s, got = b.Sampler(on=False), []
