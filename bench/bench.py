@@ -107,10 +107,12 @@ TOOL = [{"type": "function", "function": {"name": "read_file", "description": "R
 
 
 # A config's keys and their types. A key outside this table fails the window before anything stops. `drafting`:
-# false turns the drafter off where settings.drafter has an off switch (mtp: --no-mtp).
+# false turns the drafter off where settings.drafter has an off switch (mtp: --no-mtp). `request_model`: the id every
+# request names, for a server that lists several models (--model-dir); `switch`: another listed id that serve()
+# loads, then switches back from, before each step on this config (switch()).
 KEYS = {"name": str, "bin": str, "model": str, "set": dict, "drop": list, "env": dict, "workloads": list,
         "conc": list, "depths": list, "drafting": bool, "targets": list,
-        "sampler": bool, "decision": str}
+        "sampler": bool, "decision": str, "request_model": str, "switch": str}
 # The steps a window runs: CMD:CONFIG[:ARG...], a bare CONFIG (a speed run), probe or kldref.
 STEPS = ("run", "warm", "gates", "longgates", "odd", "grow", "refuse", "seedcheck", "kld", "kvmem", "instrument")
 # The workloads a string panel_effort (an old Inkling row's) names the effort of; the others asked at
@@ -261,7 +263,8 @@ KLD_LONG = ["--chars", "100000", "docs/reference.md", "app/CLAUDE.md"]  # the lo
 PARTS = ("short", "long")
 
 # bench/settings.json: everything model specific. `check` fails on an unknown key, a missing key or a wrong type.
-#   model                str          the model name requests send (mlx-serve serves its one model under any name)
+#   model                str          the model name requests send (mlx-serve serves an unknown name with its default
+#                                     model); a config's request_model names a listed id instead
 #   port                 int          the bench server's port (not production's 8000)
 #   bin, pack            str          production's binary and pack: the base every config changes
 #   src                  str          mlx-serve's source tree (tests/inkling2_kld.py; corpus.py reads it)
@@ -325,10 +328,14 @@ SETTINGS_SPEC = {
 }
 # bench/noise.json: each metric's run-to-run noise, its standard deviation over its mean across panels of one setup
 # (`bench.py noise` on the rows), pooled over at least MIN_WINDOWS windows, keyed to the series it was measured on.
-# compare judges a metric only on rows inside its series' key (outside_series). A key names any of a row's series
+# compare judges a row's metric only with the one series that holds the metric and whose key holds the row
+# (outside_series), so each arm is judged against the noise of its own setup. A key names any of a row's series
 # dimensions; one it leaves out matches every row. harness: a commit the row's harness descends from or is;
-# harness_also: commits a row's harness may equal. effort: panel effort labels (effort_label).
-DIMS = ("model", "release", "build", "launch", "env", "panel", "effort", "harness")
+# harness_also: commits a row's harness may equal. effort: panel effort labels (effort_label). workloads: the speed
+# workloads a row ran (workloads_of). Several series may hold one metric when no row can lie inside two of their
+# keys: some dimension of SEPARATES that both name has no value in common (keys_disjoint).
+DIMS = ("model", "release", "build", "launch", "env", "panel", "workloads", "effort", "harness")
+SEPARATES = ("model", "release", "build", "launch", "env", "panel", "workloads")
 NOISE_SPEC = {"source": str, "series": ("list", {
     "key": ("map", DIMS + ("harness_also",), ("list", str), False),
     "noise": ("map", [m for m, _ in METRICS], float, False),
@@ -421,12 +428,14 @@ def noise_problems(n, where="noise"):
     errs = shape_problems(n, NOISE_SPEC, where)
     if errs:
         return errs
-    seen = {}
     for i, s in enumerate(n["series"]):
         at = f"{where}.series[{i}]"
-        errs += [f"{at}.noise.{m}: in series {seen[m]} too; a metric belongs to one series" for m in s["noise"]
-                 if m in seen]
-        seen.update({m: i for m in s["noise"] if m not in seen})
+        for j, t in enumerate(n["series"][:i]):
+            both = [m for m in s["noise"] if m in t["noise"]]
+            if both and not keys_disjoint(s["key"], t["key"]):
+                errs.append(f"{at}: holds {', '.join(both)} as series {j} does, and a row can lie inside both keys:"
+                            f" two series share a metric only when some dimension both keys name ("
+                            f"{', '.join(SEPARATES)}) has no value in common")
         errs += [f"{at}.noise.{m}: noise must be over 0" for m, cv in s["noise"].items() if cv <= 0]
         errs += [f"{at}.key.{k}: an empty list matches no row; leave the dimension out to match every row"
                  for k, v in s["key"].items() if v == []]
@@ -435,11 +444,28 @@ def noise_problems(n, where="noise"):
             if named:
                 errs.append(f"{at}.key.launch {l!r} names {', '.join(named)}, which launch_of leaves out of a row's"
                             f" launch, so this key would match no row: paste the launch `bench.py noise` printed")
+        for label in s["key"].get("workloads", []):
+            words = label.split()
+            if label != "all" and (not words or set(words) - set(WORKLOADS) or label != workloads_label(words)):
+                errs.append(f"{at}.key.workloads {label!r} is not a label workloads_of writes (`all`, or workloads of"
+                            f" {', '.join(WORKLOADS)} in that order): paste it as `bench.py noise` printed it")
         for label in s["key"].get("effort", []):
             e = parse_label(label)
             if isinstance(e, dict) and set(e) - set(WORKLOADS):
                 errs.append(f"{at}.key.effort {label!r} names no workload {', '.join(sorted(set(e) - set(WORKLOADS)))}")
     return errs
+
+
+def keys_disjoint(a, b):
+    """Whether no row can lie inside both noise keys: a dimension of SEPARATES that both name has no value in common,
+    a launch compared as launch_items reads it. effort and harness never show it: an effort word reads through the
+    settings, and a harness holds by descent."""
+    for d in SEPARATES:
+        if d in a and d in b:
+            same = (lambda x, y: launch_items(x) == launch_items(y)) if d == "launch" else (lambda x, y: x == y)
+            if not any(same(x, y) for x in a[d] for y in b[d]):
+                return True
+    return False
 
 
 def model_repo():
@@ -498,7 +524,7 @@ def read_model(repo):
 def use(repo):
     """Point the module at a model repo (None: none) and set every model-specific global from its files."""
     global REPO, RECIPE, SETTINGS, PROBLEMS, OUT, LEDGER, PIDFILE, LEGACY_OUT, MODEL, PORT, BASE, SRC, KLD_PY, TOK_PY
-    global MLXLM_PY, MLX_PY, REFERENCE, PANEL, EFFORTS, GATES, DRAFTER, NOISE_SERIES, NOISE, SERIES_OF, TEXT_BAR
+    global MLXLM_PY, MLX_PY, REFERENCE, PANEL, EFFORTS, GATES, DRAFTER, NOISE_SERIES, NOISE, TEXT_BAR
     global TEXT_BAR_ONE, KV_THEORY
     REPO = Path(repo) if repo else None
     RECIPE, SETTINGS, noise, PROBLEMS = read_model(REPO) if REPO else ({}, {}, {}, [])
@@ -519,8 +545,7 @@ def use(repo):
     PANEL, EFFORTS, GATES = s.get("panel"), s.get("efforts"), s.get("gates")
     DRAFTER = DRAFTERS[s.get("drafter")]
     NOISE_SERIES = noise.get("series", []) if ok else []
-    NOISE = {m: v for e in NOISE_SERIES for m, v in e["noise"].items()}
-    SERIES_OF = {m: e["key"] for e in NOISE_SERIES for m in e["noise"]}
+    NOISE = {m for e in NOISE_SERIES for m in e["noise"]}  # the metrics a series holds; arm_noise gives figures
     TEXT_BAR = s.get("text_bar", {})
     TEXT_BAR_ONE = s.get("text_bar_one") or TEXT_BAR
     KV_THEORY = s.get("kv_theory")
@@ -578,6 +603,15 @@ def check_config(path):
         errs.append(f"{path}: a value in set must be a string, or null for a bare flag")
     if not all(v is None or isinstance(v, str) for v in cfg.get("env", {}).values()):
         errs.append(f"{path}: a value in env must be a string, or null to remove it")
+    if "switch" in cfg and "request_model" not in cfg:
+        errs.append(f"{path}: switch needs request_model, the id the panel's requests name: mlx-serve serves an "
+                    "unknown name with its default model, so after a switch the panel could time either pack")
+    if cfg.get("switch") is not None and cfg.get("switch") == cfg.get("request_model"):
+        errs.append(f"{path}: switch names the request_model itself, so nothing would switch")
+    pack = Path(cfg.get("model") or (SETTINGS or {}).get("pack") or "").name
+    if "request_model" in cfg and cfg["request_model"].rsplit("/", 1)[-1] != pack:
+        errs.append(f"{path}: request_model {cfg['request_model']!r} does not name the pack the config serves"
+                    f" ({pack}): mlx-serve lists a pack as its folder, after its org folder under --model-dir")
     return errs
 
 def missing(path):
@@ -1128,7 +1162,7 @@ def serve(cfg):
     """Start a config's server and wait until it answers, drafts as the config says, refuses a request without the key
     when told --api-key-strict, and has read the n-gram table into the page cache. Returns ready_s, the time to the
     first reply; ngram_warm_s, the server's own time for that read; and warm_wait_s, how long after ready it ended."""
-    global TOK
+    global TOK, MODEL
     if lock_held_elsewhere():  # before stop(): another job's server is not this checkout's to kill
         sys.exit(held())
     stop()
@@ -1154,11 +1188,57 @@ def serve(cfg):
         give_back_lock()
         raise
     try:  # whatever ends the wait, a failed check or an error, no server is left running
-        TOK = Tok(flag(cfg, "--model"))
-        return until_ready(cfg, p, t0, shown(logpath))
+        TOK, MODEL = Tok(flag(cfg, "--model")), cfg.get("request_model") or SETTINGS["model"]
+        ready = until_ready(cfg, p, t0, shown(logpath))
+        if cfg.get("request_model"):
+            ready["switch"] = switch(cfg)
+        return ready
     except BaseException:
         stop()
         raise
+
+
+def listed():
+    """{id: row} of each model the server's /v1/models lists."""
+    req = urllib.request.Request(BASE + "/v1/models", headers={"Authorization": "Bearer " + key()})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return {m["id"]: m for m in json.load(r).get("data") or [] if isinstance(m, dict) and m.get("id")}
+
+
+def loaded(models):
+    """{id: bytes resident} of each listed model that is loaded."""
+    return {i: m.get("bytes_resident") for i, m in models.items() if m.get("loaded")}
+
+
+SERVED = ("context_length", "bytes_resident")  # what a row keeps of the pack under test's /v1/models entry
+SERVED_META = ("kv_quant", "drafter_loaded", "mtp_loaded")
+
+
+def switch(cfg):
+    """A config's switch pre-step, run by serve() once the server is ready: /v1/models must list request_model and
+    switch, since mlx-serve answers an unlisted name with its default model and the panel would time that one. Then
+    one short request to switch, which must leave it loaded, and one back to request_model, so what follows times the
+    pack under test as a shared process serves it after a switch. Returns each leg's seconds and what was loaded
+    after it, and the pack under test's entry after the last."""
+    want = [cfg["request_model"], *([cfg["switch"]] if cfg.get("switch") else [])]
+    models = listed()
+    gone = [i for i in want if i not in models]
+    if gone:
+        sys.exit(f"{cfg['name']}: /v1/models lists no {' or '.join(gone)}, and mlx-serve serves an unlisted name with"
+                 f" its default model; it lists {', '.join(sorted(models)) or 'nothing'}")
+    legs = []
+    for to in [cfg["switch"], cfg["request_model"]] if cfg.get("switch") else []:
+        t0 = time.monotonic()
+        chat([{"role": "user", "content": "Say hello."}], 8, temperature=0, effort="none", timeout=1800, model=to)
+        models = listed()
+        legs.append({"to": to, "s": round(time.monotonic() - t0, 1), "loaded": loaded(models)})
+        if to not in legs[-1]["loaded"]:
+            sys.exit(f"{cfg['name']}: a request to {to} left it unloaded ({', '.join(legs[-1]['loaded']) or 'none'}"
+                     " loaded), so this is no switch")
+        log(cfg["name"], f"switched to {to} in {legs[-1]['s']} s; loaded: {', '.join(legs[-1]['loaded'])}")
+    entry = models[cfg["request_model"]]
+    return {"legs": legs, "served": {**{k: entry.get(k) for k in SERVED},
+                                     **{k: (entry.get("meta") or {}).get(k) for k in SERVED_META}}}
 
 
 def until_ready(cfg, p, t0, where):
@@ -1531,13 +1611,13 @@ class StreamError(RuntimeError):
 
 
 
-def chat(messages, max_tokens, temperature=None, effort=None, timeout=7200, tools=None, seed=None):
+def chat(messages, max_tokens, temperature=None, effort=None, timeout=7200, tools=None, seed=None, model=None):
     """Streamed, timed by the client. Reasoning and answer come back split. Raises StreamError on an error event,
-    a finish of "error", or a stream that ends without a finish."""
+    a finish of "error", or a stream that ends without a finish. model: the id to name, MODEL by default."""
     if effort is not None and EFFORTS is not None and effort not in EFFORTS:
         raise ValueError(f"effort {effort!r} is not one of the model's levels as sent (settings efforts): "
                          f"{', '.join(EFFORTS)}")
-    body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens,
+    body = {"model": model or MODEL, "messages": messages, "max_tokens": max_tokens,
             "stream": True, "stream_options": {"include_usage": True}}
     if temperature is not None:
         body["temperature"] = temperature
@@ -1636,6 +1716,8 @@ def run(cfg, scored=True):
     with Sampler(cfg.get("sampler", True)) as mem:
         boot = serve(cfg)
         res["startup_s"] = boot["ready_s"]
+        if "switch" in boot:
+            res["switch"] = boot["switch"]
         res["ngram_warm_s"], res["warm_wait_s"] = boot["ngram_warm_s"], boot["warm_wait_s"]
         wl = cfg.get("workloads", WORKLOADS)
         io0, io_t0 = disk_moved(), time.monotonic()  # after the boot, whose weight reads are the server's own
@@ -1948,11 +2030,14 @@ def launch_why(got, wants):
 
 
 def setup(row):
-    """What runs of one setup share: the server's command (flag order aside) and environment, and what each workload
-    sent (a word, a dict or nothing, as row_efforts reads it). Not the harness commit, which changes with every
-    merge: runs of one setup in two windows pool, so the drift between the windows stays in the noise."""
+    """What runs of one setup share: the server's command (flag order aside) and environment, the workloads it ran,
+    and what each workload sent (a word, a dict or nothing, as row_efforts reads it). A panel of fewer workloads
+    times each one at another point of its run, so a prefill-only run is not a full panel's. Not the harness commit,
+    which changes with every merge: runs of one setup in two windows pool, so the drift between the windows stays in
+    the noise."""
     cfg = row.get("cfg") or {}
-    return json.dumps([flag_map(cfg.get("argv")), env_label(row), row_efforts(row)], sort_keys=True)
+    return json.dumps([flag_map(cfg.get("argv")), env_label(row), workloads_of(row), row_efforts(row)],
+                      sort_keys=True)
 
 
 
@@ -2032,14 +2117,24 @@ def different_text(ctrl, cand):
     return out
 
 
-def mde(m, n1, n2):
-    """The smallest change in m that n1 and n2 runs resolve, as a fraction, or None without a noise row."""
-    return Z * NOISE[m] * math.sqrt(1 / n1 + 1 / n2) if m in NOISE and n1 and n2 else None
+def mde(noise, n1, n2):
+    """The smallest change that n1 control and n2 candidate runs resolve, as a fraction, from noise, the
+    [control, candidate] figures of each arm's own series: Z sqrt(c^2/n1 + d^2/n2). None without them."""
+    return Z * math.sqrt(noise[0] ** 2 / n1 + noise[1] ** 2 / n2) if noise and n1 and n2 else None
 
 
-def runs_for(m, effect):
-    """Runs an arm that resolve a change of effect in m: 2 (Z noise / effect)^2, and at least MIN_RUNS."""
-    return max(MIN_RUNS, math.ceil(round(2 * (Z * NOISE[m] / effect) ** 2, 6))) if m in NOISE else None
+def runs_for(noise, effect):
+    """Runs an arm that resolve a change of effect at noise [control, candidate]: Z^2 (c^2 + d^2) / effect^2, which
+    is 2 (Z noise / effect)^2 when the arms share a figure, and at least MIN_RUNS. None without them."""
+    if not noise:
+        return None
+    return max(MIN_RUNS, math.ceil(round(Z ** 2 * (noise[0] ** 2 + noise[1] ** 2) / effect ** 2, 6)))
+
+
+def noise_said(noise):
+    """[control, candidate] noise as a line shows it: one figure when the arms share it."""
+    c, d = noise
+    return f"noise {c:.1%}" if c == d else f"noise {c:.1%} control, {d:.1%} candidate"
 
 
 def per_request(rows, m):
@@ -2096,7 +2191,7 @@ def void(row):
     return ", ".join(bad + ([f"started at load {load}"] if load > MAX_LOAD1 else [])) or None
 
 
-def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
+def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None, noise=None):
     """The keep rule (bench/README.md, "The method") on two arms of ledger rows: one line a metric, and the
     verdict. MDE is the smallest change the runs resolve, Z * noise * sqrt(1/n1 + 1/n2). The interval is the
     bootstrap 95% interval of the ratio, with its gain side at or below the ratio - max(MDE, 1.5 * the score's
@@ -2109,8 +2204,10 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
 
     Verdicts: KEEP (a gain, no loss), TRADE (both: ships only as an accepted trade written before the PR),
     REJECT (a loss, no gain), CONFIRM (a lone weak loss: rerun that workload with the runs named) or NEUTRAL.
-    A metric in skip, {metric: why}, gets that line and no verdict."""
+    A metric in skip, {metric: why}, gets that line and no verdict. noise, {metric: [control, candidate]}, is each
+    arm's figure from its own series, arm_noise's by default."""
     skip = skip or {}
+    noise = arm_noise((ctrl, cand))[0] if noise is None else noise
     rng = random.Random(0)
     lines, gains, shown = [], [], []  # shown: (metric, loss, strong) for each tok/s metric that shows a loss
     a, b = [scores(r) for r in ctrl], [scores(r) for r in cand]
@@ -2119,7 +2216,7 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
         cr, nr = [r for r, s in zip(ctrl, a) if m in s], [r for r, s in zip(cand, b) if m in s]
         if not cr and not nr:
             continue
-        d, need = mde(m, len(cr), len(nr)), runs_for(m, effect)
+        d, need = mde(noise.get(m), len(cr), len(nr)), runs_for(noise.get(m), effect)
         size = (f"MDE {d:.1%} at {len(nr)} v {len(cr)}" if d is not None else "no noise row") + \
                (f"; {effect:.0%} needs {need} an arm" if need else "")
         tag = " (target)" if m in targets else ""
@@ -2168,7 +2265,7 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
             tag = tag or " (not a target)"
         if verdict == "GAIN":
             gains.append(m)
-        judged = f"noise {NOISE[m]:.1%}" if m in MECHANISM and m in NOISE else f"loss bar {bar:.1%}"
+        judged = noise_said(noise[m]) if m in MECHANISM and m in noise else f"loss bar {bar:.1%}"
         lines.append(f"{m:18} {verdict:6} candidate {min(nv)}-{max(nv)} vs control {min(cv)}-{max(cv)}; "
                      f"change {change:+.1%}; ratio {r:.3f}, 95% {lo:.3f}-{hi:.3f}{' paired by prompt' if paired else ''}; "
                      f"{judged}; {size}{tag}")
@@ -2184,7 +2281,7 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None):
         return lines, "TRADE" if gains else "REJECT"
     if lone:  # enough runs to resolve how far the loss passes LOSS_BAR, at least CONFIRM_MIN, and more than now
         m, loss, n = lone[0], lone[1], lone[4]
-        want = runs_for(m, max(loss - LOSS_BAR, CONFIRM_MIN))
+        want = runs_for(noise.get(m), max(loss - LOSS_BAR, CONFIRM_MIN))
         if want is None:  # no noise row for the metric: the runs it would take cannot be sized
             return lines, (f"CONFIRM: rerun {m} with more than {n} runs an arm, for its {loss:.1%} loss; it has no "
                            f"noise row, so how many it takes is unmeasured")
@@ -2295,14 +2392,26 @@ def pack_of(r):
     return Path(argv[argv.index("--model") + 1]).name if "--model" in argv[:-1] else None
 
 
+def workloads_label(workloads):
+    """A list of speed workloads as one label: `all` for the whole panel, else its workloads in the panel's order."""
+    return "all" if set(WORKLOADS) <= set(workloads) else " ".join(w for w in WORKLOADS if w in workloads)
+
+
+def workloads_of(row):
+    """The speed workloads a row ran, as workloads_label writes them: a config that names none runs them all."""
+    wl = (row.get("cfg") or {}).get("workloads")
+    return workloads_label(WORKLOADS if wl is None else wl)
+
+
 def series(row):
     """What a row's noise depends on, DIMS: the pack's folder, the release its binary was built from, the binary's
-    folder, the launch it served at (launch_of), the environment it served in (env_label), the panel, the panel's
-    efforts and the harness commit. A row from a harness or model repo with uncommitted changes has no commit to
-    name."""
+    folder, the launch it served at (launch_of), the environment it served in (env_label), the panel, the workloads
+    it ran (workloads_of), the panel's efforts and the harness commit. A row from a harness or model repo with
+    uncommitted changes has no commit to name."""
     prov = row.get("prov") or {}
     return {"model": pack_of(row), "release": row_engine(row), "build": build_of((row.get("cfg") or {}).get("argv")),
-            "launch": launch_of(row), "env": env_label(row), "panel": panel_of(row), "effort": effort_label(row),
+            "launch": launch_of(row), "env": env_label(row), "panel": panel_of(row), "workloads": workloads_of(row),
+            "effort": effort_label(row),
             "harness": None if prov.get("harness_dirty") or prov.get("repo_dirty") else prov.get("harness")}
 
 
@@ -2340,6 +2449,8 @@ def outside_series(r, key):
     p = panel_of(r)
     if "panel" in key and p not in key["panel"]:
         return f"panel {p}, not {' or '.join(key['panel'])}"
+    if "workloads" in key and workloads_of(r) not in key["workloads"]:
+        return f"workloads {workloads_of(r)}, not {' or '.join(key['workloads'])}"
     if "effort" in key and row_efforts(r) not in [efforts_of(parse_label(e)) for e in key["effort"]]:
         return f"panel effort {effort_label(r)}, not {' or '.join(key['effort'])}"
     if "harness" in key or "harness_also" in key:
@@ -2381,16 +2492,46 @@ def off_main(rows):
     return out
 
 
-def noise_skips(rows):
-    """{metric: why} for each metric whose noise series cannot judge rows: the series' own refusals, then the rows
-    outside its key."""
-    skip = {}
-    for entry in NOISE_SERIES:
-        out = sorted({f"{r['name']}: {w}" for r in rows for w in [outside_series(r, entry["key"])] if w})
-        why = series_refusals(entry) + (["NOISE OUT OF SERIES: " + "; ".join(out)] if out else [])
+def arm_noise(arms):
+    """Each metric's noise for each arm and why a metric has none: ({metric: [figure of each arm]}, {metric: why}).
+    A row is judged by the one series that holds the metric and whose key holds the row, so each arm is judged
+    against the noise of its own setup, and two arms of two setups against two figures. A metric has none when a row
+    that scored it lies in no series that holds it (NOISE OUT OF SERIES) or in two (NOISE IN TWO SERIES, which
+    noise_problems' disjoint keys rule out of a noise file), when one arm's rows lie in two series (NOISE SPLIT),
+    or when a series that holds its rows refuses to judge (series_refusals)."""
+    outs = [[[outside_series(r, e["key"]) for e in NOISE_SERIES] for r in rows] for rows in arms]
+    scored = [[scores(r) for r in rows] for rows in arms]
+    noise, skip = {}, {}
+    for m, _ in METRICS:
+        held = [j for j, e in enumerate(NOISE_SERIES) if m in e["noise"]]
+        if not held:
+            continue
+        used, out, two, split, figures = [], set(), set(), [], []
+        for which, rows, o, sc in zip(("control", "candidate"), arms, outs, scored):
+            mine = set()
+            for r, ro, s in zip(rows, o, sc):
+                if m not in s:
+                    continue
+                inside = [j for j in held if ro[j] is None]
+                if len(inside) > 1:
+                    two.add(f"{r['name']}: series {' and '.join(map(str, inside))}")
+                elif not inside:
+                    out.add(f"{r['name']}: " + " and ".join(dict.fromkeys(ro[j] for j in held)))
+                else:
+                    mine.add(inside[0])
+            if len(mine) > 1:
+                split.append(f"the {which} arm's rows lie in series {' and '.join(map(str, sorted(mine)))}")
+            used += [j for j in sorted(mine) if j not in used]
+            figures.append(NOISE_SERIES[min(mine)]["noise"][m] if len(mine) == 1 else None)
+        why = [w for j in used for w in series_refusals(NOISE_SERIES[j])]
+        why += ["NOISE OUT OF SERIES: " + "; ".join(sorted(out))] if out else []
+        why += ["NOISE IN TWO SERIES: " + "; ".join(sorted(two))] if two else []
+        why += ["NOISE SPLIT: " + "; ".join(split)] if split else []
         if why:
-            skip.update({m: "; ".join(why) for m in entry["noise"]})
-    return skip
+            skip[m] = "; ".join(dict.fromkeys(why))
+        elif None not in figures:
+            noise[m] = figures
+    return noise, skip
 
 
 def env_notes(rows):
@@ -2472,7 +2613,7 @@ def compare(args):
               "; ".join(off) + "; they judge the pull request, not a series")
     for line in arm_notes((ctrl, cand)) + env_notes(rows):
         print(line)
-    skip = noise_skips(rows)
+    noise, skip = arm_noise((ctrl, cand))
     for w, why in different_text(ctrl, cand).items():
         mine = {m for m in TEXT_OF if TEXT_OF[m] == w}
         # A low-effort workload's text changing means the effort reads differently, so every metric it moves goes.
@@ -2491,7 +2632,7 @@ def compare(args):
     targets = sorted({t for r in cand for t in (r.get("cfg") or {}).get("targets", [])})
     if targets:
         print("targets:", ", ".join(targets))
-    lines, verdict = keep_rule(ctrl, cand, targets, effect, skip)
+    lines, verdict = keep_rule(ctrl, cand, targets, effect, skip, noise)
     print("\n".join(lines))
     note = seed_note({Path(l).parent for l in ledgers})
     if note:
@@ -2514,10 +2655,12 @@ PLAN_PREFIX = {"conc": ("c2_", "c4_"), "prefill": ("p3k_", "p10k_", "p30k_")}
 
 
 def plan(args):
-    """Runs an arm that resolve EFFECT on each named workload or metric (all by default), from NOISE."""
+    """Runs an arm that resolve EFFECT on each named workload or metric (all by default), from each series' noise,
+    with both arms at that series' figure. A metric that several series hold gets a line for each, named by its
+    series' number in bench/noise.json."""
     if not args:
         sys.exit("usage: bench.py plan EFFECT [WORKLOAD...]  (EFFECT such as 3%; WORKLOAD such as thinkdef or think_med)")
-    effect, names = parse_effect(args[0]), args[1:] or [m for m in NOISE if m not in INFO_ONLY]
+    effect, names = parse_effect(args[0]), args[1:] or [m for m, _ in METRICS if m in NOISE and m not in INFO_ONLY]
     for entry in NOISE_SERIES:
         on = f" on {', '.join(entry['noise'])}" if len(NOISE_SERIES) > 1 else ""
         for w in series_refusals(entry):
@@ -2526,14 +2669,20 @@ def plan(args):
         sys.exit("no noise: bench/noise.json names no series yet; measure one with `bench.py noise`")
     ms = []
     for w in names:
-        got = [w] if w in NOISE else [m for m in NOISE if m.startswith(PLAN_PREFIX.get(w, (w + "_",)))]
+        got = [w] if w in NOISE else [m for m, _ in METRICS if m in NOISE
+                                      and m.startswith(PLAN_PREFIX.get(w, (w + "_",)))]
         if not got:
             sys.exit(f"no noise row for {w}: one of {', '.join(sorted(NOISE))}, or a workload {', '.join(WORKLOADS)}")
         ms += [m for m in got if m not in ms]
     print(f"{'metric':18} {'noise':>5}  {f'runs an arm for {effect:.0%}':>18}  {f'MDE at {MIN_RUNS} v {MIN_RUNS}':>12}")
+    runs = []
     for m in ms:
-        print(f"{m:18} {NOISE[m]:5.1%}  {runs_for(m, effect):>18}  {mde(m, MIN_RUNS, MIN_RUNS):12.1%}")
-    n = max(runs_for(m, effect) for m in ms)
+        held = [(j, e["noise"][m]) for j, e in enumerate(NOISE_SERIES) if m in e["noise"]]
+        for j, cv in held:
+            runs.append(runs_for([cv, cv], effect))
+            print(f"{m:18} {cv:5.1%}  {runs[-1]:>18}  {mde([cv, cv], MIN_RUNS, MIN_RUNS):12.1%}"
+                  + (f"  series {j}" if len(held) > 1 else ""))
+    n = max(runs)
     print(f"{n} runs an arm, alternated, plus the warm-up: {2 * n + 1} full panels, about "
           f"{(2 * n + 1) * FULL_PANEL_MIN / 60:.1f} h")
 
@@ -2584,9 +2733,10 @@ def noise(args):
                       f" {k}{said}")
         print(json.dumps({"key": key, "noise": kept, "windows": wins,
                           "source": "ROWS", "confound": None}))
-        print("Put that entry in bench/noise.json's series in place of the one it replaces (a metric belongs to one "
-              "series), name the rows in its source, set confound to anything that ran beside them, and update the "
-              "noise table in the model repo's bench/README.md" +
+        print("Put that entry in bench/noise.json's series, in place of the one it replaces or beside series whose "
+              "keys no row can share (two series hold one metric only when some dimension both keys name has no "
+              "value in common), name the rows in its source, set confound to anything that ran beside them, and "
+              "update the noise table in the model repo's bench/README.md" +
               (f". Keep the replaced entry's figure for {', '.join(flat)} in another series: the model repos' tests "
                "want a noise row for every metric, and this entry holds none for those" if flat else ""))
 
@@ -2604,7 +2754,10 @@ def judge(row):
     def fast(s, prompt, what):
         if s > ttft_bound(prompt):
             why.append(f"{what} took {s} s to its first token, over {ttft_bound(prompt):.1f} s")
-    if g == "mem":
+    if g == "gpu":
+        if row["faults"]:
+            why.append(f"the GPU faulted: {', '.join(row['faults'])}")
+    elif g == "mem":
         if row.get("swapped_out_mib", 0) > SWAP_MAX_MIB:
             why.append(f"{row['swapped_out_mib']} MiB went to swap during {row['of']}")
     elif g == "graded" and "passed" in row:
@@ -2896,6 +3049,7 @@ def gate_step(cfg, path, fns):
     start = path.stat().st_size if path.exists() else 0
     prov = provenance(cfg)
     quiet()
+    started = time.time()  # wall clock, for the GPU fault reports, as run() reads them
     with Sampler(cfg.get("sampler", True)) as mem:
         boot = serve(cfg)
         try:
@@ -2906,6 +3060,7 @@ def gate_step(cfg, path, fns):
             stats = server_stats(boot_log())
         finally:
             stop()
+    emit(path, judged({"gate": "gpu", "faults": gpu_faults(started)}))
     emit(path, {"gate": "run", "name": cfg["name"], "t": time.strftime("%F %T"), "prov": prov, "server": stats,
                 "server_env": server_env(cfg), **boot, "mem_peak": mem.result(), "env": env_state()})
     with open(path) as f:
@@ -3700,14 +3855,22 @@ def planned(cfg):
 
 
 def judging(row):
-    """{metric: (entry, why)} over every metric a noise series holds: the entry that would judge it for this row and
-    why it would not, read as noise_skips reads them."""
+    """{metric: (entry, why)} over every metric a noise series holds: the series that would judge it for this row and
+    why it would not, read as arm_noise reads them. The entry is the one series whose key holds the row, or the one
+    series that holds the metric when the row lies outside it; None when the row lies outside several, or inside
+    two."""
+    outs = [outside_series(row, e["key"]) for e in NOISE_SERIES]
     out = {}
-    for entry in NOISE_SERIES:
-        outside = outside_series(row, entry["key"])
-        why = series_refusals(entry) + ([outside] if outside else [])
-        for m in entry["noise"]:
-            out[m] = (entry, why)
+    for m in NOISE:
+        held = [j for j, e in enumerate(NOISE_SERIES) if m in e["noise"]]
+        inside = [j for j in held if outs[j] is None]
+        if len(inside) == 1 or len(held) == 1:
+            e = NOISE_SERIES[(inside or held)[0]]
+            out[m] = (e, series_refusals(e) + ([] if inside else [outs[held[0]]]))
+        elif inside:
+            out[m] = (None, [f"NOISE IN TWO SERIES: series {' and '.join(map(str, inside))} hold it"])
+        else:
+            out[m] = (None, ["outside each series that holds it: " + "; ".join(dict.fromkeys(outs[j] for j in held))])
     return out
 
 
@@ -3804,6 +3967,13 @@ def manifest_arm(n, of, cmd, cfg, planned_runs, ledger):
             where = r.get("window") or f"{inferred.get(i)} (inferred)"
             print(f"  FLAGGED   row {i} {r['name']} {r['t']} carries {', '.join(r['flags'])} in window {where},"
                   f" and the key {held}")
+    loose = {}
+    for m, (entry, why) in sorted(judged.items()):
+        if entry is None:
+            loose.setdefault("; ".join(why), []).append(m)
+    for why, ms in loose.items():
+        print(f"  noise     {len(ms)} metric{'' if len(ms) == 1 else 's'} NOT judged: {why}")
+        print(f"            {', '.join(ms)}")
     bare = [m for m, _ in METRICS if m not in judged]
     if bare:
         print(f"  no noise  {len(bare)} metric{'' if len(bare) == 1 else 's'} no series holds: {', '.join(bare)}")

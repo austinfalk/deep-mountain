@@ -177,6 +177,16 @@ def use(settings, noise, rows=(), **kw):
     return repo
 
 
+def figure(m):
+    """The noise figure of metric m in the one fixture series that holds it."""
+    return next(e["noise"][m] for e in b.NOISE_SERIES if m in e["noise"])
+
+
+def key_of(m):
+    """The key of the one fixture series that holds metric m."""
+    return next(e["key"] for e in b.NOISE_SERIES if m in e["noise"])
+
+
 def run_compare(*args):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -511,7 +521,7 @@ class Settings(unittest.TestCase):
         n["series"][1]["noise"]["greedy_med"] = 0.1  # in series 0 too
         use(s, n)
         self.assertTrue(any("effort 'minimal' is not one of efforts" in p for p in b.PROBLEMS), b.PROBLEMS)
-        self.assertTrue(any("series[1].noise.greedy_med: in series 0 too" in p for p in b.PROBLEMS), b.PROBLEMS)
+        self.assertTrue(any("series[1]: holds greedy_med as series 0 does" in p for p in b.PROBLEMS), b.PROBLEMS)
         s = qwen4_settings()
         s["efforts"] = ["low", "high", "xhigh"]  # no "none", which the harness sends itself
         s["panel"]["efforts"] = {w: "low" if e else e for w, e in s["panel"]["efforts"].items()}
@@ -668,6 +678,118 @@ class InklingCompare(unittest.TestCase):
         self.assertEqual(entry["windows"], ["2026-12-05T23:47", "2026-12-06T14:13"])
         self.assertEqual(entry["key"]["effort"], ["minimal"])
         self.assertIn("greedy_med", entry["noise"])
+
+
+def own_noise(a=0.01, c=0.05, **keys):
+    """Two series that hold every metric, one a pack: Pack-A's at noise a, Pack-C's at c."""
+    entry = lambda pack, cv: {"key": {"model": [pack], **keys}, "noise": {m: cv for m, _ in b.METRICS},
+                              "windows": ["w1", "w2"], "source": "fixture", "confound": None}
+    return {"source": "fixture", "series": [entry("Pack-A", a), entry("Pack-C", c)]}
+
+
+class OwnNoise(unittest.TestCase):
+    """Each arm is judged against the noise measured on its own setup: several series may hold one metric when no
+    row can lie inside two of their keys, and a row is judged by the one whose key holds it."""
+    def arms(self, ctrl="Pack-A", cand="Pack-C"):
+        return ([make_row("ctl", f"2026-12-09 10:0{i}:00", 1.0 + 0.001 * i, pack=ctrl) for i in range(3)],
+                [make_row("cand", f"2026-12-09 11:0{i}:00", 1.0 + 0.001 * i, pack=cand) for i in range(3)])
+
+    def test_series_share_a_metric_only_with_disjoint_keys(self):
+        """Keys apart in a dimension both name may hold one metric; keys a row could lie inside both may not: one
+        that leaves the dimension out, one launch in two flag orders, or keys apart only in effort."""
+        self.assertEqual(b.noise_problems(own_noise()), [])
+        launch = lambda l: {**own_noise(), "series": [{**e, "key": {"launch": [l[i]]}}
+                                                      for i, e in enumerate(own_noise()["series"])]}
+        self.assertEqual(b.noise_problems(launch(["--ctx-size 262144", "--ctx-size 131072"])), [])
+        errs = b.noise_problems(launch(["--kv-quant 8 --ctx-size 262144", "--ctx-size 262144 --kv-quant 8"]))
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("series[1]: holds greedy_med", errs[0])
+        wide = own_noise()
+        del wide["series"][1]["key"]["model"]
+        self.assertIn("a row can lie inside both keys", b.noise_problems(wide)[0])
+        effort = own_noise()
+        for e, label in zip(effort["series"], ("minimal", "none")):
+            e["key"] = {"effort": [label]}
+        self.assertEqual(len(b.noise_problems(effort)), 1)
+
+    def test_each_arm_is_judged_against_its_own_series(self):
+        """Arms of two packs take two figures: the MDE is Z sqrt(a^2/n1 + c^2/n2), 5.9% at 3 v 3 for 1% and 5%,
+        and the runs a 3% change needs, Z^2 (a^2 + c^2) / 3%^2, are 12; one arm alone keeps one figure."""
+        ctrl, cand = self.arms()
+        use(inkling_settings(), own_noise(), ctrl + cand)
+        self.assertEqual(b.PROBLEMS, [])
+        noise, skip = b.arm_noise((ctrl, cand))
+        self.assertEqual((noise["greedy_med"], skip), ([0.01, 0.05], {}))
+        line = next(l for l in b.keep_rule(ctrl, cand)[0] if l.startswith("greedy_med "))
+        self.assertIn("MDE 5.9% at 3 v 3; 3% needs 12 an arm", line)
+        mech = next(l for l in b.keep_rule(ctrl, cand, ["plain_step_ms"])[0] if l.startswith("plain_step_ms "))
+        self.assertIn("noise 1.0% control, 5.0% candidate", mech)
+        self.assertEqual(b.arm_noise((ctrl, ctrl))[0]["greedy_med"], [0.01, 0.01])
+        instrument_check(b.OUT, "26.12.2-a")
+        out = run_compare("ctl", "vs", "cand")
+        self.assertNotIn("NOISE", out)
+        self.assertIn("MDE 5.9% at 3 v 3", line_of(out, "greedy_med"))
+
+    def test_a_row_outside_every_series_inside_two_or_an_arm_across_two_judges_nothing(self):
+        ctrl, cand = self.arms()
+        other = [make_row("other", "2026-12-09 12:00:00", pack="Pack-X")]
+        use(inkling_settings(), own_noise(), ctrl + cand + other)
+        why = b.arm_noise((ctrl, other))[1]["greedy_med"]
+        self.assertEqual(why, "NOISE OUT OF SERIES: other: pack Pack-X, not Pack-A and pack Pack-X, not Pack-C")
+        self.assertEqual(b.arm_noise((ctrl + cand, ctrl))[1]["greedy_med"],
+                         "NOISE SPLIT: the control arm's rows lie in series 0 and 1")
+        b.NOISE_SERIES[1]["key"] = {}  # overlapping keys, which noise_problems keeps out of a noise file
+        self.assertEqual(b.arm_noise((ctrl, cand))[1]["greedy_med"],
+                         "NOISE IN TWO SERIES: ctl: series 0 and 1")
+        self.assertEqual(b.judging(ctrl[0])["greedy_med"][0], None)
+        b.NOISE_SERIES[1]["key"] = {"model": ["Pack-C"]}
+        refused = own_noise()
+        refused["series"][1]["windows"] = ["w1"]
+        use(inkling_settings(), refused, ctrl + cand)
+        self.assertEqual(b.arm_noise((ctrl, cand))[1]["greedy_med"],
+                         "NOISE comes from 1 window (w1); it needs 2 or more")
+        self.assertNotIn("greedy_med", b.arm_noise((ctrl, ctrl))[1])  # Pack-A's own series judges it
+
+    def test_manifest_names_the_series_of_the_arms_own_pack(self):
+        ctrl, cand = self.arms()
+        use(inkling_settings(), own_noise())
+        self.assertEqual(b.judging(ctrl[0])["greedy_med"], (b.NOISE_SERIES[0], []))
+        self.assertEqual(b.judging(cand[0])["greedy_med"], (b.NOISE_SERIES[1], []))
+        entry, why = b.judging(make_row("x", "-", pack="Pack-X"))["greedy_med"]
+        self.assertEqual((entry, why), (None, ["outside each series that holds it: pack Pack-X, not Pack-A; "
+                                               "pack Pack-X, not Pack-C"]))
+        out = printed(b.plan, "3%", "greedy")
+        self.assertIn("greedy_med          1.0%", out)
+        self.assertRegex(out, r"greedy_med +5.0% +23 .*series 1")
+
+    def test_a_run_of_fewer_workloads_is_another_setup(self):
+        """A prefill-only run times prefill first, a full panel after its decode workloads: the two pool no noise
+        and lie in different series, so a series measured over full panels judges no prefill-only row."""
+        full = [make_row("full", f"2026-12-09 10:0{i}:00", 1.0 + 0.002 * i) for i in range(3)]
+        part = [{**r, "name": "pf", "cfg": {**r["cfg"], "workloads": ["prefill", "follow"]}}
+                for r in (make_row("pf", f"2026-12-09 11:0{i}:00", 0.6 + 0.001 * i) for i in range(3))]
+        use(inkling_settings(), inkling_noise(), full + part)
+        self.assertLess(b.noise_of(full + part)["p3k_med"][0], 0.01)  # pooled as one setup it read 0.23
+        self.assertEqual((b.series(full[0])["workloads"], b.series(part[0])["workloads"]), ("all", "prefill follow"))
+        self.assertEqual(b.outside_series(part[0], {"workloads": ["all"]}), "workloads prefill follow, not all")
+        self.assertIsNone(b.outside_series({**full[0], "cfg": {**full[0]["cfg"], "workloads": list(b.WORKLOADS)}},
+                                           {"workloads": ["all"]}))
+        bad = own_noise(workloads=["follow prefill"])
+        self.assertIn("is not a label workloads_of writes", b.noise_problems(bad)[0])
+        self.assertEqual(b.noise_problems(own_noise(workloads=["prefill follow"])), [])
+
+    def test_a_config_names_the_pack_it_switches_from(self):
+        """request_model and switch are config keys; a switch needs a request_model, and a request_model names the
+        config's own pack, as mlx-serve lists it."""
+        use(inkling_settings(), inkling_noise())
+        d = Path(tempfile.mkdtemp(dir=TMP.name))
+        def check(cfg):
+            (d / "c.json").write_text(json.dumps(cfg))
+            return b.check_config(d / "c.json")
+        self.assertEqual(check({"model": "~/m/local/P-8bit", "request_model": "local/P-8bit", "switch": "o/Q"}), [])
+        self.assertIn("switch needs request_model", check({"model": "~/m/local/P-8bit", "switch": "o/Q"})[0])
+        self.assertIn("does not name the pack", check({"model": "~/m/local/P-8bit", "request_model": "o/Q"})[0])
+        self.assertIn("nothing would switch", check({"model": "~/m/P", "request_model": "P", "switch": "P"})[0])
 
 
 class Qwen4Compare(unittest.TestCase):
@@ -2386,12 +2508,23 @@ EVENTS = {"ok": [{"choices": [{"delta": {"content": "Hi"}}]}, {"choices": [{"del
 # a prompt past it, and cuts max_tokens to fit); ctx: a server whose /props does not say. A word is a token, and a
 # message's template 8 more. The answer is max_tokens words, the longest a follow-up then carries.
 n_ctx = int(mode[3:]) if mode.startswith("ctx") and mode[3:] else None
+# multi: a process that lists two models, its --model pack as org/<folder> and org/other, and loads the one each
+# request names (an unlisted name gets the default, the first); multi-one lists only the first. Each request's model
+# goes to BOOT.models.
+pack = args[args.index("--model") + 1] if "--model" in args else "pack"
+ids = ["org/" + os.path.basename(pack), "org/other"][:1 if mode == "multi-one" else 2]
+state = {"loaded": None}
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
     def do_GET(self):
         self.send_response(200); self.end_headers()
-        if self.path == "/props" and mode.startswith("ctx"):
+        if self.path == "/v1/models" and mode.startswith("multi"):
+            self.wfile.write(json.dumps({"data": [{"id": i, "loaded": i == state["loaded"], "bytes_resident":
+                                                   7 if i == state["loaded"] else 0, "context_length": 4096,
+                                                   "meta": {"kv_quant": "8", "mtp_loaded": True}}
+                                                  for i in ids]}).encode())
+        elif self.path == "/props" and mode.startswith("ctx"):
             self.wfile.write(json.dumps({"default_generation_settings": {"model": "qwen4",
                                                                          **({"n_ctx": n_ctx} if n_ctx else {})}}).encode())
         else:
@@ -2402,6 +2535,10 @@ class H(BaseHTTPRequestHandler):
             self.close_connection = True; return
         if mode == "404" or (key and strict and self.headers.get("Authorization") != "Bearer " + key):
             self.send_response(401 if mode != "404" else 404); self.end_headers(); return
+        if mode.startswith("multi"):
+            state["loaded"] = body.get("model") if body.get("model") in ids else ids[0]
+            with open(boot + ".models", "a") as f:
+                f.write(str(body.get("model")) + "\n")
         prompt = sum(len(m["content"].split()) + 8 for m in body["messages"]) + 16 if mode.startswith("ctx") else 0
         if n_ctx and prompt + body["max_tokens"] > n_ctx:
             self.send_response(400); self.end_headers(); return
@@ -2662,6 +2799,52 @@ class Server(unittest.TestCase):
             self.assertEqual(got[stat[1]] if stat[1] else got, stat[2])
             self.assertGreater(last["mem_peak"]["samples"], 0)
             self.assertGreater(last["mem_peak"]["wired_compressed_gib"], 0)
+
+    def shared(self, mode, **cfg):
+        """A config of the multi stand-in that names the pack under test, org/<folder>, and switches to org/other."""
+        return {**self.cfg(mode), "request_model": f"org/{self.d.name}", "switch": "org/other", **cfg}
+
+    def test_a_switch_loads_the_other_pack_and_comes_back_before_the_panel(self):
+        """In a process that lists several models, every request names the config's request_model, and before the
+        step serve() sends one request to the switch and one back, each leaving its model loaded; the boot records
+        both legs and what the pack under test serves after them."""
+        (self.d / "boot.txt").write_text(MTP_BOOT_OK)
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = b.serve(self.shared("multi"))
+        me = f"org/{self.d.name}"
+        sent = (self.d / "boot.txt.models").read_text().split()
+        self.assertEqual(sent, [me, "org/other", me])  # the first reply, then the switch and back
+        self.assertEqual([(leg["to"], leg["loaded"]) for leg in got["switch"]["legs"]],
+                         [("org/other", {"org/other": 7}), (me, {me: 7})])
+        self.assertEqual(got["switch"]["served"]["context_length"], 4096)
+        b.chat([{"role": "user", "content": "x"}], 4)
+        self.assertEqual((self.d / "boot.txt.models").read_text().split()[-1], me)
+
+    def test_an_unlisted_id_stops_the_boot(self):
+        """An id /v1/models does not list stops the server before any step: mlx-serve would answer it with its
+        default model, so the panel would time a pack it does not name."""
+        (self.d / "boot.txt").write_text(MTP_BOOT_OK)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
+            b.serve(self.shared("multi-one"))
+        self.assertIn("lists no org/other", str(e.exception))
+        self.assertFalse(b.PIDFILE.exists())
+
+    def test_a_gpu_fault_fails_the_gates(self):
+        """A gate step reads the GPU fault reports as run() does: one written while it ran is a failed gpu gate."""
+        quiet(self)
+        (self.d / "boot.txt").write_text(MTP_BOOT_OK)
+        path = self.d / "gates-fake.jsonl"
+        fns = lambda: [("odd", lambda: b.emit(path, b.judged({"gate": "odd", "answers": 2, "odd_answers": 0})))]
+        patch(self, gpu_faults=b.gpu_faults)
+        b.gpu_faults = lambda since: ["gpuEvent-2026-12-09-000000.ips"]
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as e:
+            b.gate_step(self.cfg("ok", "fake"), path, fns)
+        self.assertIn("a gate failed", str(e.exception))
+        self.assertIn("FAIL gpu: 0 of 1 rows\n  the GPU faulted: gpuEvent-2026-12-09-000000.ips", out.getvalue())
+        b.gpu_faults = lambda since: []
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.suppress(SystemExit):
+            b.gate_step(self.cfg("ok", "fake"), path, fns)
+        self.assertIn("gpu: 1 of 1 rows", out.getvalue())
 
     def test_a_pass_needs_the_instrument(self):
         """Without an instrument check for the build, a gate that passes prints NO VERDICT and why; with one, PASS."""
@@ -3107,8 +3290,8 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
 
     def test_thinkdef_gain_at_ten_runs(self):
         """The same 3% gain at 10 runs an arm, each arm spread by thinkdef's noise: its interval clears 1."""
-        ctrl = [thinkdef_row(ink_row, "c", 1 + b.NOISE["thinkdef_med"] * z) for z in Z10]
-        cand = [thinkdef_row(ink_row, "x", 1.03 * (1 + b.NOISE["thinkdef_med"] * z)) for z in Z10]
+        ctrl = [thinkdef_row(ink_row, "c", 1 + figure("thinkdef_med") * z) for z in Z10]
+        cand = [thinkdef_row(ink_row, "x", 1.03 * (1 + figure("thinkdef_med") * z)) for z in Z10]
         v, verdict = self.verdicts(ctrl, cand, ["thinkdef_med"])
         self.assertEqual((v["thinkdef_med"], verdict), ("GAIN", "KEEP"))
         self.assertIn("MDE 2.6% at 10 v 10", self.line(ctrl, cand, "thinkdef_med"))
@@ -3220,13 +3403,13 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
         self.assertIn("too few runs", out)
         self.assertTrue(out.rstrip().endswith("metrics left out, above"), out)
         r = ink_row("x")
-        self.assertIsNone(b.outside_series(r, b.SERIES_OF["greedy_med"]))
+        self.assertIsNone(b.outside_series(r, key_of("greedy_med")))
         self.assertIn("pack Other", b.outside_series({**r, "cfg": {"argv": ["s", "--model", "m/Other"]}},
-                                                     b.SERIES_OF["think_med"]))
-        self.assertIn("engine unknown", b.outside_series({**r, "prov": {}}, b.SERIES_OF["think_med"]))
+                                                     key_of("think_med")))
+        self.assertIn("engine unknown", b.outside_series({**r, "prov": {}}, key_of("think_med")))
         # The harness: a commit before the key's (Inkling's #80, before #81) is outside; one after it (#82) inside.
         h = history(self.repo)
-        key = {**b.SERIES_OF["greedy_med"], "harness": [h["base"]]}
+        key = {**key_of("greedy_med"), "harness": [h["base"]]}
         at = lambda c: {**r, "prov": {"engine": "26.11.4", "harness": c}}
         self.assertEqual(b.outside_series(at(h["before"]), key), f"harness {h['before']}, not from {h['base']}")
         self.assertIsNone(b.outside_series(at(h["after"]), key))
@@ -3289,7 +3472,7 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
         need = {l.split()[0]: int(l.split()[2]) for l in r.stdout.splitlines()[1:-1]}
         self.assertEqual(need, {"thinkdef_med": 8, "thinkdef_tot": 7, "edit_chars_med": 2})
         self.assertIn("8 runs an arm", r.stdout)
-        self.assertEqual(b.runs_for("t1_med", 0.03), b.MIN_RUNS)
+        self.assertEqual(b.runs_for([figure("t1_med")] * 2, 0.03), b.MIN_RUNS)
 
     def test_noise_of(self):
         rows_ = [ink_row("c", greedy_med=v) for v in (52.0, 53.0, 54.0)]
@@ -3365,21 +3548,21 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
         # Each series' rows lie inside its key and span two windows. The minimal rows' binaries still match their
         # sha256, so their engines are read; the r1 rows' binaries are gone, so only their pack can be checked.
         for r in r5 + v26122i:
-            self.assertIsNone(b.outside_series(r, b.SERIES_OF["greedy_med"]), (r["name"], r["t"]))
+            self.assertIsNone(b.outside_series(r, key_of("greedy_med")), (r["name"], r["t"]))
         for r in rows_:
-            self.assertIn("engine unknown", b.outside_series(r, b.SERIES_OF["think_med"]), (r["name"], r["t"]))
+            self.assertIn("engine unknown", b.outside_series(r, key_of("think_med")), (r["name"], r["t"]))
         for rows in (r5, v26122i, rows_):
             self.assertGreaterEqual(b.windows(rows), b.MIN_WINDOWS)
         for name, rows in (("r5", r5), ("v26122i", v26122i)):
             self.assertEqual({r["name"] for r in rows}, {name})
-            self.assertEqual({r.get("panel_effort") for r in rows}, set(b.SERIES_OF["greedy_med"]["effort"]))
+            self.assertEqual({r.get("panel_effort") for r in rows}, set(key_of("greedy_med")["effort"]))
         # The r1 rows ran two binaries, so two setups to noise_of, which pools per setup (DESIGN 11). The repo's
         # values pool all 14 as one, as Inkling's noise_of did; per setup they read 0.001-0.002 higher.
         low = b.AT_PANEL_EFFORT | {"plain_step_ms"}
         got = {m: cv for m, (cv, n) in b.noise_of([{**r, "cfg": {}} for r in rows_]).items() if m not in low}
         two = [b.noise_of(r5), b.noise_of(v26122i)]
         got.update({m: max(s[m][0] for s in two) for m in low})
-        self.assertEqual(got, b.NOISE)
+        self.assertEqual(got, {m: v for e in b.NOISE_SERIES for m, v in e["noise"].items()})
 
 
 class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
@@ -3481,8 +3664,8 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
 
     def test_thinkdef_gain_at_ten_runs(self):
         """The same 3% gain at 10 runs an arm, each arm spread by thinkdef's noise: its interval clears 1."""
-        ctrl = [thinkdef_row(q_row, "c", 1 + b.NOISE["thinkdef_med"] * z) for z in Z10]
-        cand = [thinkdef_row(q_row, "x", 1.03 * (1 + b.NOISE["thinkdef_med"] * z)) for z in Z10]
+        ctrl = [thinkdef_row(q_row, "c", 1 + figure("thinkdef_med") * z) for z in Z10]
+        cand = [thinkdef_row(q_row, "x", 1.03 * (1 + figure("thinkdef_med") * z)) for z in Z10]
         v, verdict = self.verdicts(ctrl, cand, ["thinkdef_med"])
         self.assertEqual((v["thinkdef_med"], verdict), ("GAIN", "KEEP"))
         self.assertIn("MDE 2.6% at 10 v 10", self.line(ctrl, cand, "thinkdef_med"))
@@ -3544,7 +3727,8 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
              "prov": {"harness": "b3b56a8f60f3"}}
         self.assertEqual(b.series(r), {"model": "Qwen4-35B-A3B-8bit", "release": None, "build": "26.12.1-stock",
                                        "launch": "(no flags)", "env": "unknown, with the config's own none",
-                                       "panel": "qwen4-1", "effort": Q_LABEL, "harness": "b3b56a8f60f3"})
+                                       "panel": "qwen4-1", "workloads": "all", "effort": Q_LABEL,
+                                       "harness": "b3b56a8f60f3"})
         self.assertIn("unknown", b.series(r)["env"])  # it records no env_all and its repo commit cannot be read
         self.assertEqual(b.series({**r, "cfg": {**r["cfg"], "env_all": {"A": "1"}}})["env"], "A=1")
         self.assertEqual(b.series({**r, "cfg": {**r["cfg"], "env_all": {}}})["env"], "none")
@@ -3714,7 +3898,7 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
         need = {l.split()[0]: int(l.split()[2]) for l in out.splitlines()[1:-1]}
         self.assertEqual(need, {"thinkdef_med": 8, "thinkdef_tot": 7, "edit_chars_med": 6})
         self.assertIn("8 runs an arm", out)
-        self.assertEqual(b.runs_for("greedy_med", 0.03), b.MIN_RUNS)
+        self.assertEqual(b.runs_for([figure("greedy_med")] * 2, 0.03), b.MIN_RUNS)
 
     def test_noise_of(self):
         rows_ = [q_row("c", greedy_med=v) for v in (52.0, 53.0, 54.0)]

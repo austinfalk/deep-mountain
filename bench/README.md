@@ -165,6 +165,7 @@ gates timed against them say `bounds provisional`.
 | `needle` | every code is found, and the follow-up names the right one: it asks for all three codes in alphabetical order, and the three are drawn so that their alphabetical order is neither the order they were planted in nor its reverse, so a reply that echoes the list either way round fails. Four of the six orders remain, so one fixed permutation still answers about one row in four, against one in three before, and a run's three needle rows must all pass. It passes only when all three codes appear, their **last** appearances in alphabetical order, so a reply that restates the list before answering it still passes; the row records the wanted order as `followup_want`. Both turns go at settings' `gates.needle.effort`: a follow-up at another effort would miss the cache. A needle that needs more of `gate.txt` than there is fails without sending anything |
 | `odd` | at most 1 answer holds an out-of-script character |
 | `mem` | the gate before it wrote at most 256 MiB to swap |
+| `gpu` | the GPU wrote no fault report (`gpuEvent-*.ips` in DiagnosticReports) while the step ran, as a speed run reads them for its `GPU_FAULT` flag |
 | `grow` | the session reaches TARGET, every code is found, the code survives the restart, and the turn past `--ctx-size` is refused within 60 s |
 
 The long sessions and the needles fit the context the server serves,
@@ -241,8 +242,10 @@ Drafting changes are judged by speed and the gates.
 ### The keep rule
 
 A metric's noise is its standard deviation over its mean across runs of one
-setup. With n1 and n2 runs an arm, the smallest change the runs resolve
-(MDE) is 2 × noise × √(1/n1 + 1/n2). A metric needs two runs an arm for a
+setup. Each arm takes the noise of its own series (below), c for the
+control and d for the candidate. With n1 and n2 runs an arm, the smallest
+change the runs resolve (MDE) is 2 × √(c²/n1 + d²/n2), which is
+2 × noise × √(1/n1 + 1/n2) when the arms share a series. A metric needs two runs an arm for a
 verdict. The candidate's config declares its `targets` before the window
 (`bench.py check` warns when a candidate has none): the tok/s or mechanism
 metrics the change is for.
@@ -278,11 +281,19 @@ rest: N metrics not judged, above`, or `VERDICT NONE: all N metrics left
 out, above`. A metric is left out when:
 
 - **its noise does not hold for the rows.** Each noise figure belongs to
-  one series in `bench/noise.json`. A row's series is its pack's folder,
+  a series in `bench/noise.json`, and a row is judged by the one series
+  that holds the metric and whose key holds the row, so each arm is judged
+  against the noise measured on its own setup and two arms of two setups
+  against two figures. A row's series is its pack's folder,
   its engine release, its build's folder, the launch it served at, its
-  panel, its panel effort and its harness commit (none while the harness
-  was dirty). A key names some of those; a dimension it leaves out matches
-  any row. Outside a key, the line names the first dimension that fails,
+  panel, the workloads it ran (`all`, or those it named in the panel's
+  order: a prefill-only run times prefill first, a full panel after its
+  decode workloads, so the two are different setups), its panel effort and
+  its harness commit (none while the harness was dirty). A key names some
+  of those; a dimension it leaves out matches any row. A row that no series
+  holding the metric holds reads `NOISE OUT OF SERIES`, one that two hold
+  `NOISE IN TWO SERIES`, and an arm whose rows lie in two series
+  `NOISE SPLIT`; none of them is judged. Outside a key, the line names the first dimension that fails,
   in that order: `pack X, not Y`, `engine E, not ...` and so on. The
   launch is the server's flags in one order, less the pack, the address,
   the key flags and the log file, so `launch with --warmup-full` says a
@@ -348,8 +359,10 @@ When a `seedcheck` file sits beside the ledger, it prints the newest one's
 verdict. The last line is the verdict.
 
 `plan EFFECT [WORKLOAD...]` prints the runs an arm that resolve EFFECT
-(such as `3%`) for each workload or metric, and the window's length in full
-panels. `noise [--ledger FILE] [--window NAME] ROW...` prints each metric's
+(such as `3%`) for each workload or metric, both arms at one series'
+figure, and the window's length in full panels; a metric that several
+series hold gets a line for each, named `series N` by its place in
+`bench/noise.json`. `noise [--ledger FILE] [--window NAME] ROW...` prints each metric's
 noise over rows of one setup, pooled over setups with a setup's lone run
 left out, and the series entry to paste into `bench/noise.json`. A row that
 names no window gets one from the gaps between runs: over two hours starts
@@ -498,7 +511,13 @@ and a `confound` (anything that ran beside those runs) or `null`. A key
 names `release` or `build`, and leaves out any dimension that should match
 every row. Paste a `launch` as `bench.py noise` printed it: a launch
 written by hand that names a flag a row's launch leaves out, such as
-`--log-file`, would match no row, and `check` refuses it. A metric belongs to exactly one series. `bench.py noise` prints
+`--log-file`, would match no row, and `check` refuses it. Several series
+may hold one metric, one a setup, when no row can lie inside two of their
+keys: some dimension both keys name (`model`, `release`, `build`, `launch`,
+`env`, `panel` or `workloads`) has no value in common. `check` refuses two
+keys that could share a row; `effort` and `harness` never separate keys,
+since an effort word reads through the settings and a harness holds by
+descent. `bench.py noise` prints
 an entry to paste in. A metric that read the same value in every run is
 left out of that entry, with a line saying so: a noise of 0 is what
 `check` refuses, and an MDE of 0 floors no interval. `compare` then judges
@@ -531,6 +550,8 @@ production.
 | `depths` | The prompt sizes of `depth` in tokens, `[32000, 64000]` by default |
 | `drafting` | `false` to measure without the drafter, and no check that it drafts |
 | `targets` | The metrics the change is for, such as `["thinkdef_med"]` or `["plain_step_ms"]`. Only a target's gain counts. Declare them before the window |
+| `request_model` | The id every request names, for a server that lists several models (`--model-dir`): the pack's folder, after its org folder, as `/v1/models` lists it, such as `local/Inkling-2-Mini-8bit`. mlx-serve answers an unlisted name with its default model, so the boot stops when `/v1/models` lists no such id |
+| `switch` | Another listed id. Once the server is up, before any step, one request goes to it and one back to `request_model`, each of which must leave its model loaded, so the step times the pack as a shared process serves it after a switch. The row records each leg's seconds, what was loaded after it, and the pack's context, KV quant and drafter state. Needs `request_model` |
 | `name` | The name of the row and its files, the file's name by default |
 
 A key outside this table fails the window before anything stops, and so
