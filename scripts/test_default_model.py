@@ -82,8 +82,9 @@ class Check(unittest.TestCase):
                                                                      "value": "182.0", "role": "confirm"}])))
 
     def test_void_effort_and_prompts(self):
-        led = dict(LEDGERS, inkling=[{**LEDGERS["inkling"][0], "flags": ["IO_BUSY"]}] + LEDGERS["inkling"][1:])
-        self.assertTrue(any("void row" in f for f in self.fails(BEST, led)))
+        for flag in ("IO_BUSY", "CPU_BUSY"):  # every flag bench.py voids a row for
+            led = dict(LEDGERS, inkling=[{**LEDGERS["inkling"][0], "flags": [flag]}] + LEDGERS["inkling"][1:])
+            self.assertTrue(any("void row" in f for f in self.fails(BEST, led)), flag)
         led = dict(LEDGERS, qwen4=[{**r, "panel_effort": {"thinkdef": "low"}} for r in LEDGERS["qwen4"]])
         self.assertTrue(any("sent effort low" in f for f in self.fails(BEST, led)))
         led = dict(LEDGERS, qwen4=[{**r, "panel_effort": {"thinkdef": None}} for r in LEDGERS["qwen4"]])

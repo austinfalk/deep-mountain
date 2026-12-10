@@ -777,6 +777,60 @@ class OwnNoise(unittest.TestCase):
         self.assertIsNone(b.mde(noise["greedy_med"], 3, 0))
         self.assertEqual(b.runs_for(noise["greedy_med"], 0.03), b.runs_for([0.01, 0.01], 0.03))
 
+    def test_a_metric_flat_in_its_own_series_is_judged_against_the_loss_bar(self):
+        """A metric that read one value in every run of a series is listed in its flat, and compare judges it on that
+        series' rows against the loss bar, at a figure of 0 for that arm, and counts no gain on it, as the README
+        says. Before, any other series that held the metric made each such row NOISE OUT OF SERIES."""
+        ctrl, cand = self.arms()
+        noise = own_noise()
+        del noise["series"][1]["noise"]["p10k_med"]
+        noise["series"][1]["flat"] = ["p10k_med"]
+        for r in cand:
+            r["p10k_med"] = 55.0
+        use(inkling_settings(), noise, ctrl + cand)
+        self.assertEqual(b.PROBLEMS, [])
+        figures, skip = b.arm_noise((ctrl, cand))
+        self.assertEqual((figures["p10k_med"], skip), ([0.01, 0.0], {}))
+        self.assertEqual(b.judging(cand[0])["p10k_med"], (b.NOISE_SERIES[1], []))
+        line = line_of("\n".join(b.keep_rule(ctrl, cand, ["p10k_med"])[0]), "p10k_med")
+        self.assertRegex(line, r"^p10k_med +LOSS ")
+        self.assertIn("the candidate read one value in every run of its series, so no gain counts; MDE 1.2%", line)
+        instrument_check(b.OUT, "26.12.2-a")
+        out = run_compare("ctl", "vs", "cand")
+        self.assertNotIn("NOISE", out)
+        self.assertRegex(line_of(out, "p10k_med"), r"^p10k_med +LOSS ")
+        for r in cand:
+            r["p10k_med"] = 70.0
+        lines, verdict = b.keep_rule(ctrl, cand, ["p10k_med"])
+        self.assertRegex(line_of("\n".join(lines), "p10k_med"), r"^p10k_med +- ")
+        self.assertEqual(verdict, "NEUTRAL")
+        both = own_noise()
+        for e in both["series"]:
+            del e["noise"]["p10k_med"]
+            e["flat"] = ["p10k_med"]
+        use(inkling_settings(), both, ctrl + cand)
+        lines, verdict = b.keep_rule(ctrl, cand, ["p10k_med"])
+        self.assertIn("the control and the candidate read one value in every run", line_of("\n".join(lines), "p10k_med"))
+        self.assertEqual(verdict, "NEUTRAL")
+
+    def test_a_flat_metric_is_held_as_a_noise_is(self):
+        """flat lists metrics the harness scores, none of which has a noise in the same entry, and two series that
+        hold one metric, flat or not, still need keys no row can share."""
+        self.assertEqual(b.noise_problems({**own_noise(), "series": [{**own_noise()["series"][0], "flat": []}]}), [])
+        bad = own_noise()
+        bad["series"][0]["flat"] = ["greedy_med", "nope"]
+        errs = b.noise_problems(bad)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("flat[1] must be one of", errs[0])
+        bad["series"][0]["flat"] = ["greedy_med"]
+        self.assertIn("flat.greedy_med: the series holds a noise for it", b.noise_problems(bad)[0])
+        wide = own_noise()
+        del wide["series"][1]["key"]["model"]
+        wide["series"][1]["noise"], wide["series"][1]["flat"] = {}, ["greedy_med"]
+        errs = b.noise_problems(wide)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("series[1]: holds greedy_med as series 0 does, and a row can lie inside both keys", errs[0])
+
     def test_manifest_names_the_series_of_the_arms_own_pack(self):
         ctrl, cand = self.arms()
         use(inkling_settings(), own_noise())
@@ -1026,17 +1080,67 @@ class Logs(unittest.TestCase):
         self.assertIsNone(b.disk_bytes(""))
 
     def test_disturbed(self):
-        """Power, video, a backup, disk traffic over IO_MAX_MBS (50 MB/s) and a GPU fault each void a run."""
+        """Power, video, a backup, disk traffic over IO_MAX_MBS (50 MB/s), other processes' CPU over CPU_MAX_CORES
+        and a GPU fault each void a run."""
         quiet = {"ac": True, "video_cpu": 0.0, "backup_cpu": 0.0}
         cfg = {"argv": ["/b/x/mlx-serve"]}
         self.assertEqual(b.IO_MAX_MBS, 50.0)
-        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(12.0, cfg), []), set())
-        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(None, cfg), []), set())
-        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(50.0, cfg), []), set())
-        self.assertEqual(b.disturbed(quiet, {**quiet, "ac": False}, b.io_busy(51.0, cfg), ["gpuEvent-x.ips"]),
+        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(12.0, cfg), [], False), set())
+        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(None, cfg), [], False), set())
+        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(50.0, cfg), [], False), set())
+        self.assertEqual(b.disturbed(quiet, {**quiet, "ac": False}, b.io_busy(51.0, cfg), ["gpuEvent-x.ips"], False),
                          {"ON_BATTERY", "IO_BUSY", "GPU_FAULT"})
-        self.assertEqual(b.disturbed({**quiet, "video_cpu": 6.0}, {**quiet, "backup_cpu": 21.0}, False, []),
+        self.assertEqual(b.disturbed({**quiet, "video_cpu": 6.0}, {**quiet, "backup_cpu": 21.0}, False, [], False),
                          {"VIDEO_ENCODING", "BACKUP_RUNNING"})
+        self.assertEqual(b.disturbed(quiet, quiet, False, [], b.cpu_busy({"peak": 1.6})), {"CPU_BUSY"})
+
+    def test_cpu_busy_counts_only_what_the_harness_did_not_start(self):
+        """CPU_BUSY sums the CPU time of every process outside the harness between two `ps` reads. The harness is
+        told by pid, its own and the server's and their children's, since a name cannot tell it: ps and top name a
+        window's python `Python`, so matching "bench.py" never fired. A process that started between the reads
+        counts all its time, and a pid that names another command now is another process."""
+        self.assertEqual([b.cpu_seconds(t) for t in ("0:01.50", "112:01.59", "1:02:03", "2-00:00:01")],
+                         [1.5, 6721.59, 3723.0, 172801.0])
+        before = b.parse_cpu_times("    1     0  44:53.00 /sbin/launchd\n  100     1   1:00.00 /bin/zsh\n"
+                                   "  200   100   0:10.00 /usr/bin/python3\n  300   200   2:00.00 /x/builds/b/mlx-serve\n"
+                                   "  400     1   0:05.00 /Applications/Rex Server.app/Contents/MacOS/rex\n"
+                                   "  500     1   0:01.00 /usr/bin/clang\n  garbage\n")
+        self.assertEqual(before[400], (1, 5.0, "/Applications/Rex Server.app/Contents/MacOS/rex"))
+        after = {**before, 1: (0, 2694.0, "/sbin/launchd"), 200: (100, 70.0, "/usr/bin/python3"),
+                 300: (200, 300.0, "/x/builds/b/mlx-serve"), 310: (300, 9.0, "/x/builds/b/helper"),
+                 400: (1, 7.5, "/Applications/Rex Server.app/Contents/MacOS/rex"), 500: (1, 0.5, "/bin/cat"),
+                 600: (1, 30.0, "/usr/bin/clang")}
+        harness = b.process_tree(after, {200})
+        self.assertEqual(harness, {200, 300, 310})
+        self.assertEqual(b.other_cpu(before, after, harness),
+                         {"launchd": 1.0, "rex": 2.5, "cat": 0.5, "clang": 30.0})
+        self.assertEqual(b.process_tree(after, {999}), {999})
+        self.assertEqual(b.busiest([(5, 5.0)] * 12), 1.0)
+        self.assertEqual(b.busiest([(5, 0.0)] * 12 + [(5, 10.0)] * 12 + [(5, 0.0)] * 12), 2.0)
+        self.assertEqual(b.busiest([(5, 1.0), (5, 4.0)]), 0.5)  # under CPU_SPAN: the whole run's mean
+        self.assertIsNone(b.busiest([]))
+        self.assertEqual(b.CPU_MAX_CORES, 1.5)
+        self.assertFalse(b.cpu_busy(None))
+        self.assertFalse(b.cpu_busy({"peak": 1.5}))
+        self.assertTrue(b.cpu_busy({"peak": 1.51}))
+
+    def test_the_sampler_reads_other_processes_cpu_beside_memory(self):
+        """A step's Sampler reads every process's CPU time each CPU_EVERY seconds and once more as it ends; the
+        server PIDFILE names counts as the harness's own when the server is not this process's child (soak.py)."""
+        reads = iter([
+            "  10     1   0:00.00 /bin/zsh\n  20     1   0:00.00 /x/mlx-serve\n  30     1   0:00.00 /usr/bin/clang\n",
+            "  10     1   0:00.00 /bin/zsh\n  20     1   9:00.00 /x/mlx-serve\n  30     1   1:30.00 /usr/bin/clang\n"])
+        times = iter([100.0, 160.0])
+        with tempfile.TemporaryDirectory() as t:
+            patch(self, PIDFILE=Path(t) / "server.pid", sh=lambda *cmd: next(reads),
+                  time=type("T", (), {"monotonic": staticmethod(lambda: next(times))}))
+            b.PIDFILE.write_text("20\n")
+            s = b.Sampler(on=False)
+            s.read_cpu()
+            s.read_cpu(force=True)
+            self.assertEqual(s.cpu_result(), {"mean": 1.5, "peak": 1.5, "seconds": 60, "top": [["clang", 90.0]]})
+        self.assertIsNone(b.Sampler(on=False).cpu_result())
+        self.assertIn("CPU_BUSY", b.VOID_FLAGS)
 
     def test_disk_and_gpu_faults(self):
         """IO_BUSY reads every disk's bytes read and written; GPU_FAULT, gpuEvent reports newer than the run's start.
@@ -1767,7 +1871,7 @@ class Kld(unittest.TestCase):
         self.assertEqual(json.loads((self.d / "kld" / "x.prov.json").read_text()),
                          {"engine": "26.12.1-stock", "release": "26.12.1", "prefill_chunk": None,
                           "argv": ["/b/26.12.1-stock/mlx-serve"], "env": None, "env_all": {},
-                          "bin_sha256": "abc"})
+                          "launch": "(no flags)", "bin_sha256": "abc"})
         self.assertEqual(b.kld_builds("x"), ["26.12.1-stock"])  # the build, not provenance()'s release
         self.assertEqual(json.loads((self.d / "kld" / "x.short.json").read_text())["argv"][-2:],
                          ["--out", str(self.d / "kld" / "x.short.json")])
@@ -2053,6 +2157,63 @@ class Kld(unittest.TestCase):
         b.LEDGER.write_text(json.dumps(led[0]) + "\n" + json.dumps({**led[1], "prov": {"bin_sha256": "x"}}) + "\n")
         self.assertIn("2 ledger rows on 2 binaries", refuse())
         self.assertIn("0 ledger rows", refuse("gone", "aa1", "aa2", "c128"))
+
+    def test_instrument_records_each_capture_and_the_band_its_pack_and_launch(self):
+        """Each boot's capture gets a record beside it, as kld's NAME.prov.json and kldref's release.prov.json do:
+        what ran, its pack, its launch and environment, and each part's sha256. BUILD.json names the pack and the
+        launch its band was measured on. Before, a capture held only upstream's {top, docs}, and a band no pack."""
+        out = self.inkling()
+        self.instrument_fakes({"a": [0.5, 0.5], "b": [0.5, 0.5], "chunk": [0.5, 0.52]})
+        ident = {"pack_config_sha256": "c" * 64, "pack_index_sha256": None, "pack_recipe_sha256": None,
+                 "pack_files_sha256": "d" * 64, "pack_files": 7}
+        patch(self, provenance=lambda c: {"bin_sha256": "f" * 64, "engine": "26.12.2", "harness": "abc",
+                                          "harness_repo": "deep-mountain", **ident})
+        argv = ["/b/26.12.2-x/mlx-serve", "--model", "/m/Pack-8bit", "--port", "8001", "--ctx-size", "262144",
+                "--prefill-chunk", "8192"]
+        b.instrument({"name": "ctl", "argv": argv, "env_all": {"A": "1", "MLX_SERVE_API_KEY": "k"}}, 128)
+        r = json.loads((out / "instrument" / "26.12.2-x.json").read_text())
+        self.assertEqual(r["pack"], {"name": "Pack-8bit", **ident})
+        self.assertEqual(r["launch"], {"flags": "--ctx-size 262144 --prefill-chunk 8192", "env": {"A": "1"}})
+        for arm, width in (("a", "8192"), ("b", "8192"), ("chunk", "128")):
+            self.assertEqual(r["kld"]["records"][arm], f"instrument/ctl.26.12.2-x.{arm}.prov.json")
+            rec = json.loads((out / r["kld"]["records"][arm]).read_text())
+            self.assertEqual((rec["pack_files_sha256"], rec["prefill_chunk"], rec["engine"], rec["release"]),
+                             ("d" * 64, width, "26.12.2-x", "26.12.2"))
+            self.assertEqual(rec["sha256"], {p: b.sha256(out / r["kld"]["captures"][arm][p]) for p in b.PARTS})
+            self.assertNotIn("MLX_SERVE_API_KEY", json.dumps(rec))
+        self.assertIsNone(b.instrument_missing(out, "26.12.2-x", ["f" * 64]))
+
+    def test_instrument_from_names_the_pack_and_launch_of_its_a_capture(self):
+        """`bench.py instrument GREEDY A B CHUNK` names the band's pack and launch from A's record (kld's
+        NAME.prov.json), and each capture's record; a capture from before kld kept one names neither."""
+        argv = ["/b/26.12.1-stock/mlx-serve"]
+        led = [{"name": "nomtp", "t": t, "cfg": {"argv": argv}, "prov": {"bin_sha256": "abc", "harness": "h"}}
+               for t in ("t1", "t2")]
+        b.LEDGER.write_text("".join(json.dumps(r) + "\n" for r in led))
+        (self.d / "outputs").mkdir()
+        (self.d / "outputs" / "nomtp.jsonl").write_text("".join(
+            json.dumps({"w": "greedy", "t": t, "text": f"a{i}", "reasoning": ""}) + "\n" for t in ("t1", "t2")
+            for i in range(6)))
+        for n, body in (("aa1", cap()), ("aa2", cap(0.0)), ("c128", cap(0.015, 8.22))):
+            for part in ("short", "long"):
+                (self.d / "kld" / f"{n}.{part}.json").write_text(body)
+        (self.d / "kld" / "c128.prov.json").write_text(json.dumps({"prefill_chunk": "128"}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            b.instrument_from(["nomtp", "aa1", "aa2", "c128"])
+        got = json.loads((self.d / "instrument" / "26.12.1-stock.json").read_text())
+        self.assertEqual((got["pack"], got["launch"]), (None, None))
+        a_argv = [argv[0], "--model", "/m/Pack-8bit", "--ctx-size", "262144"]
+        rec = {"bin_sha256": "abc", "pack_files_sha256": "d" * 64, "env_all": {"A": "1"}}
+        (self.d / "kld" / "aa1.prov.json").write_text(json.dumps({**rec, "argv": a_argv}))
+        (self.d / "kld" / "c128.prov.json").write_text(json.dumps(
+            {**rec, "argv": a_argv + ["--prefill-chunk", "128"], "prefill_chunk": "128"}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            b.instrument_from(["nomtp", "aa1", "aa2", "c128"])
+        got = json.loads((self.d / "instrument" / "26.12.1-stock.json").read_text())
+        self.assertEqual(got["pack"], {"name": "Pack-8bit", "pack_config_sha256": None, "pack_index_sha256": None,
+                                       "pack_recipe_sha256": None, "pack_files_sha256": "d" * 64, "pack_files": None})
+        self.assertEqual(got["launch"], {"flags": "--ctx-size 262144", "env": {"A": "1"}})
+        self.assertEqual(got["kld"]["records"], {"a": "kld/aa1.prov.json", "b": None, "chunk": "kld/c128.prov.json"})
 
     def test_compare_both_parts(self):
         """kldcompare scores NAME against REF, short then long; a missing run or a failed compare exits by name."""
@@ -2508,7 +2669,8 @@ class Lock(unittest.TestCase):
     def collector(self, seen, fail=None):
         """A stand-in for kldref's subprocess: each mlxlm_collect.py or test_mlxlm_collect.py command and whether
         the lock was held go to seen; the collector writes its JSON and, with --prov, its record, except where its
-        command holds fail, which fails. git answers nothing."""
+        command holds fail, which exits 1 as subprocess.run reports it: CalledProcessError with check=True, else a
+        return code that only a caller who reads it sees. git answers nothing."""
         class Sub:
             @staticmethod
             def run(c, check=False, **kw):
@@ -2516,7 +2678,9 @@ class Lock(unittest.TestCase):
                     return type("R", (), {"stdout": ""})
                 seen.append((c, b.LOCK.is_dir()))
                 if fail and fail in c:
-                    raise RuntimeError(f"{fail} failed")
+                    if check:
+                        raise subprocess.CalledProcessError(1, c)
+                    return subprocess.CompletedProcess(c, 1)
                 if "--gate" in c:
                     return
                 i = c.index(str(b.REFERENCE)) + 1
@@ -2558,7 +2722,7 @@ class Lock(unittest.TestCase):
         self.assertEqual(got[2][0], [str(b.MLXLM_PY), "-I", str(b.HERE / "test_mlxlm_collect.py"), "--gate"])
         got.clear()
         self.collector(got, fail="--gate")
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(subprocess.CalledProcessError):  # a gate run without check=True would return 1
             b.kldref()
         self.assertEqual(len(got), 1)  # no collector runs after a failed gate
         self.assertFalse(b.LOCK.exists())
@@ -2578,9 +2742,13 @@ class Lock(unittest.TestCase):
         self.assertEqual(rec["sha256"], {part: b.sha256(kld / f"release.{part}.json") for part in b.PARTS})
         self.assertFalse((kld / "release.run.json").exists())
         self.collector(got, fail=str(kld / "release.long.json"))
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(subprocess.CalledProcessError):
             b.kldref()
         self.assertEqual(sorted(p.name for p in kld.iterdir()), ["release.short.json"])
+        self.collector(got, fail=str(kld / "release.short.json"))  # each collector call stops kldref when it fails
+        with self.assertRaises(subprocess.CalledProcessError):
+            b.kldref()
+        self.assertEqual(list(kld.iterdir()), [])
 
     def run_probe(self, others=(), ac=True):
         """probe() with stand-ins for its two commands, the probe and git, and for the running servers and the power:
@@ -4278,13 +4446,16 @@ class KeepRuleEdges(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             b.noise(["control"])
         text = out.getvalue()
-        self.assertIn("left out of the entry, the same value in every run: ", text)
+        said = "left out of the entry's noise and listed as flat, the same value in every run: "
+        self.assertIn(said, text)
         self.assertIn("Keep the replaced entry's figure for", text,
                       "the paste instruction must carry its own exception: the model repos' tests want a noise row "
                       "for every metric, and the entry holds none for a metric it left out")
-        self.assertIn("greedy_med", text.split("left out of the entry, the same value in every run: ")[1])
+        self.assertIn("greedy_med", text.split(said)[1])
         entry = json.loads(next(l for l in text.splitlines() if l.startswith("{")))
         self.assertNotIn("greedy_med", entry["noise"])
+        self.assertIn("greedy_med", entry["flat"])  # so compare judges it on these rows against the loss bar
+        self.assertNotIn("depth_1", entry["flat"])
         self.assertIn("depth_1", entry["noise"])
         self.assertTrue(all(cv > 0 for cv in entry["noise"].values()))
         self.assertEqual(b.noise_problems({"source": "x", "series": [entry]}), [])
@@ -4695,6 +4866,23 @@ class GuardGaps(unittest.TestCase):
             self.assertEqual(len(flagged), 1, out)
             self.assertIn("row 3 control 2026-12-07 10:00:00", flagged[0])
             self.assertIn("in window 2026-12-07T10:00 (inferred)", flagged[0])
+
+    def test_a_flagged_line_says_the_row_is_void_not_the_key(self):
+        """A void row's FLAGGED line said "the key is void". The row is what is void; the key holds it or not
+        whatever it carries, as the line for a row that is not void says."""
+        with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
+            rows = [self.historical("control", "--ctx-size", "262144", "--warmup-full") for _ in range(2)]
+            rows[0]["flags"], rows[1]["flags"] = ["GPU_FAULT"], ["ODD:thinkdef"]
+            rows[1]["t"] = "2026-12-07 10:00:00"
+            repo = self.repo(rows=rows)
+            out = printed(b.manifest, str(repo / "bench" / "configs" / "control.json"))
+            flagged = [l for l in out.splitlines() if "FLAGGED" in l]
+            self.assertEqual(len(flagged), 2, out)
+            self.assertTrue(flagged[0].endswith("carries GPU_FAULT in window 2026-12-05T10:00 (inferred), and the row"
+                                                " is void, so no noise pooled it"), flagged[0])
+            self.assertTrue(flagged[1].endswith("and the key HOLDS IT, so it may be among the rows the noise was"
+                                                " pooled over"), flagged[1])
+            self.assertNotIn("the key is void", out)
 
     def test_a_step_that_writes_no_row_brings_no_metric_closer(self):
         with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):

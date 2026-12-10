@@ -116,13 +116,21 @@ The run also records:
   the shell and the config, never the key;
 - `env0` and `env1`: power, the full `pmset -g therm`, the load average, and
   video encoder and Time Machine use;
+- `cpu_other`: the cores that processes outside the harness used, from
+  every process's CPU time read each 5 s with `ps`, on average over the run
+  (`mean`) and over its busiest minute (`peak`), and the commands that used
+  the most CPU seconds (`top`). The harness is the step's own process, the
+  server and every process they started, told apart by pid, since `ps` and
+  `top` name a window's python `Python`, not `bench.py`. A process that
+  starts and ends between two reads is not seen;
 - `window`: the window the row ran in;
 - flags: `LOOP:`, `EMPTY:`, `BAD:` and `ODD:` (an out-of-script character)
   for a workload's output; `VIDEO_ENCODING`, `BACKUP_RUNNING`, `ON_BATTERY`;
   `IO_BUSY`, when the disks moved more than the harness's bound while the
-  requests ran (not for a config with `--prefix-cache-disk`); and `GPU_FAULT`, when macOS wrote a `gpuEvent-*.ips`
+  requests ran (not for a config with `--prefix-cache-disk`); `CPU_BUSY`,
+  when `cpu_other`'s `peak` passed the harness's bound of 1.5 cores; and `GPU_FAULT`, when macOS wrote a `gpuEvent-*.ips`
   report under `/Library/Logs/DiagnosticReports` after the run started. A
-  failed read of either leaves it unknown, not clear. The last five void
+  failed read of the disks, the processes or the reports leaves its flag unknown, not clear. The last six void
   the row: `compare` and `noise` leave it out.
 
 A step refuses to start on battery, or while the load average stays over 4
@@ -200,7 +208,16 @@ capture in each:
 
 `instrument GREEDY A B CHUNK` makes the same check from captures already
 taken and GREEDY's ledger runs. It writes `instrument/BUILD.json` in the
-results home, which lists the binary's SHA-256. A row's build must have a
+results home, which lists the binary's SHA-256 and names the pack (`pack`:
+its folder and identity) and the launch (`launch`: its flags as a series key
+names them, and its environment) the band was measured on, from a's record.
+Each capture has a record beside it (`kld.records`), the one `kld:`
+writes as `NAME.prov.json`: what ran (binary, pack, commits), its command,
+launch and environment; the step's own also hold each part's SHA-256, as
+`kldref`'s `release.prov.json` does. The step writes
+`instrument/NAME.BUILD.ARM.prov.json`; from captures already
+taken, each capture's own `kld/NAME.prov.json` is its record, and a capture
+from before `kld:` kept one leaves `pack` and `launch` null. A row's build must have a
 complete file that lists the row's `bin_sha256`. Without a file for each
 arm's build, `compare` prints its lines for reading and ends `VERDICT
 NONE: a build has no instrument check`. Run `instrument:` once for each
@@ -296,7 +313,8 @@ out, above`. A metric is left out when:
   order: a prefill-only run times prefill first, a full panel after its
   decode workloads, so the two are different setups), its panel effort and
   its harness commit (none while the harness was dirty). A key names some
-  of those; a dimension it leaves out matches any row. A row that no series
+  of those; a dimension it leaves out matches any row. A series that lists
+  the metric as `flat` holds it too, at a figure of 0 (below). A row that no series
   holding the metric holds reads `NOISE OUT OF SERIES`, one that two hold
   `NOISE IN TWO SERIES`, and an arm whose rows lie in two series
   `NOISE SPLIT`; none of them is judged. Outside a key, the line names the first dimension that fails,
@@ -400,14 +418,14 @@ do it when you plan the window), or *(not yet)*.
 | `serve()` stops at once on an HTTP 4xx or a malformed reply, retries only a refused, reset or dropped connection, a timeout, or a 5xx, and leaves no server running whatever ends its wait | done |
 | Require the API key from loopback too, and check the server refuses a request without it | done |
 | A request fails on a stream error event, a missing `finish_reason` or a finish of `error` | done |
-| Refuse to run on battery, or over a load average of 4 after 10 minutes' wait. Flag a run when a video encoder or Time Machine was busy, when the disks were busy, or when macOS reported a GPU fault | done |
+| Refuse to run on battery, or over a load average of 4 after 10 minutes' wait. Flag a run when a video encoder or Time Machine was busy, when the disks were busy, when processes outside the harness used the CPU, or when macOS reported a GPU fault | done |
 | Fail a step whose server log shows the drafter did not load or did not draft | done |
 | Count tokens with the pack's tokenizer, not the server's count | done |
 | A unique nonce opens each prefill, follow-up, depth, long-session, needle and growth prompt, so no cache hits | done |
 | Score each workload as the median of its prompts, and as total tokens over total time | done |
 | Warm up with one unscored full panel. The first scored run read prompts slower in 9 of 10 windows on Inkling 2 Mini | done: `bench.py check` puts `warm:` of the first speed run's config first, unless a step already warms |
 | Alternate the control and the candidate (A B A B), with the runs an arm from `bench.py plan EFFECT WORKLOAD...` | by hand |
-| Apply the keep rule above, leaving out a run flagged `BACKUP_RUNNING`, `VIDEO_ENCODING`, `ON_BATTERY`, `IO_BUSY` or `GPU_FAULT`, or started over the load bound | done: `bench.py compare` |
+| Apply the keep rule above, leaving out a run flagged `BACKUP_RUNNING`, `VIDEO_ENCODING`, `ON_BATTERY`, `IO_BUSY`, `CPU_BUSY` or `GPU_FAULT`, or started over the load bound | done: `bench.py compare` |
 | Judge only with noise of the rows' own series, from 2 windows or more, with nothing beside its runs | done: `bench/noise.json` |
 | A verdict on every gate row, and a `PASS`, `FAIL` or `SKIP` line for each gate | done |
 | The edit check takes exactly one code block equal to the expected file | done |
@@ -512,12 +530,13 @@ it does not know or a value of the wrong type. Paths may start with `~`.
 {"source": "...", "series": [
   {"key": {"model": ["..."], "release": ["..."], "build": ["..."], "panel": ["..."], "effort": ["..."],
            "harness": ["..."], "harness_also": ["..."]},
-   "noise": {"greedy_med": 0.018},
+   "noise": {"greedy_med": 0.018}, "flat": ["p30k_med"],
    "windows": ["..."], "source": "...", "confound": null}]}
 ```
 
 Each entry is one series: the `key` its rows share, each metric's noise as a
-fraction of its mean, the windows it was measured over, where it comes from,
+fraction of its mean, optionally the metrics that read one value in every
+run (`flat`), the windows it was measured over, where it comes from,
 and a `confound` (anything that ran beside those runs) or `null`. A key
 names `release` or `build`, and leaves out any dimension that should match
 every row. Paste a `launch` as `bench.py noise` printed it: a launch
@@ -533,12 +552,15 @@ keys that could share a row; `effort` and `harness` never separate keys,
 since an effort word reads through the settings and a harness holds by
 descent. `bench.py noise` prints
 an entry to paste in. A metric that read the same value in every run is
-left out of that entry, with a line saying so: a noise of 0 is what
-`check` refuses, and an MDE of 0 floors no interval. `compare` then judges
-that metric against the loss bar and counts no gain on it. The model
-repos' tests want a noise row for every metric, so carry such a metric's
-earlier figure in another series rather than leaving it with none. Measure
-the noise again when the control setup changes.
+left out of that entry's `noise` and listed in its `flat`, with a line saying
+so: a noise of 0 is what `check` refuses, and an MDE of 0 floors no
+interval. On a row the entry holds, `compare` then judges that metric
+against the loss bar, at a figure of 0 for that arm, and counts no gain on
+it. A series holds a metric it lists as flat as it holds one it has a
+noise for: two such series need keys no row can share. The model repos'
+tests want a noise row for every metric, so when no other series holds such
+a metric, carry its earlier figure in a series whose key holds none of the
+entry's rows. Measure the noise again when the control setup changes.
 
 ## A config
 
@@ -642,6 +664,35 @@ running: once that pid is gone, run `python3 deep-mountain/bench/bench.py
 stop` in that model repo, `rm -r ~/.mlx-serve/window.lock`, and start
 production with `launchctl bootstrap gui/$(id -u)
 ~/Library/LaunchAgents/com.llmserver.mlx-serve.plist`.
+
+## A soak
+
+`soak.py` loads a running server the way its clients do, for a request
+budget, and logs what goes wrong. It needs the server up and the lock held,
+as a study outside a window does (above):
+
+```sh
+BENCH_LOCK_HELD=1 python3 deep-mountain/bench/bench.py serve CONFIG
+python3 deep-mountain/bench/soak.py --config NAME --captures DIR --out FILE \
+    --worker pi=MODEL_A --worker opencode=MODEL_A --worker pi=MODEL_B [--requests 1100] [--minutes 300]
+BENCH_LOCK_HELD=1 python3 deep-mountain/bench/bench.py stop
+```
+
+Each `--worker CLIENT=MODEL` replays one client's captured requests
+(`DIR/cap-pi/` and `DIR/cap-oc/`, one `{"body": ...}` JSON a request, kept
+in the results home since they name local paths) against one model id, so
+each model a shared server serves gets its own traffic. Every id must be
+one `/v1/models` lists, as `switch` requires. A worker keeps two
+conversations open, answers tool calls read-only over `--proj` (the model
+repo), and opens one session of about 110K tokens of the gate corpus
+partway through. The soak stops at the budget, at `--minutes`, or when the
+server dies. `--out` gets a row a request (the model that answered, timings,
+cache reuse, malformed tool calls, out-of-script characters, looping text,
+errors and hangs) and a row for each new `gpuEvent` report, error line in
+`logs/NAME.log` and death of the server `bench.py serve` started; memory
+peaks, swap writes and other processes' CPU every 10 minutes and over the
+run; and last, one line per model and client. `--base URL` soaks another
+server, such as a stub, with no process or log to watch.
 
 ## Watching the sources
 
