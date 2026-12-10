@@ -141,12 +141,16 @@ The run also records:
   the row: `compare` and `noise` leave it out.
 
 A row can be void for a reason no flag records, such as a reviewer's disk
-reads beside it: `bench.py exclude ROW... WHY` appends a line for each to
-`ledger.excluded.jsonl` beside the ledger, naming the row by its name and
-time, and `compare`, `noise`, `instrument` and `manifest` then read it as
-void (`excluded: WHY`), whether it is selected by line or by name. The
-ledger itself is never rewritten, so a window writing rows meanwhile loses
-none. To take an exclusion back, delete its line.
+reads beside it: `bench.py exclude [--ledger FILE] ROW... WHY` appends a
+line for each to `ledger.excluded.jsonl` beside the ledger, naming the row
+by its name and time. `compare`, `noise`, `instrument`, `manifest` and
+`scripts/check-default-model.py` then read it as void (`excluded: WHY`),
+whether it is selected by line or by name, and `show` marks it. The ledger
+itself is never rewritten, so a window writing rows meanwhile loses none.
+To take an exclusion back, delete its line; a line that is not an
+exclusion stops every reader until it is fixed, since skipping it would put
+a row back unseen. A series measured before the exclusion still holds the
+row in its figure until it is measured again.
 
 A step refuses to start on battery, or while the load average stays over 4
 for 10 minutes, or while another process runs MLX for 10 minutes: one that
@@ -447,7 +451,7 @@ do it when you plan the window), or *(not yet)*.
 | A unique nonce opens each prefill, follow-up, depth, long-session, needle and growth prompt, so no cache hits | done |
 | Score each workload as the median of its prompts, and as total tokens over total time | done |
 | Warm up with one unscored full panel. The first scored run read prompts slower in 9 of 10 windows on Inkling 2 Mini | done: `bench.py check` puts `warm:` of the first speed run's config first, unless a step already warms |
-| Alternate the control and the candidate (A B A B), with the runs an arm from `bench.py plan EFFECT WORKLOAD...`, which gives each series its own count | by hand |
+| Alternate the control and the candidate (A B A B), with the runs an arm from `bench.py plan EFFECT WORKLOAD...`, which gives each series its own count: an arm needs the most runs of the series its rows lie in | by hand |
 | Apply the keep rule above, leaving out a run flagged `BACKUP_RUNNING`, `VIDEO_ENCODING`, `ON_BATTERY`, `IO_BUSY`, `CPU_BUSY`, `GPU_SHARED` or `GPU_FAULT`, or started over the load bound | done: `bench.py compare` |
 | Judge only with noise of the rows' own series, from 2 windows or more, with nothing beside its runs | done: `bench/noise.json` |
 | A verdict on every gate row, and a `PASS`, `FAIL` or `SKIP` line for each gate | done |

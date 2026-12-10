@@ -4053,16 +4053,24 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
         plan gives each series its own count, as noise.json numbers them."""
         noise = inkling_noise()
         noise["series"][1]["noise"]["think_med"] = 0.25  # an outlier-widened figure in the second series
+        del noise["series"][0]["noise"]["depth_0"]
+        noise["series"][0]["flat"] = ["depth_0"]
         use(inkling_settings(), noise)
         out = printed(b.plan, "3%", "greedy_med", "think_med")
         n0, n1 = b.runs_for([0.02] * 2, 0.03), b.runs_for([0.25] * 2, 0.03)
         self.assertLess(n0, n1)
         self.assertRegex(out, rf"\ngreedy_med .*  series 0\n")
         self.assertRegex(out, rf"\nthink_med .*  series 1\n")
-        self.assertIn(f"\nseries 0: {n0} runs an arm, alternated, plus the warm-up: {2 * n0 + 1} full panels", out)
-        self.assertIn(f"\nseries 1: {n1} runs an arm, alternated, plus the warm-up: {2 * n1 + 1} full panels", out)
+        self.assertIn(f"\nseries 0: {n0} runs an arm, {2 * n0 + 1} full panels, about", out)
+        self.assertIn(f"\nseries 1: {n1} runs an arm, {2 * n1 + 1} full panels, about", out)
+        last = out.splitlines()[-1]  # a full panel may lie in both, as when series split the metrics
+        self.assertTrue(last.startswith("an arm needs the most runs of the series its rows lie in"), last)
+        self.assertIn(f"in all of these, {n1} runs an arm, alternated, plus the warm-up: {2 * n1 + 1} full panels", last)
         out = printed(b.plan, "3%", "greedy_med")  # one series: one count, unnamed, as before
         self.assertTrue(out.splitlines()[-1].startswith(f"{n0} runs an arm"), out)
+        out = printed(b.plan, "3%", "depth_0")  # held as flat: a line, no runs to size
+        self.assertIn("depth_0             flat  judged against the loss bar, sizes no runs", out)
+        self.assertEqual(len(out.splitlines()), 2, out)
 
     def test_an_excluded_row_stays_out_when_selected_by_name(self):
         """A row left out for a reason no flag records (a reviewer's disk reads beside it) is recorded beside the
@@ -4093,6 +4101,19 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
         r = bench_cli("exclude", "9", why, env=repo_env())
         self.assertEqual(r.returncode, 1)
         self.assertIn("no ledger row 9", r.stderr)
+        self.assertIn(f"EXCLUDED: {why}", printed(b.show).splitlines()[1])  # where line numbers are read
+        other = b.OUT / "other.jsonl"
+        other.write_text(b.LEDGER.read_text())
+        printed(b.exclude, "--ledger", str(other), "1", "beside a build")
+        self.assertEqual([e["row"] for e in map(json.loads, b.excluded_file(other).read_text().splitlines())], [1])
+        self.assertEqual(len(b.excluded_file(b.LEDGER).read_text().splitlines()), 2)
+        side = b.excluded_file(b.LEDGER)
+        side.write_text(side.read_text() + "\n")  # a line deleted by hand, leaving it blank
+        self.assertEqual(len(printed(b.select, "control").splitlines()), 3)
+        side.write_text(side.read_text() + "{not json\n")
+        with self.assertRaises(SystemExit) as e:  # refused, not skipped: skipped, it would put a row back unseen
+            b.select(["control"])
+        self.assertIn("line 4 is not an exclusion", str(e.exception))
 
     def test_plan(self):
         r = bench_cli("plan", "3%", "thinkdef", "edit_chars_med", env=repo_env())
