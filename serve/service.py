@@ -1,0 +1,596 @@
+#!/usr/bin/env python3
+"""The mlx-serve service: one LaunchAgent that serves every model serve.json lists, each from its recipe.
+
+serve.json holds the choices that are the machine's, not a recipe's: the build, how the recipes' environment applies,
+the process-wide flags the recipes disagree on, the default model, and for each model its recipe and pack. Each
+recipe is read from its model repo on GitHub at the tag recipes.json names, or at the default branch while it names
+none. Standard library only.
+
+  python3 serve/service.py check                       serve.json against recipes.json; reads nothing else
+  python3 serve/service.py paths --home DIR            the service's paths and names, as sh assignments
+  python3 serve/service.py plan --home DIR             what render would install, as JSON; reads the recipes
+  python3 serve/service.py render --home DIR --endpoint URL
+                                                       install it under DIR; one `KIND PATH` line a changed file
+  python3 serve/service.py installed --home DIR        the installed files against the plan render recorded
+  python3 serve/service.py facts --home DIR            the recorded plan's facts verify.sh checks, as sh assignments
+  python3 serve/service.py listed                      /v1/models's JSON on stdin as verify compares it with facts
+  python3 serve/service.py stamp --home DIR            the installed server's state, which install.sh saves at a start
+
+render's KIND is server (the LaunchAgent, its packs and model-settings.json: a change needs a restart), health (the
+health check), client (the client configs) or record (launch.json). DEEP_MOUNTAIN_GIT_BASE replaces
+https://github.com as where the model repos are read, for tests.
+"""
+import argparse, hashlib, importlib.util, json, os, plistlib, re, shlex, subprocess, sys
+from pathlib import Path
+
+SERVE = Path(__file__).resolve().parent
+ROOT = SERVE.parent
+SERVE_JSON = SERVE / "serve.json"
+REGISTRY = ROOT / "recipes.json"
+HEALTH_SRC = SERVE / "config" / "mlx-serve-health.sh"
+
+LABEL = "com.llmserver.mlx-serve"
+HEALTH_LABEL = "com.llmserver.mlx-serve-health"
+HOST, PORT = "127.0.0.1", 8000  # tailscale serve proxies to this; bench/window.sh restores production on it
+KEY_ENV = "MLX_SERVE_API_KEY"  # the key reaches mlx-serve in this variable, read from the key file at each start
+CLIENT_KEY = "~/.config/llm-server/api-key"  # where a client keeps the key
+OUTPUT_TOKENS = 32768  # a client's output limit; it counts thinking
+HEALTH_EVERY_S = 60
+# Flags serve/ sets itself: a recipe never holds the first eight (schema/recipe.v1.json), and launchd keeps the log.
+OWNED = ("--model", "--model-dir", "--host", "--port", "--api-key", "--api-key-env", "--api-key-file",
+         "--api-key-strict", "--log-file")
+# A recipe's environment that mlx-serve can take per model, from model-settings.json (Inkling repo's
+# patches/per-model-buffer-limits.patch), and the setting each becomes.
+PER_MODEL = {"MLX_MAX_OPS_PER_BUFFER": "max_ops_per_buffer", "MLX_MAX_MB_PER_BUFFER": "max_mb_per_buffer"}
+PI_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")  # a served folder's name, which mlx-serve lists as the id
+PACK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$")  # under ~/.mlx-serve/models
+BUILD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # a folder under ~/.mlx-serve/builds
+# The shell that starts mlx-serve: the key comes from the file named after it, and an empty one stops the start,
+# since mlx-serve would serve without a key.
+KEY_SH = (f'{KEY_ENV}=$(head -1 "$0") && [ -n "${KEY_ENV}" ] || exit 1; export {KEY_ENV}; exec "$@"')
+
+
+class Problems(Exception):
+    """Every reason the service cannot be rendered, one a line."""
+
+
+def paths(home):
+    """Where the service lives under the user's home."""
+    h = Path(home)
+    state = h / ".deep-mountain" / "serve"
+    logs = h / "Library" / "Logs" / "llm-server"
+    return {"key_file": h / ".config" / "llm-server" / "api-key",
+            "plist": h / "Library" / "LaunchAgents" / f"{LABEL}.plist",
+            "health_plist": h / "Library" / "LaunchAgents" / f"{HEALTH_LABEL}.plist",
+            "log": logs / "mlx-serve.log", "health_log": logs / "mlx-serve-health.log",
+            "models": h / ".mlx-serve" / "models", "builds": h / ".mlx-serve" / "builds",
+            # The packs served, one link each, named for the id clients see: --model-dir lists only these.
+            "served": h / ".mlx-serve" / "served",
+            "settings": h / ".mlx-serve" / "model-settings.json",
+            "lock": h / ".mlx-serve" / "window.lock",
+            "state": state, "launch": state / "launch.json", "health_sh": state / "mlx-serve-health.sh",
+            "clients": state / "clients", "recipes": state / "recipes",
+            # The server's state at its last good start (server_stamp), which install.sh writes.
+            "started": state / "started"}
+
+
+# --- serve.json -------------------------------------------------------------------------------------------------
+def check_serve(serve, registry):
+    """What is wrong with serve.json's shape, against recipes.json: a list of messages."""
+    errs = []
+    if not isinstance(serve, dict) or serve.get("schema") != "deep-mountain/serve/v1":
+        return ["serve.json: schema must be deep-mountain/serve/v1"]
+    known = {"schema", "build", "env", "args", "default", "models"}
+    errs += [f"serve.json: unknown field {k}" for k in sorted(set(serve) - known)]
+    if not isinstance(serve.get("build"), str) or not BUILD.match(serve["build"]):
+        errs.append("serve.json: build is the name of a folder under ~/.mlx-serve/builds")
+    if serve.get("env") not in ENV_MODES:
+        errs.append(f"serve.json: env is one of {', '.join(ENV_MODES)}")
+    args = serve.get("args")
+    if not isinstance(args, dict):
+        errs.append("serve.json: args is an object of flags")
+        args = {}
+    for f, v in args.items():
+        if not re.match(r"^--[a-z0-9][a-z0-9-]*$", f) or f in OWNED:
+            errs.append(f"serve.json: args names {f}, which is no flag a recipe can hold")
+        if v is not None and not isinstance(v, str):
+            errs.append(f"serve.json: args {f} is a string, or null for a bare flag")
+    models = serve.get("models")
+    if not isinstance(models, dict) or not models:
+        return errs + ["serve.json: models lists at least one model"]
+    recipes = (registry or {}).get("recipes") or {}
+    for i, m in models.items():
+        where = f"serve.json: models {i}"
+        if not ID.match(i) or i == "mlx-serve":
+            errs.append(f"{where}: an id is letters, digits, '.', '_' and '-'")
+        if not isinstance(m, dict):
+            errs.append(f"{where}: must be an object")
+            continue
+        errs += [f"{where}: unknown field {k}" for k in sorted(set(m) - {"recipe", "pack", "name", "input", "thinking"})]
+        if m.get("recipe") not in recipes:
+            errs.append(f"{where}: recipe {m.get('recipe')!r} is not in recipes.json ({', '.join(recipes)})")
+        if not isinstance(m.get("pack"), str) or not PACK.match(m["pack"]):
+            errs.append(f"{where}: pack is a folder under ~/.mlx-serve/models, as ORG/NAME or NAME")
+        if not isinstance(m.get("name"), str) or not m["name"]:
+            errs.append(f"{where}: name is what a client shows")
+        if not isinstance(m.get("input"), list) or "text" not in m["input"] \
+                or not all(x in ("text", "image") for x in m["input"]):
+            errs.append(f"{where}: input lists text, and image if the model reads images")
+        t = m.get("thinking")
+        if not isinstance(t, dict) or "high" not in t \
+                or not all(k in PI_LEVELS and isinstance(v, str) and v for k, v in t.items()):
+            errs.append(f"{where}: thinking maps pi's levels ({', '.join(PI_LEVELS)}) to the model's effort words, "
+                        "high among them, the clients' default")
+    packs = [m.get("pack") for m in models.values() if isinstance(m, dict)]
+    errs += [f"serve.json: two models serve pack {x}, which mlx-serve would list once" for x in
+             sorted({x for x in packs if packs.count(x) > 1 and isinstance(x, str)})]
+    if serve.get("default") not in models:
+        errs.append(f"serve.json: default {serve.get('default')!r} is not one of models")
+    return errs
+
+
+# --- recipes ----------------------------------------------------------------------------------------------------
+def recipe_check():
+    """scripts/check-recipe.py, as a module."""
+    spec = importlib.util.spec_from_file_location("check_recipe", ROOT / "scripts" / "check-recipe.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def fetch_recipe(name, entry, cache):
+    """recipe.json of the model repo recipes.json names, at its tag, or at the default branch while it names none,
+    read through a bare cache. Returns the recipe, the ref read and its commit."""
+    base = os.environ.get("DEEP_MOUNTAIN_GIT_BASE", "https://github.com").rstrip("/")
+    url, ref = f"{base}/{entry['repo']}.git", f"refs/tags/{entry['tag']}" if entry.get("tag") else "HEAD"
+    git = ["git", "-C", str(cache)]
+    try:
+        if not (cache / "HEAD").is_file():
+            cache.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "-q", "--bare", str(cache)], check=True, capture_output=True)
+        subprocess.run(git + ["fetch", "-q", "--depth", "1", url, ref], check=True, capture_output=True, text=True)
+        commit = subprocess.run(git + ["rev-parse", "FETCH_HEAD^{commit}"], check=True, capture_output=True,
+                                text=True).stdout.strip()
+        text = subprocess.run(git + ["show", f"{commit}:recipe.json"], check=True, capture_output=True,
+                              text=True).stdout
+    except subprocess.CalledProcessError as e:
+        raise Problems(f"{name}: could not read recipe.json from {url} at {ref}: "
+                       f"{(e.stderr or '').strip().splitlines()[-1:] or e}") from None
+    try:
+        recipe = json.loads(text)
+    except ValueError as e:
+        raise Problems(f"{name}: recipe.json at {commit[:12]} is not JSON: {e}") from None
+    return recipe, ref, commit
+
+
+# --- the plan ---------------------------------------------------------------------------------------------------
+ABSENT = object()
+
+
+def merge_args(recipes, settled):
+    """The process-wide flags: each recipe's launch.args, where all agree (a flag one recipe leaves out disagrees
+    with one that sets it), and serve.json's args over them. The flags serve/ owns are its own."""
+    out, errs = {}, []
+    flags = sorted(set(settled).union(*(r["launch"]["args"] for r in recipes.values())) - set(OWNED))
+    for f in flags:
+        if f in settled:
+            out[f] = settled[f]
+            continue
+        got = {n: r["launch"]["args"].get(f, ABSENT) for n, r in recipes.items()}
+        if len({json.dumps(v) if v is not ABSENT else "" for v in got.values()}) > 1:
+            said = ", ".join(f"{n} {'leaves it out' if v is ABSENT else 'bare' if v is None else v}"
+                             for n, v in sorted(got.items()))
+            errs.append(f"the recipes disagree on {f} ({said}): settle it in serve.json args")
+        else:
+            out[f] = next(iter(got.values()))
+    return out, errs
+
+
+def env_none(recipes):
+    """(a): no recipe's environment applies."""
+    return {}, {n: {} for n in recipes}, []
+
+
+def env_process(recipes):
+    """(b): every recipe's environment, for the whole process; a variable two recipes set differently is an error."""
+    env, errs = {}, []
+    for n, r in sorted(recipes.items()):
+        for k, v in r["launch"]["env"].items():
+            if k in env and env[k] != v:
+                errs.append(f"the recipes set {k} to {env[k]} and {v}: one process cannot hold both")
+            env.setdefault(k, v)
+    return env, {n: {} for n in recipes}, errs
+
+
+def env_per_model(recipes):
+    """(c): each recipe's MLX command-buffer limits as its own model's settings; the process sets none. Needs a build
+    with the per-model buffer-limits patch."""
+    per, errs = {}, []
+    for n, r in sorted(recipes.items()):
+        per[n] = {}
+        for k, v in r["launch"]["env"].items():
+            if k not in PER_MODEL:
+                errs.append(f"{n} sets {k}, which mlx-serve cannot take per model")
+            elif not re.fullmatch(r"[1-9][0-9]{0,9}", v) or int(v) > 2**31 - 1:
+                errs.append(f"{n} sets {k} to {v}, not an integer from 1 to 2147483647")
+            else:
+                per[n][PER_MODEL[k]] = int(v)
+    return {}, per, errs
+
+
+ENV_MODES = {"none": env_none, "process": env_process, "per-model": env_per_model}
+
+
+def ram_gb():
+    """This Mac's memory in GB, or None off macOS."""
+    if sys.platform != "darwin":
+        return None
+    return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout) / 2**30
+
+
+def pack_stamp(pack):
+    """The pack as made: the name, size and modification time of each file in its folder, hashed. A pack made
+    again in place, as a reconversion moves a new folder over the old one, changes it; nothing reads the weights."""
+    h = hashlib.sha256()
+    for e in sorted(pack.iterdir()) if pack.is_dir() else []:
+        if e.name.startswith("."):
+            continue  # stamps and caches beside the pack
+        try:
+            st = e.stat()
+        except OSError:
+            continue  # a link to nothing, such as a drafter not yet downloaded
+        h.update(f"{e.name}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()[:16]
+
+
+def plan(serve, registry, home):
+    """What render installs, from serve.json and each model's recipe. Raises Problems with every reason it cannot."""
+    errs = check_serve(serve, registry)
+    if errs:
+        raise Problems("\n".join(errs))
+    p = paths(home)
+    check = recipe_check()
+    names = sorted({m["recipe"] for m in serve["models"].values()})
+    recipes, read = {}, {}
+    for n in names:
+        entry = registry["recipes"][n]
+        recipe, ref, commit = fetch_recipe(n, entry, p["recipes"] / f"{n}.git")
+        bad = check.check(recipe)
+        if bad:
+            errs += [f"{n} at {commit[:12]}: {b}" for b in bad]
+            continue
+        if recipe["model"] != n:
+            errs.append(f"{n} at {commit[:12]}: its recipe is {recipe['model']}'s")
+        if recipe.get("withdrawn"):
+            errs.append(f"{n} at {commit[:12]}: withdrawn ({recipe['withdrawn'].get('reason')})")
+        recipes[n] = recipe
+        read[n] = {"repo": entry["repo"], "ref": ref, "commit": commit, "launch_sha256": recipe["launch_sha256"]}
+    if errs:
+        raise Problems("\n".join(errs))
+    args, more = merge_args(recipes, serve["args"])
+    env, per, env_errs = ENV_MODES[serve["env"]](recipes)
+    errs += more + env_errs
+    build = p["builds"] / serve["build"] / "mlx-serve"
+    version = None
+    if not os.access(build, os.X_OK):
+        errs.append(f"no build {serve['build']}: {build} is missing. Build it with sh deep-mountain/bench/build.sh "
+                    "from the model repo whose engine it is")
+    else:
+        out = subprocess.run([str(build), "--version"], capture_output=True, text=True).stdout.split("\n", 1)[0]
+        version = out.split()[1] if out.startswith("mlx-serve ") and len(out.split()) > 1 else None
+        if version is None:
+            errs.append(f"{build} --version printed {out!r}, not mlx-serve's version line")
+    ram = ram_gb()
+    models = {}
+    for i in [serve["default"]] + sorted(set(serve["models"]) - {serve["default"]}):
+        m = serve["models"][i]
+        pack = p["models"] / m["pack"]
+        if not (pack / "config.json").is_file():
+            errs.append(f"{i}: no pack at {pack} (no config.json): make it as the {m['recipe']} repo says")
+        need = recipes[m["recipe"]]["machine"]["memory_gb"]
+        if ram is not None and ram + 0.5 < need:
+            errs.append(f"{i}: {m['recipe']}'s recipe was measured on {need} GB; this Mac has {ram:.0f} GB")
+        models[i] = {"recipe": m["recipe"], "pack": str(pack), "settings": per[m["recipe"]],
+                     "stamp": pack_stamp(pack)}
+    if errs:
+        raise Problems("\n".join(errs))
+    ctx = args.get("--ctx-size")
+    if not (ctx or "").isdigit():
+        errs.append(f"the process-wide flags give --ctx-size {ctx!r}, not a number of tokens, which clients need")
+    if errs:
+        raise Problems("\n".join(errs))
+    return {"schema": "deep-mountain/serve-launch/v1", "recipes": read, "build": str(build), "version": version,
+            "args": args, "settled": sorted(serve["args"]), "env_mode": serve["env"], "env": env,
+            "default": serve["default"], "models": models,
+            "ctx": int(ctx),
+            "clients": {i: {k: serve["models"][i][k] for k in ("name", "input", "thinking")} for i in models}}
+
+
+# --- what render installs ---------------------------------------------------------------------------------------
+def argv(pl, p):
+    """mlx-serve's command line: the build, what serve/ owns, then the process-wide flags in name order."""
+    out = [pl["build"], "--model", str(p["served"] / pl["default"]), "--model-dir", str(p["served"]),
+           "--host", HOST, "--port", str(PORT), "--api-key-env", KEY_ENV, "--api-key-strict", "--log-file", "off"]
+    for f, v in sorted(pl["args"].items()):
+        out += [f] if v is None else [f, v]
+    return out
+
+
+def server_plist(pl, p):
+    job = {"Label": LABEL, "ProgramArguments": ["/bin/sh", "-c", KEY_SH, str(p["key_file"]), *argv(pl, p)],
+           "RunAtLoad": True,
+           # A crash restarts it; a stop does not. A lost GPU context does not end the process: the health check
+           # restarts it then.
+           "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30,
+           # Unset, launchd applies light resource limits that throttle CPU and I/O (man launchd.plist).
+           "ProcessType": "Interactive", "Umask": 0o077,
+           "StandardOutPath": str(p["log"]), "StandardErrorPath": str(p["log"])}
+    if pl["env"]:
+        job["EnvironmentVariables"] = dict(sorted(pl["env"].items()))
+    return plistlib.dumps(job, sort_keys=True)
+
+
+def health_plist(p):
+    return plistlib.dumps({"Label": HEALTH_LABEL,
+                           "ProgramArguments": ["/bin/sh", str(p["health_sh"]), LABEL, str(PORT), str(p["lock"])],
+                           "StartInterval": HEALTH_EVERY_S, "ProcessType": "Background",
+                           "StandardOutPath": str(p["health_log"]), "StandardErrorPath": str(p["health_log"])},
+                          sort_keys=True)
+
+
+def served_settings(pl, p):
+    """Each served link's entry: the plan's settings, {} for none. mlx-serve looks a model up by its own path, then
+    by its real path, so without an entry of its own a served pack would take one keyed by the pack's real path,
+    such as a bench step's or the mlx-serve app's."""
+    return {str(p["served"] / i): m["settings"] for i, m in pl["models"].items()}
+
+
+def settings_file(pl, p, current):
+    """model-settings.json: what the file holds for packs outside the served folder kept, the served links' entries
+    the plan's."""
+    served = str(p["served"]).rstrip("/") + "/"
+    out = {k: v for k, v in current.items() if not (k.rstrip("/") + "/").startswith(served)}
+    out.update(served_settings(pl, p))
+    return out
+
+
+def efforts(thinking):
+    """The model's effort words, in pi's level order, once each."""
+    return list(dict.fromkeys(thinking[k] for k in PI_LEVELS if k in thinking))
+
+
+def client_files(pl, endpoint):
+    """The client configs, which name the key file and never hold the key."""
+    base, ctx, ids = f"{endpoint.rstrip('/')}/v1", pl["ctx"], list(pl["models"])
+    c = pl["clients"]
+    pi_models = {"$schema": "https://pi.dev/schemas/models.schema.json", "providers": {"tailnet": {
+        "name": "LLM server", "baseUrl": base, "api": "openai-completions", "apiKey": f"!cat {CLIENT_KEY}",
+        "compat": {"thinkingFormat": "openai", "supportsReasoningEffort": True, "maxTokensField": "max_tokens"},
+        "models": [{"id": i, "name": c[i]["name"], "reasoning": True, "input": c[i]["input"], "contextWindow": ctx,
+                    "maxTokens": OUTPUT_TOKENS, "thinkingLevelMap": c[i]["thinking"]} for i in ids]}}}
+    pi_settings = {"defaultProvider": "tailnet", "defaultModel": pl["default"], "defaultThinkingLevel": "high",
+                   "enabledModels": ["tailnet/*"]}
+    default = f"tailnet/{pl['default']}"
+    opencode = {"$schema": "https://opencode.ai/config.json", "model": default, "providers": {"tailnet": {
+        "name": "LLM server", "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {"baseURL": base, "apiKey": f"{{file:{CLIENT_KEY}}}", "chunkTimeout": 3600000},
+        "models": {i: {"name": c[i]["name"], "capabilities": {"reasoning": {"supported": True,
+                                                                           "effort": efforts(c[i]["thinking"])}},
+                       "limit": {"context": ctx, "input": ctx - OUTPUT_TOKENS, "output": OUTPUT_TOKENS}}
+                   for i in ids}}},
+        "agents": {a: {"model": default} for a in ("title", "summary", "compaction")}}
+    env = (f"# Any OpenAI-compatible client. The key stays in {CLIENT_KEY}: export it into a variable the client\n"
+           f"# reads, such as OPENAI_API_KEY=\"$(cat {CLIENT_KEY})\", and never write it here.\n"
+           f"OPENAI_BASE_URL={base}\nOPENAI_MODEL={pl['default']}\n# Models: {' '.join(ids)}\n")
+    dump = lambda o: (json.dumps(o, indent=2) + "\n").encode()
+    return {"pi-models.json": dump(pi_models), "pi-settings.json": dump(pi_settings),
+            "opencode.json": dump(opencode), "openai.env": env.encode()}
+
+
+def record(pl, endpoint):
+    return (json.dumps({**pl, "endpoint": endpoint}, indent=2) + "\n").encode()  # in plan order: the default first
+
+
+def put(path, data, mode, kind, changed):
+    """Writes data to path atomically, unless it already holds it with mode."""
+    if path.is_file() and not path.is_symlink() and path.read_bytes() == data and path.stat().st_mode & 0o777 == mode:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_bytes(data)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    changed.append(f"{kind} {path}")
+
+
+def read_settings(p):
+    """model-settings.json as it stands: {} when there is none. A file that is not a JSON object stops render,
+    which would otherwise drop what another tool wrote there."""
+    f = p["settings"]
+    if not f.exists():
+        return {}
+    try:
+        cur = json.loads(f.read_text())
+    except ValueError as e:
+        raise Problems(f"{f} is not JSON ({e}): fix or move it, then run again") from None
+    if not isinstance(cur, dict):
+        raise Problems(f"{f} is not a JSON object: fix or move it, then run again")
+    return cur
+
+
+def link_served(pl, p, changed):
+    """One link a served model in the served folder, to its pack; a link no model names goes. Anything else there
+    stops render."""
+    d = p["served"]
+    d.mkdir(parents=True, exist_ok=True)
+    for e in d.glob(".*.tmp.*"):  # a link an interrupted render left
+        if e.is_symlink():
+            e.unlink()
+    entries = [e for e in sorted(d.iterdir()) if not e.name.startswith(".")]  # mlx-serve skips dotfiles
+    for e in entries:  # all checked before anything changes
+        if not e.is_symlink():
+            raise Problems(f"{e} is not a link: the served folder holds only serve/'s links. Move it away")
+    for e in entries:
+        if e.name not in pl["models"]:
+            e.unlink()
+            changed.append(f"server {e}")
+    for i, m in pl["models"].items():
+        e = d / i
+        if e.is_symlink() and os.readlink(e) == m["pack"]:
+            continue
+        tmp = d / f".{i}.tmp.{os.getpid()}"
+        os.symlink(m["pack"], tmp)
+        os.replace(tmp, e)
+        changed.append(f"server {e}")
+
+
+def render(pl, home, endpoint):
+    """Installs the plan under home; returns the `KIND PATH` of each file it changed."""
+    p, changed = paths(home), []
+    current = read_settings(p)
+    try:
+        was = json.loads(p["launch"].read_text())["models"]
+    except (OSError, ValueError, KeyError):
+        was = {}
+    # mlx-serve reads a pack at load: one made again since the last render needs a restart.
+    changed += [f"server {m['pack']}" for i, m in pl["models"].items()
+                if i in was and was[i].get("pack") == m["pack"] and was[i].get("stamp") != m["stamp"]]
+    link_served(pl, p, changed)
+    put(p["settings"], (json.dumps(settings_file(pl, p, current), indent=2, sort_keys=True) + "\n").encode(), 0o644,
+        "server", changed)
+    put(p["plist"], server_plist(pl, p), 0o600, "server", changed)
+    put(p["health_sh"], HEALTH_SRC.read_bytes(), 0o755, "health", changed)
+    put(p["health_plist"], health_plist(p), 0o644, "health", changed)
+    for name, data in client_files(pl, endpoint).items():
+        put(p["clients"] / name, data, 0o644, "client", changed)
+    put(p["launch"], record(pl, endpoint), 0o644, "record", changed)
+    return changed
+
+
+def installed(home):
+    """FAIL lines for each installed file that is not what launch.json's plan renders, or an ok line for each."""
+    p = paths(home)
+    try:
+        pl = json.loads(p["launch"].read_text())
+    except (OSError, ValueError) as e:
+        return [f"FAIL  no plan recorded at {p['launch']} ({type(e).__name__}): run sh deep-mountain/serve/install.sh"]
+    out = []
+    expect = lambda ok, good, bad: out.append(f"ok    {good}" if ok else f"FAIL  {bad}")
+    plist = p["plist"].read_bytes() if p["plist"].is_file() else None
+    expect(plist == server_plist(pl, p), f"{p['plist']} runs the recorded plan",
+           f"{p['plist']} is not the recorded plan's: run sh deep-mountain/serve/install.sh")
+    expect(p["health_plist"].is_file() and p["health_plist"].read_bytes() == health_plist(p)
+           and p["health_sh"].is_file() and p["health_sh"].read_bytes() == HEALTH_SRC.read_bytes(),
+           "the health check is installed", "the health check is not this checkout's: run install.sh")
+    want = {i: m["pack"] for i, m in pl["models"].items()}
+    links = {e.name: os.readlink(e) for e in p["served"].iterdir() if e.is_symlink() and not e.name.startswith(".")} \
+        if p["served"].is_dir() else {}
+    expect(links == want, f"{p['served']} links " + ", ".join(f"{i} to {t}" for i, t in want.items()),
+           f"{p['served']} links {links}, not the plan's packs: run install.sh")
+    try:
+        served = str(p["served"]) + "/"
+        mine = {k: v for k, v in read_settings(p).items() if (k.rstrip("/") + "/").startswith(served)}
+        expect(mine == served_settings(pl, p),
+               "model-settings.json holds the plan's per-model settings",
+               f"model-settings.json's served entries are {mine}, not the plan's: run install.sh")
+    except Problems as e:
+        out.append(f"FAIL  {e}")
+    for i, m in pl["models"].items():
+        expect((Path(m["pack"]) / "config.json").is_file(), f"{i}'s pack is there", f"{i}'s pack {m['pack']} is gone")
+    return out
+
+
+def listed(models):
+    """/v1/models's data as verify compares it: `ID:CONTEXT` each, the default first, as mlx-serve lists the --model
+    pack first, then the rest, which it orders by last use, by name."""
+    m = [f"{x['id']}:{x.get('context_length')}" for x in models]
+    return " ".join(m[:1] + sorted(m[1:]))
+
+
+def server_stamp(home):
+    """What the server reads at start, as installed: the LaunchAgent, the served links, their settings and each
+    pack as made (the stamp the plan recorded), hashed. install.sh saves it after a good start; a later run that
+    finds another restarts the server, even after a run that stopped between render and the restart."""
+    p = paths(home)
+    pl = json.loads(p["launch"].read_text())
+    links = {e.name: os.readlink(e) for e in p["served"].iterdir() if e.is_symlink() and not e.name.startswith(".")} \
+        if p["served"].is_dir() else {}
+    served = str(p["served"]) + "/"
+    settings = {k: v for k, v in read_settings(p).items() if (k.rstrip("/") + "/").startswith(served)}
+    h = hashlib.sha256(p["plist"].read_bytes() if p["plist"].is_file() else b"")
+    h.update(json.dumps([links, settings, {i: m["stamp"] for i, m in pl["models"].items()}], sort_keys=True).encode())
+    return h.hexdigest()
+
+
+def facts(home):
+    """The recorded plan's facts that verify.sh checks against the running server, as sh assignments."""
+    p = paths(home)
+    pl = json.loads(p["launch"].read_text())
+    limits = "\n".join(f"{i} {m['settings'].get('max_ops_per_buffer', '-')} {m['settings'].get('max_mb_per_buffer', '-')}"
+                       for i, m in pl["models"].items() if m["settings"])
+    v = {"SERVE_BUILD": pl["build"], "SERVE_VERSION": pl["version"] or "", "SERVE_DEFAULT": pl["default"],
+         "SERVE_IDS": " ".join(pl["models"]), "SERVE_ENV_MODE": pl["env_mode"],
+         "SERVE_COMMAND": " ".join(argv(pl, p)), "SERVE_LIMITS": limits,
+         "SERVE_LISTED": listed([{"id": i, "context_length": pl["ctx"]} for i in pl["models"]])}
+    return "".join(f"{k}={shlex.quote(x)}\n" for k, x in v.items())
+
+
+def sh_paths(home):
+    p = paths(home)
+    v = {"MLX_SERVE_LABEL": LABEL, "HEALTH_LABEL": HEALTH_LABEL, "LLM_PORT": str(PORT), "KEY_FILE": p["key_file"],
+         "MLX_SERVE_PLIST": p["plist"], "HEALTH_PLIST": p["health_plist"], "MLX_SERVE_LOG": p["log"],
+         "HEALTH_LOG": p["health_log"], "SERVED_DIR": p["served"], "MODEL_SETTINGS": p["settings"],
+         "SERVE_STATE": p["state"], "LAUNCH_JSON": p["launch"], "HEALTH_SH": p["health_sh"],
+         "CLIENTS_DIR": p["clients"], "SERVE_STARTED": p["started"]}
+    return "".join(f"{k}={shlex.quote(str(x))}\n" for k, x in v.items())
+
+
+def main(argv_=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check")
+    sub.add_parser("listed")
+    for c in ("paths", "plan", "render", "installed", "facts", "stamp"):
+        s = sub.add_parser(c)
+        s.add_argument("--home", required=True)
+        if c == "render":
+            s.add_argument("--endpoint", required=True)
+    a = ap.parse_args(argv_)
+    if a.cmd == "listed":
+        try:
+            print(listed(json.load(sys.stdin)["data"]))
+        except (ValueError, KeyError, TypeError) as e:
+            print(f"/v1/models did not answer with its model list: {type(e).__name__}", file=sys.stderr)
+            return 1
+        return 0
+    serve = json.loads(SERVE_JSON.read_text())
+    registry = json.loads(REGISTRY.read_text())
+    try:
+        if a.cmd == "check":
+            errs = check_serve(serve, registry)
+            print("\n".join(f"FAIL {e}" for e in errs) or "ok   serve.json")
+            return 1 if errs else 0
+        if a.cmd == "paths":
+            sys.stdout.write(sh_paths(a.home))
+        elif a.cmd == "plan":
+            print(json.dumps(plan(serve, registry, a.home), indent=2))
+        elif a.cmd == "render":
+            for line in render(plan(serve, registry, a.home), a.home, a.endpoint):
+                print(line)
+        elif a.cmd == "installed":
+            lines = installed(a.home)
+            print("\n".join(lines))
+            return sum(line.startswith("FAIL") for line in lines)
+        elif a.cmd == "facts":
+            sys.stdout.write(facts(a.home))
+        elif a.cmd == "stamp":
+            print(server_stamp(a.home))
+    except Problems as e:
+        print(f"{e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
