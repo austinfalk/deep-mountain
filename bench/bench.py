@@ -332,10 +332,11 @@ SETTINGS_SPEC = {
 # (outside_series), so each arm is judged against the noise of its own setup. A key names any of a row's series
 # dimensions; one it leaves out matches every row. harness: a commit the row's harness descends from or is;
 # harness_also: commits a row's harness may equal. effort: panel effort labels (effort_label). workloads: the speed
-# workloads a row ran (workloads_of). Several series may hold one metric when no row can lie inside two of their
-# keys: some dimension of SEPARATES that both name has no value in common (keys_disjoint).
-DIMS = ("model", "release", "build", "launch", "env", "panel", "workloads", "effort", "harness")
-SEPARATES = ("model", "release", "build", "launch", "env", "panel", "workloads")
+# workloads a row ran (workloads_of). switch: the pack its server loaded and left before the panel (switch_of).
+# Several series may hold one metric when no row can lie inside two of their keys: some dimension of SEPARATES that
+# both name has no value in common (keys_disjoint).
+DIMS = ("model", "release", "build", "launch", "env", "panel", "workloads", "switch", "effort", "harness")
+SEPARATES = ("model", "release", "build", "launch", "env", "panel", "workloads", "switch")
 NOISE_SPEC = {"source": str, "series": ("list", {
     "key": ("map", DIMS + ("harness_also",), ("list", str), False),
     "noise": ("map", [m for m, _ in METRICS], float, False),
@@ -592,6 +593,8 @@ def check_config(path):
     if errs:
         return errs
     errs += [f"{path}: unknown workload {w!r}" for w in cfg.get("workloads", []) if w not in WORKLOADS]
+    if cfg.get("workloads") == []:
+        errs.append(f"{path}: workloads lists none; leave the key out to run them all")
     errs += [f"{path}: unknown target {t!r} (known: {', '.join(TARGETS)})" for t in cfg.get("targets", [])
              if t not in TARGETS]
     for k in ("conc", "depths"):
@@ -608,11 +611,29 @@ def check_config(path):
                     "unknown name with its default model, so after a switch the panel could time either pack")
     if cfg.get("switch") is not None and cfg.get("switch") == cfg.get("request_model"):
         errs.append(f"{path}: switch names the request_model itself, so nothing would switch")
-    pack = Path(cfg.get("model") or (SETTINGS or {}).get("pack") or "").name
-    if "request_model" in cfg and cfg["request_model"].rsplit("/", 1)[-1] != pack:
-        errs.append(f"{path}: request_model {cfg['request_model']!r} does not name the pack the config serves"
-                    f" ({pack}): mlx-serve lists a pack as its folder, after its org folder under --model-dir")
+    flags = cfg.get("set", {})
+    pack = flags.get("--model") or cfg.get("model") or (SETTINGS or {}).get("pack") or ""
+    want = served_id(pack, flags.get("--model-dir"))
+    if "request_model" in cfg and cfg["request_model"] != want:
+        errs.append(f"{path}: request_model {cfg['request_model']!r} is not the id mlx-serve lists the pack the"
+                    f" config serves as ({want}): a pack in --model-dir lists as its folder, one in an org folder"
+                    " there as org/folder, and any other --model as its folder; the panel would time another pack"
+                    " than the row describes")
     return errs
+
+
+def served_id(pack, model_dir=None):
+    """The id mlx-serve lists a --model pack as: its path under --model-dir, one or two folders deep, else its folder
+    (src/host/registry/discovery.zig, src/main.zig)."""
+    p = Path(os.path.normpath(os.path.expanduser(pack)))
+    if model_dir:
+        try:
+            rel = p.relative_to(os.path.normpath(os.path.expanduser(model_dir)))
+            if 1 <= len(rel.parts) <= 2:
+                return "/".join(rel.parts)
+        except ValueError:
+            pass
+    return p.name
 
 def missing(path):
     """The binary and pack a config runs, its own or production's, that are not there, or a binary not named
@@ -1021,6 +1042,14 @@ def boot_log():
         return f.read().decode("utf-8", "replace")
 
 
+def panel_log():
+    """The log a row's server stats read: boot_log() less a switch's legs before the last (BOOT["cut"]), so the other
+    pack's lines stay out, and the pack under test's reload and the panel ahead of the boot: a stat read from its
+    first matching line (the plain step) is then the reloaded server's, the one the panel timed."""
+    text, (a, b) = boot_log(), BOOT.get("cut") or (0, 0)
+    return text[b:] + text[:a] if b else text
+
+
 
 # Drafter logs, by settings.drafter. dflash: Inkling 2 Mini's DFlash drafter, its load line, --warmup-full's round
 # timing and its [spec-stats] lines. mtp: what mlx-serve 26.12.1 logs for Qwen4's MTP head, the plugin's line when the
@@ -1178,7 +1207,7 @@ def serve(cfg):
             sys.exit(f"port {PORT} is taken")
         (OUT / "logs").mkdir(parents=True, exist_ok=True)
         logpath = OUT / "logs" / f"{cfg['name']}.log"
-        BOOT.update(log=logpath, offset=logpath.stat().st_size if logpath.exists() else 0)
+        BOOT.update(log=logpath, offset=logpath.stat().st_size if logpath.exists() else 0, cut=None)
         env = dict(os.environ, MLX_SERVE_API_KEY=key(), **cfg["env_all"])
         t0 = time.monotonic()
         p = subprocess.Popen(cfg["argv"], stdout=open(logpath, "ab"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -1212,33 +1241,67 @@ def loaded(models):
 
 SERVED = ("context_length", "bytes_resident")  # what a row keeps of the pack under test's /v1/models entry
 SERVED_META = ("kv_quant", "drafter_loaded", "mtp_loaded")
+SERVED_SAME = ("context_length", "kv_quant", "drafter_loaded", "mtp_loaded")  # a reload must keep these
 
 
 def switch(cfg):
-    """A config's switch pre-step, run by serve() once the server is ready: /v1/models must list request_model and
-    switch, since mlx-serve answers an unlisted name with its default model and the panel would time that one. Then
-    one short request to switch, which must leave it loaded, and one back to request_model, so what follows times the
-    pack under test as a shared process serves it after a switch. Returns each leg's seconds and what was loaded
-    after it, and the pack under test's entry after the last."""
+    """A config's switch pre-step, run by serve() once the server is ready: /v1/models must list request_model first,
+    as the default model the --model pack serves as, and list switch, since mlx-serve answers an unlisted name with
+    its default model and the panel would time that one. Then one short request to switch, which must leave it
+    loaded, and one back to request_model, so what follows times the pack under test as a shared process serves it
+    after a switch. A pack whose load starts an n-gram table read (WARM_START_RE) and is still loaded after the last
+    leg is waited for, as until_ready waits for the boot's: the read would land in the panel's disk rate. The pack
+    under test must come back with what it booted with (SERVED_SAME), or the panel would time another server.
+    BOOT["cut"] marks the legs in boot_log() up to the last one, which panel_log() leaves out. Returns each leg's
+    seconds and what was loaded after it, the wait, and the pack under test's entry after the last leg."""
     want = [cfg["request_model"], *([cfg["switch"]] if cfg.get("switch") else [])]
     models = listed()
     gone = [i for i in want if i not in models]
     if gone:
         sys.exit(f"{cfg['name']}: /v1/models lists no {' or '.join(gone)}, and mlx-serve serves an unlisted name with"
                  f" its default model; it lists {', '.join(sorted(models)) or 'nothing'}")
-    legs = []
+    default = next(iter(models))
+    if default != cfg["request_model"]:
+        sys.exit(f"{cfg['name']}: /v1/models lists {default} first, as the default model --model serves as, not"
+                 f" request_model {cfg['request_model']}: the row would describe one pack and the panel time another")
+    booted = served(models[cfg["request_model"]])
+    legs, spans = [], []
     for to in [cfg["switch"], cfg["request_model"]] if cfg.get("switch") else []:
-        t0 = time.monotonic()
+        at, t0 = len(boot_log()), time.monotonic()
         chat([{"role": "user", "content": "Say hello."}], 8, temperature=0, effort="none", timeout=1800, model=to)
+        s = round(time.monotonic() - t0, 1)
+        time.sleep(1)  # the log can trail a reply by a moment: the leg's lines stay in its span
         models = listed()
-        legs.append({"to": to, "s": round(time.monotonic() - t0, 1), "loaded": loaded(models)})
+        legs.append({"to": to, "s": s, "loaded": loaded(models)})
+        spans.append(at)
         if to not in legs[-1]["loaded"]:
             sys.exit(f"{cfg['name']}: a request to {to} left it unloaded ({', '.join(legs[-1]['loaded']) or 'none'}"
                      " loaded), so this is no switch")
-        log(cfg["name"], f"switched to {to} in {legs[-1]['s']} s; loaded: {', '.join(legs[-1]['loaded'])}")
+        log(cfg["name"], f"switched to {to} in {s} s; loaded: {', '.join(legs[-1]['loaded'])}")
+    if spans:
+        BOOT["cut"] = (spans[0], spans[-1])
+    t1, text = time.monotonic(), boot_log()
+    starts = [(m.start(), leg["to"]) for leg, at, end in zip(legs, spans, spans[1:] + [len(text)])
+              for m in WARM_START_RE.finditer(text, at, end)]
+    for at, to in starts:
+        while to in loaded(listed()) and not WARM_DONE_RE.search(boot_log(), at):
+            if time.monotonic() - t1 > WARM_MAX_S:
+                sys.exit(f"{cfg['name']}: {to}'s n-gram table read logged no `done` line {WARM_MAX_S} s after the"
+                         " switch")
+            time.sleep(1)
+    waited = round(time.monotonic() - t1, 1) if starts else None
     entry = models[cfg["request_model"]]
-    return {"legs": legs, "served": {**{k: entry.get(k) for k in SERVED},
-                                     **{k: (entry.get("meta") or {}).get(k) for k in SERVED_META}}}
+    now = served(entry)
+    changed = [f"{k} {booted[k]} at boot, {now[k]} after the switch" for k in SERVED_SAME if booted[k] != now[k]]
+    if changed:
+        sys.exit(f"{cfg['name']}: {cfg['request_model']} came back from the switch unlike it booted: "
+                 + "; ".join(changed))
+    return {"legs": legs, "warm_wait_s": waited, "served": now}
+
+
+def served(entry):
+    """What a row keeps of a pack's /v1/models entry: SERVED and the SERVED_META of its meta."""
+    return {**{k: entry.get(k) for k in SERVED}, **{k: (entry.get("meta") or {}).get(k) for k in SERVED_META}}
 
 
 def until_ready(cfg, p, t0, where):
@@ -1721,6 +1784,7 @@ def run(cfg, scored=True):
         res["ngram_warm_s"], res["warm_wait_s"] = boot["ngram_warm_s"], boot["warm_wait_s"]
         wl = cfg.get("workloads", WORKLOADS)
         io0, io_t0 = disk_moved(), time.monotonic()  # after the boot, whose weight reads are the server's own
+        mem.section()  # panel_mem: the panel's alone, where mem_peak holds the boot and a switch's other pack
         chat([{"role": "user", "content": "Say hello."}], 32, temperature=0, effort="none")
         (OUT / "outputs").mkdir(exist_ok=True)
 
@@ -1817,7 +1881,8 @@ def run(cfg, scored=True):
         if res["io_mbs"] is None:
             log(name, "disk rate not read: ioreg gave no counters, or they fell")
         res["wired_after_gib"] = round(wired_gib(), 1)
-        res["server"] = server_stats(boot_log())
+        res["server"] = server_stats(panel_log())
+        res["panel_mem"] = mem.section()
         stop()
     res["mem_peak"] = mem.result()
     res["env1"] = env_state()
@@ -1931,12 +1996,20 @@ def launch_of(row):
     environment is its own dimension (env_label), not part of this. setup() already pools noise only over runs of
     one whole command, so naming the flags here says out loud what pooling already required. A row that recorded no
     command has no launch to name: `noise` then leaves the dimension out of the key it prints, and a key that does
-    name a launch holds no such row."""
+    name a launch holds no such row. A value under the home folder reads from `~`, as a config writes it, so a key
+    holding such a launch (--model-dir) names no user and matches the row on any machine."""
     fm = flag_map((row.get("cfg") or {}).get("argv"))
     if not isinstance(fm, list) or len(fm) != 2:
         return None
-    return " ".join(" ".join([f, *(v for v in vs if v is not None)]) for f, vs in fm[1] if f not in LAUNCH_SKIP) \
-        or "(no flags)"
+    return " ".join(" ".join([f, *(tilde(v) for v in vs if v is not None)]) for f, vs in fm[1]
+                    if f not in LAUNCH_SKIP) or "(no flags)"
+
+
+def tilde(value):
+    """A flag's value with the home folder written as `~`, as load() reads it back."""
+    home = str(Path.home())
+    return "~" + value[len(home):] if isinstance(value, str) and (value == home or value.startswith(home + "/")) \
+        else value
 
 
 ENVS = {}
@@ -2036,8 +2109,8 @@ def setup(row):
     which changes with every merge: runs of one setup in two windows pool, so the drift between the windows stays in
     the noise."""
     cfg = row.get("cfg") or {}
-    return json.dumps([flag_map(cfg.get("argv")), env_label(row), workloads_of(row), row_efforts(row)],
-                      sort_keys=True)
+    return json.dumps([flag_map(cfg.get("argv")), env_label(row), workloads_of(row), switch_of(row),
+                       row_efforts(row)], sort_keys=True)
 
 
 
@@ -2120,15 +2193,18 @@ def different_text(ctrl, cand):
 def mde(noise, n1, n2):
     """The smallest change that n1 control and n2 candidate runs resolve, as a fraction, from noise, the
     [control, candidate] figures of each arm's own series: Z sqrt(c^2/n1 + d^2/n2). None without them."""
-    return Z * math.sqrt(noise[0] ** 2 / n1 + noise[1] ** 2 / n2) if noise and n1 and n2 else None
+    return Z * math.sqrt(noise[0] ** 2 / n1 + noise[1] ** 2 / n2) if noise and None not in noise and n1 and n2 \
+        else None
 
 
 def runs_for(noise, effect):
     """Runs an arm that resolve a change of effect at noise [control, candidate]: Z^2 (c^2 + d^2) / effect^2, which
     is 2 (Z noise / effect)^2 when the arms share a figure, and at least MIN_RUNS. None without them."""
-    if not noise:
+    known = [x for x in noise or [] if x is not None]
+    if not known:
         return None
-    return max(MIN_RUNS, math.ceil(round(Z ** 2 * (noise[0] ** 2 + noise[1] ** 2) / effect ** 2, 6)))
+    c, d = (noise[0] if noise[0] is not None else known[0]), (noise[1] if noise[1] is not None else known[0])
+    return max(MIN_RUNS, math.ceil(round(Z ** 2 * (c ** 2 + d ** 2) / effect ** 2, 6)))
 
 
 def noise_said(noise):
@@ -2193,7 +2269,8 @@ def void(row):
 
 def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None, noise=None):
     """The keep rule (bench/README.md, "The method") on two arms of ledger rows: one line a metric, and the
-    verdict. MDE is the smallest change the runs resolve, Z * noise * sqrt(1/n1 + 1/n2). The interval is the
+    verdict. MDE is the smallest change the runs resolve, Z * sqrt(c^2/n1 + d^2/n2) at each arm's own
+    noise c and d. The interval is the
     bootstrap 95% interval of the ratio, with its gain side at or below the ratio - max(MDE, 1.5 * the score's
     recording step over the control median) and its loss side at or above the ratio + MDE.
 
@@ -2211,13 +2288,14 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None, noise=None):
     rng = random.Random(0)
     lines, gains, shown = [], [], []  # shown: (metric, loss, strong) for each tok/s metric that shows a loss
     a, b = [scores(r) for r in ctrl], [scores(r) for r in cand]
-    same_workloads = len({json.dumps((r.get("cfg") or {}).get("workloads")) for r in ctrl + cand}) <= 1
+    same_workloads = len({workloads_of(r) for r in ctrl + cand}) <= 1
     for m, up in METRICS:
         cr, nr = [r for r, s in zip(ctrl, a) if m in s], [r for r, s in zip(cand, b) if m in s]
         if not cr and not nr:
             continue
         d, need = mde(noise.get(m), len(cr), len(nr)), runs_for(noise.get(m), effect)
-        size = (f"MDE {d:.1%} at {len(nr)} v {len(cr)}" if d is not None else "no noise row") + \
+        size = (f"MDE {d:.1%} at {len(nr)} v {len(cr)}" if d is not None else
+                "no noise row" if noise.get(m) is None else "no MDE without a run in each arm") + \
                (f"; {effect:.0%} needs {need} an arm" if need else "")
         tag = " (target)" if m in targets else ""
         if m in skip:  # no verdict, but the medians still show, so a large move is seen
@@ -2403,15 +2481,21 @@ def workloads_of(row):
     return workloads_label(WORKLOADS if wl is None else wl)
 
 
+def switch_of(row):
+    """The pack a row's server loaded and left before its panel (cfg.switch), or `none`: a panel after a switch
+    times a pack its process just reloaded, so it is another setup than the same launch with no switch."""
+    return (row.get("cfg") or {}).get("switch") or "none"
+
+
 def series(row):
     """What a row's noise depends on, DIMS: the pack's folder, the release its binary was built from, the binary's
     folder, the launch it served at (launch_of), the environment it served in (env_label), the panel, the workloads
-    it ran (workloads_of), the panel's efforts and the harness commit. A row from a harness or model repo with
+    it ran (workloads_of), the pack it switched from (switch_of), the panel's efforts and the harness commit. A row from a harness or model repo with
     uncommitted changes has no commit to name."""
     prov = row.get("prov") or {}
     return {"model": pack_of(row), "release": row_engine(row), "build": build_of((row.get("cfg") or {}).get("argv")),
             "launch": launch_of(row), "env": env_label(row), "panel": panel_of(row), "workloads": workloads_of(row),
-            "effort": effort_label(row),
+            "switch": switch_of(row), "effort": effort_label(row),
             "harness": None if prov.get("harness_dirty") or prov.get("repo_dirty") else prov.get("harness")}
 
 
@@ -2451,6 +2535,8 @@ def outside_series(r, key):
         return f"panel {p}, not {' or '.join(key['panel'])}"
     if "workloads" in key and workloads_of(r) not in key["workloads"]:
         return f"workloads {workloads_of(r)}, not {' or '.join(key['workloads'])}"
+    if "switch" in key and switch_of(r) not in key["switch"]:
+        return f"switch {switch_of(r)}, not {' or '.join(key['switch'])}"
     if "effort" in key and row_efforts(r) not in [efforts_of(parse_label(e)) for e in key["effort"]]:
         return f"panel effort {effort_label(r)}, not {' or '.join(key['effort'])}"
     if "harness" in key or "harness_also" in key:
@@ -2523,13 +2609,14 @@ def arm_noise(arms):
                 split.append(f"the {which} arm's rows lie in series {' and '.join(map(str, sorted(mine)))}")
             used += [j for j in sorted(mine) if j not in used]
             figures.append(NOISE_SERIES[min(mine)]["noise"][m] if len(mine) == 1 else None)
-        why = [w for j in used for w in series_refusals(NOISE_SERIES[j])]
+        named = lambda j: f"series {j}: " if len(held) > 1 else ""
+        why = [named(j) + w for j in used or held for w in series_refusals(NOISE_SERIES[j])]
         why += ["NOISE OUT OF SERIES: " + "; ".join(sorted(out))] if out else []
         why += ["NOISE IN TWO SERIES: " + "; ".join(sorted(two))] if two else []
         why += ["NOISE SPLIT: " + "; ".join(split)] if split else []
         if why:
             skip[m] = "; ".join(dict.fromkeys(why))
-        elif None not in figures:
+        elif figures != [None, None]:  # an arm that scored no row has no figure: mde gives none, runs_for the other's
             noise[m] = figures
     return noise, skip
 
@@ -2560,21 +2647,22 @@ def env_notes(rows):
 
 
 def arm_notes(arms):
-    """compare's line when one arm's own rows did not all serve one setup: its launch or its environment. Efforts
-    are not asked here, because mixed_efforts and differ already report those over both arms. Between arms a
-    difference is the point of an A/B, so this asks only within an arm, where a difference is a mistake. It fires
-    whatever a series key names, so the hazard shows where the verdict is made and not only in `manifest`
-    beforehand. It is narrower than setup(): launch_of drops LAUNCH_SKIP, so a pack difference inside one arm
+    """compare's line when one arm's own rows did not all serve one setup: its launch, its environment or its
+    switch. Efforts are not asked here, because mixed_efforts and differ already report those over both arms.
+    Between arms a difference is the point of an A/B, so this asks only within an arm, where a difference is a
+    mistake. It fires whatever a series key names, so the hazard shows where the verdict is made and not only in
+    `manifest` beforehand. It is narrower than setup(): launch_of drops LAUNCH_SKIP, so a pack difference inside one arm
     shows in the model dimension rather than here."""
     said = []
     for which, rows in zip(("control", "candidate"), arms):
         seen = {}
         for r in rows:
-            seen.setdefault((launch_of(r), env_label(r)), []).append(f"{r['name']} {r['t']}")
+            seen.setdefault((launch_of(r), env_label(r), switch_of(r)), []).append(f"{r['name']} {r['t']}")
         if len(seen) > 1:
             said.append(f"the {which} arm's rows did not all serve one setup, so its spread holds that difference"
                         " as well as the machine's: "
-                        + "; ".join(f"{l or 'unrecorded'} / {e} ({', '.join(ns)})" for (l, e), ns in seen.items()))
+                        + "; ".join(f"{l or 'unrecorded'} / {e} / switch {s} ({', '.join(ns)})"
+                                    for (l, e, s), ns in seen.items()))
     return said
 
 
@@ -2629,6 +2717,11 @@ def compare(args):
     if len(panels) > 1:
         skip.update({m: "not comparable: the arms ran different panels" for m, _ in METRICS})
         print(f"the arms ran different panels ({', '.join(panels)}): no metric compares")
+    ran = sorted({workloads_of(r) for r in rows})
+    if len(ran) > 1:  # a workload is timed at another point of a shorter run: another setup, not a candidate's effect
+        skip.update({m: "not comparable: the arms ran different workloads" for m, _ in METRICS})
+        print(f"the arms ran different workloads ({'; '.join(ran)}), which time each one at another point of its run:"
+              " no metric compares")
     targets = sorted({t for r in cand for t in (r.get("cfg") or {}).get("targets", [])})
     if targets:
         print("targets:", ", ".join(targets))
@@ -2688,8 +2781,8 @@ def plan(args):
 
 
 def noise(args):
-    """Each metric's noise across the rows selected, pooled over their setups, with the windows they come from, and,
-    from rows of MIN_WINDOWS windows or more, a series entry for bench/noise.json. A row that records no window takes
+    """Each metric's noise across the rows selected, which must be one setup's (setup()), with the windows they come
+    from, and, from rows of MIN_WINDOWS windows or more, a series entry for bench/noise.json. A row that records no window takes
     one from --window, else from its time (window_names)."""
     (rows,), _ = select(args)
     if mixed_efforts(rows):  # a series of the low-effort metrics holds one effort: others time different text
@@ -2700,6 +2793,13 @@ def noise(args):
     if alone:
         print("left out, the only run of its setup: " + ", ".join(f"{r['name']} {r['t']}" for r in alone))
     rows = [r for r, k in zip(rows, runs) if runs.count(k) >= 2]
+    kinds = {}
+    for r in rows:
+        kinds.setdefault(setup(r), []).append(f"{r['name']} {r['t']}")
+    if len(kinds) > 1:  # pooled, a figure would judge each setup's arm by the others' runs too
+        sys.exit(f"no entry: the rows hold {len(kinds)} setups, and a series is one setup's noise, so each arm is "
+                 "judged against its own: select one setup's rows. " +
+                 " | ".join(f"setup {i}: {', '.join(ns)}" for i, ns in enumerate(kinds.values(), 1)))
     names = window_names(rows)
     wins = sorted(set(names))
     inferred = sorted({n for r, n in zip(rows, names) if not r.get("window")})
@@ -3050,16 +3150,23 @@ def gate_step(cfg, path, fns):
     prov = provenance(cfg)
     quiet()
     started = time.time()  # wall clock, for the GPU fault reports, as run() reads them
-    with Sampler(cfg.get("sampler", True)) as mem:
-        boot = serve(cfg)
-        try:
-            mem.section()
-            for name, fn in fns():
-                log(name); fn()
-                emit(path, judged({"gate": "mem", "of": name, **mem.section()}))
-            stats = server_stats(boot_log())
-        finally:
-            stop()
+    try:
+        with Sampler(cfg.get("sampler", True)) as mem:
+            boot = serve(cfg)
+            try:
+                mem.section()
+                for name, fn in fns():
+                    log(name); fn()
+                    emit(path, judged({"gate": "mem", "of": name, **mem.section()}))
+                stats = server_stats(panel_log())
+            finally:
+                stop()
+    except BaseException:  # a GPU fault most often ends a step with a failed generation: name it with the failure
+        faults = gpu_faults(started)
+        if faults:
+            emit(path, judged({"gate": "gpu", "faults": faults}))
+            print(f"FAIL gpu: the GPU faulted: {', '.join(faults)}", flush=True)
+        raise
     emit(path, judged({"gate": "gpu", "faults": gpu_faults(started)}))
     emit(path, {"gate": "run", "name": cfg["name"], "t": time.strftime("%F %T"), "prov": prov, "server": stats,
                 "server_env": server_env(cfg), **boot, "mem_peak": mem.result(), "env": env_state()})
@@ -3801,9 +3908,16 @@ def step(s):
         n = int(extra[0]) if extra else 40
         return gate_step(c, OUT / f"odd-{c['name']}.jsonl",
                          lambda: [(f"odd, {n} answers", lambda: odd(OUT / f"odd-{c['name']}.jsonl", n))])
-    {"run": run, "warm": lambda c: run(c, scored=False), "gates": gates, "longgates": lambda c: gates(c, long_only=True),
-     "refuse": refuse, "seedcheck": seedcheck, "kld": kld, "kvmem": kvmem,
-     "instrument": lambda c: instrument(c, *map(int, extra))}[cmd](c)
+    started = time.time()
+    try:
+        {"run": run, "warm": lambda c: run(c, scored=False), "gates": gates,
+         "longgates": lambda c: gates(c, long_only=True), "refuse": refuse, "seedcheck": seedcheck, "kld": kld,
+         "kvmem": kvmem, "instrument": lambda c: instrument(c, *map(int, extra))}[cmd](c)
+    except BaseException:  # a step that fails writes no row: a GPU fault, which most often ends a generation, is named
+        faults = gpu_faults(started) if cmd in ("run", "warm") else []
+        if faults:
+            log(c["name"], f"the GPU faulted during this step: {', '.join(faults)}")
+        raise
 
 
 def untargeted(steps):
@@ -4227,6 +4341,8 @@ if __name__ == "__main__":
     elif cmd == "serve" and len(args) == 1:
         if launch_stale():
             sys.exit(launch_stale())
+        if check_config(args[0]):  # a switch without request_model would serve with no switch
+            sys.exit("\n".join(check_config(args[0])))
         serve(load(args[0]))
     elif cmd in STEPS and args:
         step(":".join([cmd, *args]))

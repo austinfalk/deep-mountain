@@ -30,7 +30,7 @@ import corpus  # noqa: E402
 
 # The model repo bench.py found on import, before any test points it at a fixture: the superproject when this
 # checkout is a model repo's submodule, else None. Only the tests of that repo's own files read it.
-REAL_REPO, REAL_NOISE, REAL_KLD_PY = b.REPO, dict(b.NOISE), b.KLD_PY
+REAL_REPO, REAL_KLD_PY = b.REPO, b.KLD_PY
 # The machine's GPU lock and key file, as bench.py names them, and the stand-ins every test uses: a test never takes
 # the real lock or reads the real key. A bench.py these tests start runs with HOME here (bench_cli), so its own
 # ~/.mlx-serve and key file are under this folder too.
@@ -747,8 +747,20 @@ class OwnNoise(unittest.TestCase):
         refused["series"][1]["windows"] = ["w1"]
         use(inkling_settings(), refused, ctrl + cand)
         self.assertEqual(b.arm_noise((ctrl, cand))[1]["greedy_med"],
-                         "NOISE comes from 1 window (w1); it needs 2 or more")
+                         "series 1: NOISE comes from 1 window (w1); it needs 2 or more")
         self.assertNotIn("greedy_med", b.arm_noise((ctrl, ctrl))[1])  # Pack-A's own series judges it
+        alone = own_noise()
+        del alone["series"][1]
+        alone["series"][0]["windows"] = ["w1"]
+        use(inkling_settings(), alone, ctrl + cand)  # no row inside the one series: its refusal still shows
+        self.assertEqual(b.arm_noise((cand, cand))[1]["greedy_med"],
+                         "NOISE comes from 1 window (w1); it needs 2 or more; NOISE OUT OF SERIES: cand: pack Pack-C,"
+                         " not Pack-A")
+        use(inkling_settings(), own_noise(), ctrl + cand)
+        noise, skip = b.arm_noise((ctrl, []))  # an arm with no run still sizes the runs, from the other's figure
+        self.assertEqual(noise["greedy_med"], [0.01, None])
+        self.assertIsNone(b.mde(noise["greedy_med"], 3, 0))
+        self.assertEqual(b.runs_for(noise["greedy_med"], 0.03), b.runs_for([0.01, 0.01], 0.03))
 
     def test_manifest_names_the_series_of_the_arms_own_pack(self):
         ctrl, cand = self.arms()
@@ -778,6 +790,53 @@ class OwnNoise(unittest.TestCase):
         self.assertIn("is not a label workloads_of writes", b.noise_problems(bad)[0])
         self.assertEqual(b.noise_problems(own_noise(workloads=["prefill follow"])), [])
 
+    def test_a_switch_and_its_target_are_part_of_the_setup(self):
+        """A panel after a switch times a pack its process just reloaded: a run of the same launch with no switch,
+        or with another, is another setup, which pools no noise with it and lies in no series keyed to it."""
+        plain = [make_row("s", f"2026-12-09 10:0{i}:00", 1.0 + 0.002 * i) for i in range(3)]
+        switched = [{**r, "cfg": {**r["cfg"], "request_model": "o/P", "switch": "o/Q"}} for r in plain]
+        use(inkling_settings(), inkling_noise(), plain + switched)
+        self.assertNotEqual(b.setup(plain[0]), b.setup(switched[0]))
+        self.assertEqual((b.series(plain[0])["switch"], b.series(switched[0])["switch"]), ("none", "o/Q"))
+        self.assertEqual(b.outside_series(plain[0], {"switch": ["o/Q"]}), "switch none, not o/Q")
+        self.assertIsNone(b.outside_series(switched[0], {"switch": ["o/Q"]}))
+        self.assertTrue(b.keys_disjoint({"switch": ["o/Q"]}, {"switch": ["none"]}))
+        self.assertIn("switch none", " ".join(b.arm_notes((plain[:1] + switched[:1], plain))))
+
+    def test_a_launch_names_the_home_folder_as_tilde(self):
+        """A launch under the home folder (--model-dir) reads from `~` in a row's launch, so a key that holds it names
+        no user and matches the row the config writes."""
+        r = make_row("s", "2026-12-09 10:00:00")
+        home = str(Path.home())
+        r["cfg"]["argv"] = r["cfg"]["argv"] + ["--model-dir", home + "/.mlx-serve/models"]
+        self.assertIn("--model-dir ~/.mlx-serve/models", b.launch_of(r))
+        self.assertNotIn(home, b.launch_of(r))
+        self.assertEqual(b.tilde(home + "x/y"), home + "x/y")  # a folder that only starts with the name stays
+
+    def test_noise_is_one_setups(self):
+        """`noise` prints a series only from one setup's rows: pooled, a figure would judge each setup's arm by the
+        other's runs, and its windows would count the selection's, not the setup's."""
+        full = [make_row("full", f"2026-12-0{d} 10:0{i}:00", 1.0 + 0.002 * i) for d in (8, 9) for i in range(2)]
+        part = [{**r, "name": "pf", "cfg": {**r["cfg"], "workloads": ["prefill", "follow"]}} for r in
+                (make_row("pf", f"2026-12-0{d} 11:0{i}:00", 0.6 + 0.001 * i) for d in (8, 9) for i in range(2))]
+        use(inkling_settings(), inkling_noise(), full + part)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
+            b.noise(["full", "pf"])
+        self.assertIn("the rows hold 2 setups", str(e.exception))
+        self.assertIn('"workloads": ["all"]', printed(b.noise, "full"))
+
+    def test_arms_of_different_workloads_compare_nothing(self):
+        """A prefill-only arm against a full panel times prefill at another point of its run: no metric compares."""
+        ctrl = [make_row("ctl", f"2026-12-09 10:0{i}:00", 1.0 + 0.001 * i) for i in range(3)]
+        cand = [{**r, "cfg": {**r["cfg"], "workloads": ["prefill", "follow"]}}
+                for r in (make_row("cand", f"2026-12-09 11:0{i}:00", 1.0 + 0.001 * i) for i in range(3))]
+        nine = [{**r, "name": "nine", "cfg": {**r["cfg"], "workloads": list(reversed(b.WORKLOADS))}} for r in ctrl]
+        use(inkling_settings(), inkling_noise(), ctrl + cand + nine)
+        out = printed(b.compare, "ctl", "vs", "cand")
+        self.assertIn("the arms ran different workloads (all; prefill follow)", out)
+        self.assertIn("greedy_med         -      not comparable: the arms ran different workloads", out)
+        self.assertNotIn("different workloads", printed(b.compare, "ctl", "vs", "nine"))  # all nine, reordered
+
     def test_a_config_names_the_pack_it_switches_from(self):
         """request_model and switch are config keys; a switch needs a request_model, and a request_model names the
         config's own pack, as mlx-serve lists it."""
@@ -786,10 +845,19 @@ class OwnNoise(unittest.TestCase):
         def check(cfg):
             (d / "c.json").write_text(json.dumps(cfg))
             return b.check_config(d / "c.json")
-        self.assertEqual(check({"model": "~/m/local/P-8bit", "request_model": "local/P-8bit", "switch": "o/Q"}), [])
-        self.assertIn("switch needs request_model", check({"model": "~/m/local/P-8bit", "switch": "o/Q"})[0])
-        self.assertIn("does not name the pack", check({"model": "~/m/local/P-8bit", "request_model": "o/Q"})[0])
+        shared = {"model": "~/m/local/P-8bit", "set": {"--model-dir": "~/m"}}
+        self.assertEqual(check({**shared, "request_model": "local/P-8bit", "switch": "o/Q"}), [])
+        self.assertEqual(check({"model": "~/m/local/P-8bit", "request_model": "P-8bit"}), [])  # no --model-dir
+        self.assertEqual(check({"model": "~/m/P-8bit", "set": {"--model-dir": "~/m"}, "request_model": "P-8bit"}), [])
+        self.assertIn("switch needs request_model", check({**shared, "switch": "o/Q"})[0])
+        self.assertIn("is not the id mlx-serve lists", check({**shared, "request_model": "o/Q"})[0])
+        # a same-named folder of another org is listed too: the panel would time it while the row says P-8bit
+        self.assertIn("is not the id mlx-serve lists", check({**shared, "request_model": "elsewhere/P-8bit"})[0])
+        self.assertIn("is not the id mlx-serve lists",
+                      check({**shared, "set": {"--model-dir": "~/m", "--model": "~/m/o/Q"},
+                             "request_model": "local/P-8bit"})[0])  # set's --model wins in load()
         self.assertIn("nothing would switch", check({"model": "~/m/P", "request_model": "P", "switch": "P"})[0])
+        self.assertIn("workloads lists none", check({"workloads": []})[0])
 
 
 class Qwen4Compare(unittest.TestCase):
@@ -2509,11 +2577,13 @@ EVENTS = {"ok": [{"choices": [{"delta": {"content": "Hi"}}]}, {"choices": [{"del
 # message's template 8 more. The answer is max_tokens words, the longest a follow-up then carries.
 n_ctx = int(mode[3:]) if mode.startswith("ctx") and mode[3:] else None
 # multi: a process that lists two models, its --model pack as org/<folder> and org/other, and loads the one each
-# request names (an unlisted name gets the default, the first); multi-one lists only the first. Each request's model
-# goes to BOOT.models.
+# request names (an unlisted name gets the default, the first); org/other logs a [spec-stats] line of its own.
+# multi-one lists only the first; multi-other-first lists org/other first; multi-warm starts an n-gram table read when
+# its pack reloads, done 1.5 s later; multi-drop reloads its pack without its MTP head. Each request's model goes to
+# BOOT.models.
 pack = args[args.index("--model") + 1] if "--model" in args else "pack"
 ids = ["org/" + os.path.basename(pack), "org/other"][:1 if mode == "multi-one" else 2]
-state = {"loaded": None}
+state = {"loaded": None, "dropped": False}
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -2522,8 +2592,9 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/v1/models" and mode.startswith("multi"):
             self.wfile.write(json.dumps({"data": [{"id": i, "loaded": i == state["loaded"], "bytes_resident":
                                                    7 if i == state["loaded"] else 0, "context_length": 4096,
-                                                   "meta": {"kv_quant": "8", "mtp_loaded": True}}
-                                                  for i in ids]}).encode())
+                                                   "meta": {"kv_quant": "8", "mtp_loaded": not state["dropped"]}}
+                                                  for i in (ids[::-1] if mode == "multi-other-first" else ids)]}
+                                        ).encode())
         elif self.path == "/props" and mode.startswith("ctx"):
             self.wfile.write(json.dumps({"default_generation_settings": {"model": "qwen4",
                                                                          **({"n_ctx": n_ctx} if n_ctx else {})}}).encode())
@@ -2536,7 +2607,15 @@ class H(BaseHTTPRequestHandler):
         if mode == "404" or (key and strict and self.headers.get("Authorization") != "Bearer " + key):
             self.send_response(401 if mode != "404" else 404); self.end_headers(); return
         if mode.startswith("multi"):
-            state["loaded"] = body.get("model") if body.get("model") in ids else ids[0]
+            was, state["loaded"] = state["loaded"], body.get("model") if body.get("model") in ids else ids[0]
+            if state["loaded"] == "org/other":
+                print("[spec-stats] mode=mtp attempts=50 drafted=50 accepts=50", flush=True)
+            elif was == "org/other" and mode == "multi-warm":
+                print("[qwen4] ngram table warm: started, 20.3 GB in the background (page cache)", flush=True)
+                threading.Thread(target=lambda: (time.sleep(1.5), print("[qwen4] ngram table warm: done, 20.3 GB in "
+                                                                        "1.5 s (page cache)", flush=True))).start()
+            elif was == "org/other" and mode == "multi-drop":
+                state["dropped"] = True
             with open(boot + ".models", "a") as f:
                 f.write(str(body.get("model")) + "\n")
         prompt = sum(len(m["content"].split()) + 8 for m in body["messages"]) + 16 if mode.startswith("ctx") else 0
@@ -2817,8 +2896,33 @@ class Server(unittest.TestCase):
         self.assertEqual([(leg["to"], leg["loaded"]) for leg in got["switch"]["legs"]],
                          [("org/other", {"org/other": 7}), (me, {me: 7})])
         self.assertEqual(got["switch"]["served"]["context_length"], 4096)
+        self.assertIsNone(got["switch"]["warm_wait_s"])
         b.chat([{"role": "user", "content": "x"}], 4)
         self.assertEqual((self.d / "boot.txt.models").read_text().split()[-1], me)
+        self.assertIn("attempts=50", b.boot_log())  # the other pack's drafting stays out of the row's stats
+        self.assertNotIn("attempts=50", b.panel_log())
+        self.assertEqual(b.server_stats(b.panel_log())["spec"]["rounds"],
+                         b.server_stats(MTP_BOOT_OK)["spec"]["rounds"])
+
+    def test_a_reload_that_reads_the_ngram_table_is_waited_for(self):
+        """The pack under test's reload starts its n-gram table read again: serve() returns once it is done, as
+        until_ready waits for the boot's, so its disk reads land before the panel's."""
+        (self.d / "boot.txt").write_text(MTP_BOOT_OK)
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = b.serve(self.shared("multi-warm"))
+        self.assertIn("ngram table warm: done", b.boot_log())
+        self.assertGreater(got["switch"]["warm_wait_s"], 0)
+
+    def test_a_switch_must_bring_back_the_pack_it_booted(self):
+        """The pack under test must be the default model, listed first, and come back from the switch as it booted:
+        a reload without its MTP head would time another server."""
+        (self.d / "boot.txt").write_text(MTP_BOOT_OK)
+        for mode, said in (("multi-other-first", "lists org/other first"),
+                           ("multi-drop", "mtp_loaded True at boot, False after the switch")):
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
+                b.serve(self.shared(mode))
+            self.assertIn(said, str(e.exception))
+            self.assertFalse(b.PIDFILE.exists())
 
     def test_an_unlisted_id_stops_the_boot(self):
         """An id /v1/models does not list stops the server before any step: mlx-serve would answer it with its
@@ -2845,6 +2949,14 @@ class Server(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.suppress(SystemExit):
             b.gate_step(self.cfg("ok", "fake"), path, fns)
         self.assertIn("gpu: 1 of 1 rows", out.getvalue())
+        b.gpu_faults = lambda since: ["gpuEvent-2026-12-09-000001.ips"]
+
+        def fails():  # a fault most often ends the step with a failed generation, and so no row of its own
+            raise b.StreamError("generation failed")
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(b.StreamError):
+            b.gate_step(self.cfg("ok", "fake"), path, lambda: [("odd", fails)])
+        self.assertIn("FAIL gpu: the GPU faulted: gpuEvent-2026-12-09-000001.ips", out.getvalue())
+        self.assertEqual(json.loads(path.read_text().splitlines()[-1])["faults"], ["gpuEvent-2026-12-09-000001.ips"])
 
     def test_a_pass_needs_the_instrument(self):
         """Without an instrument check for the build, a gate that passes prints NO VERDICT and why; with one, PASS."""
@@ -3727,7 +3839,7 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
              "prov": {"harness": "b3b56a8f60f3"}}
         self.assertEqual(b.series(r), {"model": "Qwen4-35B-A3B-8bit", "release": None, "build": "26.12.1-stock",
                                        "launch": "(no flags)", "env": "unknown, with the config's own none",
-                                       "panel": "qwen4-1", "workloads": "all", "effort": Q_LABEL,
+                                       "panel": "qwen4-1", "workloads": "all", "switch": "none", "effort": Q_LABEL,
                                        "harness": "b3b56a8f60f3"})
         self.assertIn("unknown", b.series(r)["env"])  # it records no env_all and its repo commit cannot be read
         self.assertEqual(b.series({**r, "cfg": {**r["cfg"], "env_all": {"A": "1"}}})["env"], "A=1")
