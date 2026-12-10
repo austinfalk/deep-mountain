@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""Tests for serve/service.py, the mlx-serve service, and its health check. Each test renders into a scratch home,
+with recipes read from model repos made in a scratch folder, a stub in place of the mlx-serve build, and packs that
+are a config.json. Nothing here starts a server, loads a job or reads the network. Standard library only:
+
+  python3 serve/test_service.py
+"""
+import copy, importlib.util, json, os, plistlib, re, shlex, subprocess, sys, tempfile, unittest
+from pathlib import Path
+from unittest import mock
+
+SERVE = Path(__file__).resolve().parent
+ROOT = SERVE.parent
+spec = importlib.util.spec_from_file_location("service", SERVE / "service.py")
+svc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(svc)
+CR = svc.recipe_check()
+H40, H64 = "a" * 40, "b" * 64
+BUILD = "26.12.2-test"
+
+
+def recipe(model, args, env=None):
+    r = {"schema": "deep-mountain/recipe/v1", "model": model, "variant": "8bit",
+         "machine": {"chip": "apple-m1-max", "memory_gb": 64},
+         "engine": {"name": "mlx-serve", "git": "https://github.com/ddalcu/mlx-serve.git", "tag": "v26.12.2",
+                    "commit": H40, "patches": [], "deps": {"zig": {"version": "0.17.0", "sha256": H64},
+                                                           "libllama": {"sha256": H64}}},
+         "weights": {"source": {"ref": f"org/{model}@{H40}", "manifest": "config/source.sha256"},
+                     "draft": {"ref": f"org/{model}-draft@{H40}", "manifest": "config/draft.sha256"},
+                     "pack": {"id": f"{model}-8bit", "make": "scripts/make.sh", "manifest": "config/pack.sha256",
+                              "manifest_sha256": H64}},
+         "launch": {"args": args, "env": env or {}}, "needs": None,
+         "bench": {"series": model, "noise": "bench/noise.json", "settings": "bench/settings.json"},
+         "evidence": {"release": "r1", "windows": [], "instrument": None, "kld": None, "gates": None,
+                      "decision_card": None},
+         "withdrawn": None}
+    r["launch_sha256"] = CR.launch_sha256(r)
+    return r
+
+
+BASE_ARGS = {"--ctx-size": "262144", "--kv-quant": "8", "--warmup-full": None}
+# check-recipe.py takes only recipes.json's models, so the two served here are recipes.json's, under short ids.
+A, B = "inkling-2-mini", "qwen4-35b-a3b"
+
+
+def serve_json(**over):
+    s = {"schema": "deep-mountain/serve/v1", "build": BUILD, "env": "none", "args": {}, "default": "beta",
+         "models": {"alpha": {"recipe": A, "pack": "local/Alpha-8bit", "name": "Alpha", "input": ["text"],
+                              "thinking": {"off": "none", "high": "high"}},
+                    "beta": {"recipe": B, "pack": "org/Beta-8bit", "name": "Beta", "input": ["text", "image"],
+                             "thinking": {"off": "off", "low": "low", "high": "high", "xhigh": "xhigh"}}}}
+    s.update(over)
+    return s
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home = self.tmp / "home"
+        self.p = svc.paths(self.home)
+        self.git_base = self.tmp / "git"
+        env = mock.patch.dict(os.environ, {"DEEP_MOUNTAIN_GIT_BASE": self.git_base.as_uri()})
+        env.start()
+        self.addCleanup(env.stop)
+        ram = mock.patch.object(svc, "ram_gb", lambda: None)
+        ram.start()
+        self.addCleanup(ram.stop)
+        self.registry = {"schema": "deep-mountain/recipes/v1",
+                         "recipes": {A: {"repo": f"o/{A}", "tag": None}, B: {"repo": f"o/{B}", "tag": None}}}
+        self.publish(A, recipe(A, dict(BASE_ARGS)))
+        self.publish(B, recipe(B, dict(BASE_ARGS)))
+        b = self.p["builds"] / BUILD / "mlx-serve"
+        b.parent.mkdir(parents=True)
+        b.write_text("#!/bin/sh\necho 'mlx-serve 26.12.2 (test)'\n")
+        b.chmod(0o755)
+        for pack in ("local/Alpha-8bit", "org/Beta-8bit"):
+            (self.p["models"] / pack).mkdir(parents=True)
+            (self.p["models"] / pack / "config.json").write_text("{}")
+
+    def publish(self, name, r, tag=None):
+        """Commits r as recipe.json in o/NAME's repo under the scratch git base, and tags it."""
+        work = self.tmp / "work" / name
+        if not work.exists():
+            work.mkdir(parents=True)
+            self.git(work, "init", "-q", "-b", "main")
+            bare = self.git_base / "o" / f"{name}.git"
+            bare.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+            self.git(work, "remote", "add", "origin", str(bare))
+        (work / "recipe.json").write_text(json.dumps(r, indent=2) + "\n")
+        self.git(work, "add", "recipe.json")
+        self.git(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "r")
+        if tag:
+            self.git(work, "tag", tag)
+        self.git(work, "push", "-q", "origin", "main", *([tag] if tag else []))
+        bare = self.git_base / "o" / f"{name}.git"
+        subprocess.run(["git", "-C", str(bare), "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
+
+    def git(self, cwd, *a):
+        subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True)
+
+    def plan(self, serve=None):
+        return svc.plan(serve or serve_json(), self.registry, self.home)
+
+    def render(self, serve=None, endpoint="https://llm.example.com"):
+        return svc.render(self.plan(serve), self.home, endpoint)
+
+    def problems(self, serve=None):
+        with self.assertRaises(svc.Problems) as e:
+            self.plan(serve)
+        return str(e.exception)
+
+    def job(self):
+        return plistlib.loads(self.p["plist"].read_bytes())
+
+
+class Tracked(unittest.TestCase):
+    def test_the_tracked_serve_json_names_recipes_json_s_models(self):
+        serve, registry = json.loads(svc.SERVE_JSON.read_text()), json.loads(svc.REGISTRY.read_text())
+        self.assertEqual(svc.check_serve(serve, registry), [])
+
+    def test_bench_restores_and_reads_the_service_this_installs(self):
+        """bench/window.sh boots production out and back in by its label, plist and port, and bench.py reads the
+        key from the key file."""
+        window = (ROOT / "bench" / "window.sh").read_text()
+        self.assertIn(f"L={svc.LABEL}\n", window)
+        self.assertIn("P=$HOME/Library/LaunchAgents/$L.plist", window)
+        self.assertIn(f"http://{svc.HOST}:{svc.PORT}/health", window)
+        p = svc.paths("/h")
+        self.assertEqual(p["plist"], Path(f"/h/Library/LaunchAgents/{svc.LABEL}.plist"))
+        self.assertIn(f'KEYFILE = Path("{svc.CLIENT_KEY}")', (ROOT / "bench" / "bench.py").read_text())
+        self.assertEqual(p["key_file"], Path("/h") / svc.CLIENT_KEY[2:])
+        self.assertIn('LOCK=$HOME/.mlx-serve/window.lock', (ROOT / "bench" / "lib.sh").read_text())
+        self.assertEqual(p["lock"], Path("/h/.mlx-serve/window.lock"))
+
+    def test_serve_json_refuses_what_serve_owns_and_names_it_cannot_resolve(self):
+        registry = {"recipes": {A: {}, B: {}}}
+        self.assertEqual(svc.check_serve(serve_json(), registry), [])
+        for edit, want in ((lambda s: s["args"].update({"--port": "9000"}), "--port"),
+                           (lambda s: s["args"].update({"--api-key-env": "X"}), "--api-key-env"),
+                           (lambda s: s.update(default="gamma"), "default 'gamma'"),
+                           (lambda s: s.update(env="both"), "env is one of"),
+                           (lambda s: s.update(build="../x"), "build"),
+                           (lambda s: s["models"]["alpha"].update(recipe="gamma"), "recipe 'gamma'"),
+                           (lambda s: s["models"]["alpha"].update(pack="/abs/path"), "pack"),
+                           (lambda s: s["models"]["alpha"].update(thinking={"huge": "x"}), "thinking"),
+                           (lambda s: s["models"].update({"a b": s["models"]["alpha"]}), "an id")):
+            s = serve_json()
+            edit(s)
+            with self.subTest(want=want):
+                self.assertTrue(any(want in e for e in svc.check_serve(s, registry)), svc.check_serve(s, registry))
+
+
+class Plan(Base):
+    def test_it_renders_one_job_for_every_model_from_one_folder(self):
+        changed = self.render()
+        job = self.job()
+        served = str(self.p["served"])
+        self.assertEqual(job["ProgramArguments"][:5],
+                         ["/bin/sh", "-c", svc.KEY_SH, str(self.p["key_file"]), str(self.p["builds"] / BUILD / "mlx-serve")])
+        self.assertEqual(job["ProgramArguments"][5:],
+                         ["--model", f"{served}/beta", "--model-dir", served, "--host", "127.0.0.1", "--port", "8000",
+                          "--api-key-env", "MLX_SERVE_API_KEY", "--api-key-strict", "--log-file", "off",
+                          "--ctx-size", "262144", "--kv-quant", "8", "--warmup-full"])
+        self.assertEqual((job["Label"], job["KeepAlive"], job["RunAtLoad"]), (svc.LABEL, {"SuccessfulExit": False}, True))
+        self.assertNotIn("EnvironmentVariables", job)
+        self.assertEqual({e.name: os.readlink(e) for e in self.p["served"].iterdir()},
+                         {"alpha": str(self.p["models"] / "local/Alpha-8bit"),
+                          "beta": str(self.p["models"] / "org/Beta-8bit")})
+        self.assertFalse(self.p["settings"].exists())
+        kinds = {line.split()[0] for line in changed}
+        self.assertEqual(kinds, {"server", "health", "client", "record"})
+
+    def test_the_key_never_lands_in_a_file_it_writes(self):
+        self.p["key_file"].parent.mkdir(parents=True)
+        self.p["key_file"].write_text("K3yThatMustStayInItsFile0123456789\n")
+        self.render()
+        for f in self.home.rglob("*"):
+            if f.is_file() and f != self.p["key_file"]:
+                self.assertNotIn(b"K3yThatMustStay", f.read_bytes(), f)
+
+    def test_the_key_shell_starts_mlx_serve_with_the_key_in_its_environment_only(self):
+        key = self.tmp / "key"
+        key.write_text("abc123\n")
+        out = subprocess.run(["/bin/sh", "-c", svc.KEY_SH, str(key), "sh", "-c",
+                              'printf "%s|%s" "$MLX_SERVE_API_KEY" "$*"', "x", "--flag"],
+                             capture_output=True, text=True)
+        self.assertEqual((out.returncode, out.stdout), (0, "abc123|--flag"))
+        key.write_text("\n")
+        self.assertEqual(subprocess.run(["/bin/sh", "-c", svc.KEY_SH, str(key), "true"]).returncode, 1)
+
+    def test_a_second_render_changes_nothing(self):
+        self.render()
+        self.assertEqual(self.render(), [])
+
+    def test_a_new_endpoint_changes_only_the_clients_and_the_record(self):
+        self.render()
+        changed = self.render(endpoint="https://llm.example.com:8443")
+        self.assertEqual({c.split()[0] for c in changed}, {"client", "record"})
+
+    def test_a_changed_default_restarts_the_server(self):
+        self.render()
+        changed = self.render(serve_json(default="alpha"))
+        self.assertIn(f"server {self.p['plist']}", changed)
+        self.assertIn("--model", self.job()["ProgramArguments"])
+        self.assertEqual(self.job()["ProgramArguments"][6], str(self.p["served"] / "alpha"))
+
+    def test_a_model_dropped_from_serve_json_leaves_the_served_folder(self):
+        self.render()
+        s = serve_json()
+        del s["models"]["alpha"]
+        changed = self.render(s)
+        self.assertIn(f"server {self.p['served'] / 'alpha'}", changed)
+        self.assertEqual([e.name for e in self.p["served"].iterdir()], ["beta"])
+
+    def test_it_refuses_anything_but_its_links_in_the_served_folder(self):
+        (self.p["served"] / "stray").mkdir(parents=True)
+        with self.assertRaises(svc.Problems):
+            self.render()
+
+    def test_it_names_a_missing_build_and_a_missing_pack(self):
+        (self.p["models"] / "org/Beta-8bit/config.json").unlink()
+        (self.p["builds"] / BUILD / "mlx-serve").unlink()
+        msg = self.problems()
+        self.assertIn(f"no build {BUILD}", msg)
+        self.assertIn("beta: no pack", msg)
+        self.assertFalse(self.p["plist"].exists())
+
+    def test_it_refuses_a_mac_with_less_memory_than_a_recipe_was_measured_on(self):
+        with mock.patch.object(svc, "ram_gb", lambda: 32.0):
+            self.assertIn("measured on 64 GB", self.problems())
+
+    def test_it_reads_the_tag_recipes_json_names_and_records_the_commit(self):
+        self.publish(B, recipe(B, {**BASE_ARGS, "--kv-quant": "4"}), tag="v1")
+        self.publish(B, recipe(B, dict(BASE_ARGS)))
+        self.publish(A, recipe(A, {**BASE_ARGS, "--kv-quant": "4"}))
+        self.registry["recipes"][B]["tag"] = "v1"
+        pl = self.plan()
+        self.assertEqual(pl["args"]["--kv-quant"], "4")
+        self.assertEqual(pl["recipes"][B]["ref"], "refs/tags/v1")
+        self.assertRegex(pl["recipes"][B]["commit"], r"^[0-9a-f]{40}$")
+
+    def test_it_refuses_a_recipe_that_fails_its_check_or_is_withdrawn_or_another_model_s(self):
+        bad = recipe(B, dict(BASE_ARGS))
+        bad["launch"]["args"]["--kv-quant"] = "4"  # launch_sha256 no longer matches
+        self.publish(B, bad)
+        self.assertIn("launch_sha256", self.problems())
+        w = recipe(B, dict(BASE_ARGS))
+        w["withdrawn"] = {"reason": "slower", "src": "PR #1"}
+        self.publish(B, w)
+        self.assertIn("withdrawn (slower)", self.problems())
+        self.publish(B, recipe(A, dict(BASE_ARGS)))
+        self.assertIn(f"{A}'s", self.problems())
+
+
+class Args(Base):
+    def test_where_the_recipes_disagree_serve_json_settles_it(self):
+        self.publish(A, recipe(A, {**BASE_ARGS, "--prefix-cache-mem": "16GB", "--prefill-chunk": "4096"}))
+        self.publish(B, recipe(B, {**BASE_ARGS, "--prefix-cache-mem": "8GB"}))
+        msg = self.problems()
+        self.assertIn(f"disagree on --prefix-cache-mem ({A} 16GB, {B} 8GB)", msg)
+        self.assertIn(f"disagree on --prefill-chunk ({A} 4096, {B} leaves it out)", msg)
+        pl = self.plan(serve_json(args={"--prefix-cache-mem": "8GB", "--prefill-chunk": "4096"}))
+        self.assertEqual((pl["args"]["--prefix-cache-mem"], pl["args"]["--prefill-chunk"]), ("8GB", "4096"))
+        self.assertEqual(pl["settled"], ["--prefill-chunk", "--prefix-cache-mem"])
+
+    def test_a_flag_one_recipe_sets_bare_and_another_leaves_out_disagrees(self):
+        self.publish(B, recipe(B, {"--ctx-size": "262144", "--kv-quant": "8"}))
+        self.assertIn(f"--warmup-full ({A} bare, {B} leaves it out)", self.problems())
+        self.assertIn("--warmup-full", self.plan(serve_json(args={"--warmup-full": None}))["args"])
+
+    def test_serve_owns_the_log(self):
+        self.publish(A, recipe(A, {**BASE_ARGS, "--log-file": "off"}))
+        pl = self.plan()
+        self.assertNotIn("--log-file", pl["args"])
+        self.assertEqual(svc.argv(pl, self.p).count("--log-file"), 1)
+
+    def test_the_context_clients_get_is_the_process_s(self):
+        self.publish(A, recipe(A, {"--kv-quant": "8", "--warmup-full": None}))
+        self.publish(B, recipe(B, {"--kv-quant": "8", "--warmup-full": None}))
+        self.assertIn("--ctx-size", self.problems())
+
+
+class Env(Base):
+    LIMITS = {"MLX_MAX_OPS_PER_BUFFER": "100", "MLX_MAX_MB_PER_BUFFER": "1000000"}
+
+    def setUp(self):
+        super().setUp()
+        self.publish(A, recipe(A, dict(BASE_ARGS), dict(self.LIMITS)))
+
+    def test_none_sets_no_environment_anywhere(self):
+        self.render()
+        self.assertNotIn("EnvironmentVariables", self.job())
+        self.assertFalse(self.p["settings"].exists())
+
+    def test_process_sets_every_recipe_s_environment_and_refuses_a_conflict(self):
+        self.render(serve_json(env="process"))
+        self.assertEqual(self.job()["EnvironmentVariables"], self.LIMITS)
+        self.publish(B, recipe(B, dict(BASE_ARGS), {"MLX_MAX_OPS_PER_BUFFER": "50"}))
+        self.assertIn("MLX_MAX_OPS_PER_BUFFER to 100 and 50", self.problems(serve_json(env="process")))
+
+    def test_per_model_writes_model_settings_keyed_by_the_served_link_and_keeps_other_entries(self):
+        other = {"/elsewhere/Pack": {"drafter": "off"}}
+        self.p["settings"].parent.mkdir(parents=True, exist_ok=True)
+        self.p["settings"].write_text(json.dumps(other))
+        changed = self.render(serve_json(env="per-model"))
+        self.assertIn(f"server {self.p['settings']}", changed)
+        self.assertNotIn("EnvironmentVariables", self.job())
+        self.assertEqual(json.loads(self.p["settings"].read_text()),
+                         {**other, str(self.p["served"] / "alpha"): {"max_ops_per_buffer": 100,
+                                                                     "max_mb_per_buffer": 1000000}})
+        self.assertEqual(svc.installed(self.home), [l for l in svc.installed(self.home) if l.startswith("ok")])
+        # Back to none: the served entries go, the other stays.
+        self.render()
+        self.assertEqual(json.loads(self.p["settings"].read_text()), other)
+
+    def test_per_model_removes_the_file_it_alone_wrote(self):
+        self.render(serve_json(env="per-model"))
+        self.assertIn(f"server {self.p['settings']}", self.render())
+        self.assertFalse(self.p["settings"].exists())
+
+    def test_per_model_refuses_what_mlx_serve_cannot_set_per_model(self):
+        self.publish(B, recipe(B, dict(BASE_ARGS), {"MLX_OTHER": "1", "MLX_MAX_OPS_PER_BUFFER": "0"}))
+        msg = self.problems(serve_json(env="per-model"))
+        self.assertIn(f"{B} sets MLX_OTHER, which mlx-serve cannot take per model", msg)
+        self.assertIn("MLX_MAX_OPS_PER_BUFFER to 0, not an integer", msg)
+
+    def test_a_model_settings_file_it_cannot_read_stops_render_and_stays(self):
+        self.p["settings"].parent.mkdir(parents=True, exist_ok=True)
+        self.p["settings"].write_text("{not json")
+        with self.assertRaises(svc.Problems):
+            self.render(serve_json(env="per-model"))
+        self.assertEqual(self.p["settings"].read_text(), "{not json")
+
+    def test_facts_give_verify_the_limits_each_load_should_log(self):
+        self.render(serve_json(env="per-model"))
+        f = dict(line.split("=", 1) for line in svc.facts(self.home).splitlines())
+        self.assertEqual(shlex.split(f["SERVE_LIMITS"]), ["alpha 100 1000000"])
+        self.assertEqual(shlex.split(f["SERVE_IDS"]), ["beta alpha"])
+        self.assertEqual(shlex.split(f["SERVE_COMMAND"]), [" ".join(self.job()["ProgramArguments"][4:])])
+        self.assertEqual(shlex.split(f["SERVE_ENV_MODE"]), ["per-model"])
+
+
+class Clients(Base):
+    def test_pi_defaults_to_serve_json_s_model_and_maps_each_model_s_effort(self):
+        self.render()
+        c = self.p["clients"]
+        models = json.loads((c / "pi-models.json").read_text())["providers"]["tailnet"]
+        self.assertEqual(models["baseUrl"], "https://llm.example.com/v1")
+        self.assertEqual(models["apiKey"], f"!cat {svc.CLIENT_KEY}")
+        self.assertEqual([m["id"] for m in models["models"]], ["beta", "alpha"])
+        self.assertEqual(models["models"][1]["thinkingLevelMap"], {"off": "none", "high": "high"})
+        self.assertEqual({m["contextWindow"] for m in models["models"]}, {262144})
+        settings = json.loads((c / "pi-settings.json").read_text())
+        self.assertEqual((settings["defaultProvider"], settings["defaultModel"]), ("tailnet", "beta"))
+        oc = json.loads((c / "opencode.json").read_text())
+        self.assertEqual(oc["model"], "tailnet/beta")
+        self.assertEqual(oc["providers"]["tailnet"]["models"]["beta"]["capabilities"]["reasoning"]["effort"],
+                         ["off", "low", "high", "xhigh"])
+        self.assertIn("OPENAI_MODEL=beta\n", (c / "openai.env").read_text())
+
+
+class Installed(Base):
+    def test_it_passes_what_render_wrote_and_names_each_drift(self):
+        self.assertTrue(svc.installed(self.home)[0].startswith("FAIL  no plan recorded"))
+        self.render()
+        self.assertTrue(all(l.startswith("ok") for l in svc.installed(self.home)), svc.installed(self.home))
+        job = self.job()
+        job["ProgramArguments"].append("--extra")
+        self.p["plist"].write_bytes(plistlib.dumps(job))
+        (self.p["served"] / "alpha").unlink()
+        fails = [l for l in svc.installed(self.home) if l.startswith("FAIL")]
+        self.assertEqual(len(fails), 2, fails)
+
+    def test_the_cli_renders_and_reports_through_exit_status(self):
+        env = {**os.environ, "DEEP_MOUNTAIN_GIT_BASE": self.git_base.as_uri()}
+        run = lambda *a: subprocess.run([sys.executable, str(SERVE / "service.py"), *a], capture_output=True,
+                                        text=True, env=env)
+        self.assertEqual(run("check").returncode, 0)
+        r = run("installed", "--home", str(self.home))
+        self.assertEqual(r.returncode, 1)
+        r = run("paths", "--home", "/h")
+        self.assertIn("MLX_SERVE_LABEL=com.llmserver.mlx-serve\n", r.stdout)
+
+
+class Health(unittest.TestCase):
+    """The health check with launchctl, curl and id stubbed: each stub logs its arguments."""
+
+    def run_check(self, health=None, loaded=True, lock=False, curl_ok=True):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        (d / "bin").mkdir()
+        log = d / "calls"
+        stub = lambda name, body: ((d / "bin" / name).write_text(f"#!/bin/sh\necho \"{name} $*\" >>'{log}'\n{body}\n"),
+                                   (d / "bin" / name).chmod(0o755))
+        stub("launchctl", f'[ "$1" != print ] || exit {0 if loaded else 113}')
+        stub("curl", f"printf '%s' '{health or ''}'; exit {0 if curl_ok else 7}")
+        stub("id", "echo 501")
+        lock_dir = d / "window.lock"
+        if lock:
+            lock_dir.mkdir()
+        r = subprocess.run(["/bin/sh", str(svc.HEALTH_SRC), svc.LABEL, str(svc.PORT), str(lock_dir)],
+                           capture_output=True, text=True, env={"PATH": f"{d / 'bin'}:/usr/bin:/bin"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return log.read_text() if log.exists() else "", r.stdout
+
+    def test_it_restarts_the_server_after_a_lost_gpu_context(self):
+        calls, out = self.run_check('{"status":"gpu context lost"}')
+        self.assertIn(f"launchctl kickstart -k gui/501/{svc.LABEL}", calls)
+        self.assertIn("lost GPU context", out)
+        self.assertIn(f"curl -s -m 10 http://127.0.0.1:{svc.PORT}/health", calls)
+
+    def test_it_leaves_a_healthy_loading_down_stopped_or_locked_server_alone(self):
+        for case, kw in (("ok", {"health": '{"status":"ok"}'}), ("loading", {"health": '{"status":"loading"}'}),
+                         ("down", {"health": "", "curl_ok": False}),
+                         ("stopped", {"health": '{"status":"gpu context lost"}', "loaded": False}),
+                         ("locked", {"health": '{"status":"gpu context lost"}', "lock": True})):
+            with self.subTest(case=case):
+                calls, _ = self.run_check(**kw)
+                self.assertNotIn("kickstart", calls)
+        self.assertEqual(self.run_check(lock=True)[0], "")  # under the GPU lock it asks nothing
+
+
+class Lib(unittest.TestCase):
+    def sh(self, script, env=None):
+        r = subprocess.run(["sh", "-c", f'SERVE="$1"; . "$SERVE/lib.sh"; {script}', "sh", str(SERVE)],
+                           capture_output=True, text=True,
+                           env={"PATH": os.environ["PATH"], "HOME": "/nonexistent", "LLM_REPO": "/nonexistent",
+                                **(env or {})})
+        return r.returncode, r.stdout, r.stderr
+
+    def test_service_paths_are_service_py_s(self):
+        rc, out, err = self.sh('LLM_HOME=/h; service_paths; printf "%s\\n" "$KEY_FILE" "$MLX_SERVE_PLIST" "$LLM_PORT"')
+        self.assertEqual((rc, out.split()), (0, [str(svc.paths("/h")["key_file"]), str(svc.paths("/h")["plist"]),
+                                                 str(svc.PORT)]), err)
+
+    def test_curl_hdr_keeps_the_header_off_curl_s_command_line(self):
+        rc, out, err = self.sh('curl() { printf "args: %s\\n" "$*"; cat; }; curl_hdr "Authorization: Bearer s3cret" -s http://x/')
+        self.assertEqual(rc, 0, err)
+        args, rest = out.split("\n", 1)
+        self.assertNotIn("s3cret", args)
+        self.assertIn('header = "Authorization: Bearer s3cret"', rest)
+
+    def test_url_port_and_endpoint_url(self):
+        rc, out, err = self.sh('url_port https://llm.example.com; echo; url_port https://llm.example.com:8443; echo; '
+                               'endpoint_host() { echo llm.example.com; }; endpoint_url; echo; '
+                               'LLM_HTTPS_PORT=8443; endpoint_url')
+        self.assertEqual(out.split(), ["443", "8443", "https://llm.example.com", "https://llm.example.com:8443"], err)
+
+
+if __name__ == "__main__":
+    unittest.main()

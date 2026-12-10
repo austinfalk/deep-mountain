@@ -54,6 +54,7 @@ fi
 : "${LLM_TAG:=}"
 : "${LLM_BATTERY_SHUTDOWN_PCT:=15}"
 : "${LLM_DISABLE_SLEEP:=no}"
+: "${LLM_HTTPS_PORT:=443}"
 
 LLM_HOME=$(dscl . -read "/Users/$LLM_USER" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')
 LLM_UID=$(id -u "$LLM_USER" 2>/dev/null)
@@ -143,6 +144,76 @@ pf_loaded() {
 }
 
 json_value() { printf '%s' "$1" | plutil -extract "$2" raw -o - - 2>/dev/null || :; }
+
+# --- the model server -----------------------------------------------------------
+# One mlx-serve LaunchAgent in LLM_USER's login session serves every model
+# serve.json lists. service.py renders it and owns its paths and names:
+# service_paths sets them (MLX_SERVE_LABEL, LLM_PORT, KEY_FILE, ...).
+service_paths() {
+	_v=$(python3 "$SERVE/service.py" paths --home "$LLM_HOME") || die "python3 $SERVE/service.py paths failed"
+	eval "$_v"
+}
+# The key is read here and handed to curl on stdin, never printed or put on a
+# command line: any local account can read command lines with ps.
+key() { head -1 "$KEY_FILE" 2>/dev/null; }
+# curl_hdr HEADER CURL-ARGS...
+curl_hdr() {
+	_h=$1; shift
+	printf 'header = "%s"\n' "$_h" | curl -K - "$@"
+}
+# http_code URL [KEY]
+http_code() {
+	if [ -n "${2:-}" ]; then
+		curl_hdr "Authorization: Bearer $2" -s -o /dev/null -m 20 -w '%{http_code}' "$1"
+	else
+		curl -s -o /dev/null -m 20 -w '%{http_code}' "$1"
+	fi
+}
+
+# The tailnet URL clients reach the server at, from LLM_HTTPS_PORT.
+endpoint_url() {
+	_h=$(endpoint_host)
+	[ -n "$_h" ] || return 1
+	if [ "$LLM_HTTPS_PORT" = 443 ]; then
+		printf 'https://%s' "$_h"
+	else
+		printf 'https://%s:%s' "$_h" "$LLM_HTTPS_PORT"
+	fi
+}
+# serve_block URL: the lines of `tailscale serve status` for URL, which heads
+# its own block, as `https://HOST` for port 443 and `https://HOST:PORT` for
+# any other port.
+serve_block() {
+	tailscale serve status 2>/dev/null | awk -v url="$1" '/^https?:\/\// { on = ($1 == url) } on'
+}
+# serve_urls_to TARGET: every URL whose root `tailscale serve` proxies to
+# TARGET, such as http://127.0.0.1:8000.
+serve_urls_to() {
+	tailscale serve status 2>/dev/null \
+		| awk -v t="$1" '/^https?:\/\// { url = $1 } $2 == "/" && $3 == "proxy" && $4 == t { print url }'
+}
+# url_port URL: the HTTPS port of a URL from serve_urls_to.
+url_port() {
+	case ${1##*:} in
+		*[!0-9]* | '') printf 443 ;;
+		*) printf '%s' "${1##*:}" ;;
+	esac
+}
+
+# gpu_lock: take the machine's GPU lock, ~/.mlx-serve/window.lock, which a
+# bench window, a build or anything that starts mlx-serve holds, until the
+# script exits. Who holds it comes from deep-mountain/bench/lib.sh.
+gpu_lock() {
+	H=$SERVE/../bench
+	# shellcheck source=bench/lib.sh
+	. "$H/lib.sh"
+	LOCK=$LLM_HOME/.mlx-serve/window.lock
+	mkdir -p "$LLM_HOME/.mlx-serve"
+	mkdir "$LOCK" 2>/dev/null || die "another GPU job holds $LOCK: $(held_by)"
+	trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+	trap 'exit 1' INT TERM HUP
+	info "took $LOCK"
+}
 
 # --- templates ----------------------------------------------------------------
 # render TEMPLATE DEST MODE OWNER:GROUP

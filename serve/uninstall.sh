@@ -1,17 +1,35 @@
 #!/bin/sh
-# Remove what harden.sh installed. A model repo's own uninstall removes its
-# server, then runs this. From the model repo's top level:
+# Remove the model server that install.sh installed, then what harden.sh
+# installed. From the model repo's top level:
 #
 #     sudo sh deep-mountain/serve/uninstall.sh
 #
-# Deliberately leaves tailscaled, the tailnet membership, the logs, the power
-# settings and FileVault. The list is printed at the end.
+# Deliberately leaves the models, the builds, the API key, the served links,
+# model-settings.json, the client configs, the logs, the packages,
+# tailscaled, the tailnet membership, the power settings and FileVault. The
+# list is printed at the end.
 set -u
 SERVE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=serve/lib.sh
 . "$SERVE/lib.sh"
 need_root
 check_user
+
+service_paths
+
+step "Model server"
+for url in $(serve_urls_to "http://127.0.0.1:$LLM_PORT"); do
+	if tailscale serve --https="$(url_port "$url")" off >/dev/null 2>&1; then
+		ok "tailscale serve off for $url"
+	else
+		warn "could not stop tailscale serve: run 'tailscale serve --https=$(url_port "$url") off'"
+	fi
+done
+# The health check first, so it cannot restart the server as it goes.
+stop_job "gui/$LLM_UID/$HEALTH_LABEL"
+stop_job "gui/$LLM_UID/$MLX_SERVE_LABEL"
+rm -f "$HEALTH_PLIST" "$MLX_SERVE_PLIST" "$HEALTH_SH"
+ok "$MLX_SERVE_LABEL and $HEALTH_LABEL removed"
 
 step "Hardening"
 stop_job "system/$L_WATCHDOG"
@@ -44,8 +62,12 @@ fi
 cat <<LEFT
 
 == Left in place by serve/, on purpose
-  logs             $LLM_LOGS
-  packages         sudo $TAILSCALED uninstall-system-daemon, then brew uninstall tailscale
+  models, builds   $LLM_HOME/.mlx-serve/models, $LLM_HOME/.mlx-serve/builds
+  API key          $KEY_FILE
+  served packs     $SERVED_DIR   (links, and their settings in $MODEL_SETTINGS)
+  plan, clients    $LAUNCH_JSON, $CLIENTS_DIR
+  logs             $LLM_LOGS, $(dirname "$MLX_SERVE_LOG")
+  packages         sudo $TAILSCALED uninstall-system-daemon, then brew uninstall tailscale cmake webp
   tailnet          sudo tailscale logout
   power settings   pmset -g custom   (these are ordinary macOS settings)
   FileVault        left as it is
