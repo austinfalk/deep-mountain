@@ -4048,10 +4048,56 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
         self.assertEqual(b.different_text(rows_(0), rows_(0)), {})
         self.assertEqual(b.different_text([{}], rows_(5)), {})  # a row that did not run the workload decides nothing
 
+    def test_plan_counts_the_runs_of_each_series_on_its_own(self):
+        """An arm is judged on its own series' figures, so one series' wide figure must not size another's runs:
+        plan gives each series its own count, as noise.json numbers them."""
+        noise = inkling_noise()
+        noise["series"][1]["noise"]["think_med"] = 0.25  # an outlier-widened figure in the second series
+        use(inkling_settings(), noise)
+        out = printed(b.plan, "3%", "greedy_med", "think_med")
+        n0, n1 = b.runs_for([0.02] * 2, 0.03), b.runs_for([0.25] * 2, 0.03)
+        self.assertLess(n0, n1)
+        self.assertRegex(out, rf"\ngreedy_med .*  series 0\n")
+        self.assertRegex(out, rf"\nthink_med .*  series 1\n")
+        self.assertIn(f"\nseries 0: {n0} runs an arm, alternated, plus the warm-up: {2 * n0 + 1} full panels", out)
+        self.assertIn(f"\nseries 1: {n1} runs an arm, alternated, plus the warm-up: {2 * n1 + 1} full panels", out)
+        out = printed(b.plan, "3%", "greedy_med")  # one series: one count, unnamed, as before
+        self.assertTrue(out.splitlines()[-1].startswith(f"{n0} runs an arm"), out)
+
+    def test_an_excluded_row_stays_out_when_selected_by_name(self):
+        """A row left out for a reason no flag records (a reviewer's disk reads beside it) is recorded beside the
+        ledger by `exclude`, so compare and noise leave it out whether it is selected by line or by name."""
+        rows = [make_row("control", f"2026-12-05 10:0{i}:00") for i in range(3)] + \
+               [make_row("cand", f"2026-12-05 11:0{i}:00") for i in range(3)]
+        use(inkling_settings(), inkling_noise(), rows)
+        why = "a reviewer's disk reads ran during it"
+        out = printed(b.exclude, "2", "-1", why)
+        self.assertEqual(out, f"row 2 control 2026-12-05 10:01:00: excluded, {why}\n"
+                              f"row 6 cand 2026-12-05 11:02:00: excluded, {why}\n")
+        self.assertIn("row 2 control 2026-12-05 10:01:00: already excluded", printed(b.exclude, "2", "again"))
+        self.assertEqual(len(b.LEDGER.read_text().splitlines()), 6)  # the ledger itself is never rewritten
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            (ctrl, cand), _ = b.select(["control", "vs", "cand"])
+        self.assertEqual([r["t"] for r in ctrl], ["2026-12-05 10:00:00", "2026-12-05 10:02:00"])
+        self.assertEqual(len(cand), 2)
+        self.assertIn(f"row 2 control 2026-12-05 10:01:00: VOID, excluded: {why}", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(b.select(["2"])[0], [[]])
+        self.assertIn(f"row 6 cand 2026-12-05 11:02:00: VOID, excluded: {why}", run_compare("control", "vs", "cand"))
+        for bad in ([], ["2"], [why], ["2", "3"], ["x", why]):
+            with self.subTest(bad), self.assertRaises(SystemExit):
+                b.exclude(bad)
+        with self.assertRaises(SystemExit) as e:
+            b.exclude(["7", why])
+        self.assertEqual(str(e.exception), f"no ledger row 7: {b.LEDGER} has 6")
+        r = bench_cli("exclude", "9", why, env=repo_env())
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no ledger row 9", r.stderr)
+
     def test_plan(self):
         r = bench_cli("plan", "3%", "thinkdef", "edit_chars_med", env=repo_env())
         self.assertEqual(r.returncode, 0, r.stderr)
-        need = {l.split()[0]: int(l.split()[2]) for l in r.stdout.splitlines()[1:-1]}
+        need = {l.split()[0]: int(l.split()[2]) for l in r.stdout.splitlines() if l.split()[0] in dict(b.METRICS)}
         self.assertEqual(need, {"thinkdef_med": 8, "thinkdef_tot": 7, "edit_chars_med": 2})
         self.assertIn("8 runs an arm", r.stdout)
         self.assertEqual(b.runs_for([figure("t1_med")] * 2, 0.03), b.MIN_RUNS)
@@ -4477,7 +4523,7 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
 
     def test_plan(self):
         out = printed(b.plan, "3%", "thinkdef", "edit_chars_med")
-        need = {l.split()[0]: int(l.split()[2]) for l in out.splitlines()[1:-1]}
+        need = {l.split()[0]: int(l.split()[2]) for l in out.splitlines() if l.split()[0] in dict(b.METRICS)}
         self.assertEqual(need, {"thinkdef_med": 8, "thinkdef_tot": 7, "edit_chars_med": 6})
         self.assertIn("8 runs an arm", out)
         self.assertEqual(b.runs_for([figure("greedy_med")] * 2, 0.03), b.MIN_RUNS)
@@ -4623,6 +4669,24 @@ class KeepRuleEdges(unittest.TestCase):
         line = line_of("\n".join(lines), "follow_p3k_s")
         self.assertIn("LOSS", line)
         self.assertEqual(verdict, "REJECT", line + "\n" + verdict)
+
+    def test_a_metric_that_moved_a_little_holds_the_smallest_figure_and_is_not_flat(self):
+        """noise rounded each figure to 3 decimals and called a 0 flat, so a metric that moved by under 0.05% was
+        judged against the loss bar as if it never moved. The unrounded figure decides: only one value in every run
+        is flat, and a metric that moved holds at least 0.001."""
+        self.assertEqual([b.noise_figure(cv) for cv in (0.0, 1e-9, 0.0004, 0.0123)], [0.0, 0.001, 0.001, 0.012])
+        rows = [make_row("control", t, effort="minimal") for t in
+                ("2026-12-05 23:47:00", "2026-12-06 00:20:00", "2026-12-06 14:13:00", "2026-12-06 14:50:00")]
+        for i, r in enumerate(rows):
+            r["depth_1"] = 60.0 + i * 0.001  # a spread of about 0.002%
+        use(inkling_settings(), inkling_noise(), rows)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            b.noise(["control"])
+        entry = json.loads(next(l for l in out.getvalue().splitlines() if l.startswith("{")))
+        self.assertEqual(entry["noise"]["depth_1"], 0.001)
+        self.assertNotIn("depth_1", entry["flat"])
+        self.assertIn("greedy_med", entry["flat"])  # one value in every run
+        self.assertEqual(b.noise_problems({"source": "x", "series": [entry]}), [])
 
     def test_a_metric_with_no_spread_is_left_out_of_the_noise_entry(self):
         """noise_problems refuses a noise of 0 and no MDE can divide by one, so a metric that read the same value in

@@ -140,6 +140,14 @@ The run also records:
   failed read of the disks, the processes or the reports leaves its flag unknown, not clear. The last seven void
   the row: `compare` and `noise` leave it out.
 
+A row can be void for a reason no flag records, such as a reviewer's disk
+reads beside it: `bench.py exclude ROW... WHY` appends a line for each to
+`ledger.excluded.jsonl` beside the ledger, naming the row by its name and
+time, and `compare`, `noise`, `instrument` and `manifest` then read it as
+void (`excluded: WHY`), whether it is selected by line or by name. The
+ledger itself is never rewritten, so a window writing rows meanwhile loses
+none. To take an exclusion back, delete its line.
+
 A step refuses to start on battery, or while the load average stays over 4
 for 10 minutes, or while another process runs MLX for 10 minutes: one that
 maps MLX's library or kernels (`libmlx.dylib`, `mlx.metallib`) or is an
@@ -439,7 +447,7 @@ do it when you plan the window), or *(not yet)*.
 | A unique nonce opens each prefill, follow-up, depth, long-session, needle and growth prompt, so no cache hits | done |
 | Score each workload as the median of its prompts, and as total tokens over total time | done |
 | Warm up with one unscored full panel. The first scored run read prompts slower in 9 of 10 windows on Inkling 2 Mini | done: `bench.py check` puts `warm:` of the first speed run's config first, unless a step already warms |
-| Alternate the control and the candidate (A B A B), with the runs an arm from `bench.py plan EFFECT WORKLOAD...` | by hand |
+| Alternate the control and the candidate (A B A B), with the runs an arm from `bench.py plan EFFECT WORKLOAD...`, which gives each series its own count | by hand |
 | Apply the keep rule above, leaving out a run flagged `BACKUP_RUNNING`, `VIDEO_ENCODING`, `ON_BATTERY`, `IO_BUSY`, `CPU_BUSY`, `GPU_SHARED` or `GPU_FAULT`, or started over the load bound | done: `bench.py compare` |
 | Judge only with noise of the rows' own series, from 2 windows or more, with nothing beside its runs | done: `bench/noise.json` |
 | A verdict on every gate row, and a `PASS`, `FAIL` or `SKIP` line for each gate | done |
@@ -566,9 +574,10 @@ keys: some dimension both keys name (`model`, `release`, `build`, `launch`,
 keys that could share a row; `effort` and `harness` never separate keys,
 since an effort word reads through the settings and a harness holds by
 descent. `bench.py noise` prints
-an entry to paste in. A metric that read the same value in every run is
-left out of that entry's `noise` and listed in its `flat`, with a line saying
-so: a noise of 0 is what `check` refuses, and an MDE of 0 floors no
+an entry to paste in, each figure to 3 decimals. A metric that read the same
+value in every run (its unrounded figure is 0) is left out of that entry's
+`noise` and listed in its `flat`, with a line saying so; one that moved by
+under 0.05% holds the smallest figure, 0.001: a noise of 0 is what `check` refuses, and an MDE of 0 floors no
 interval. On a row the entry holds, `compare` then judges that metric
 against the loss bar, at a figure of 0 for that arm, and counts no gain on
 it. A series holds a metric it lists as flat as it holds one it has a

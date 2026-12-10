@@ -34,6 +34,8 @@ which stops the production server first, holds the GPU lock and restores product
   bench.py plan EFFECT [WORKLOAD...]   runs an arm that resolve EFFECT (such as 3%), from bench/noise.json
   bench.py noise [--ledger FILE] [--window NAME] ROW...  each metric's noise, pooled over setups, and a series
                               entry for bench/noise.json
+  bench.py exclude ROW... WHY  leave ledger rows out of compare and noise, by name too, for a reason no flag
+                              records: a line for each in ledger.excluded.jsonl beside the ledger
   bench.py manifest [--drift] [--from DIR] STEP...   what each planned arm would run and what would judge it:
                               the resolved command and environment, the binary, pack and harness, the noise series
                               per metric, the rows it pools with and whether they served this setup. --drift:
@@ -2390,7 +2392,13 @@ def noise_of(rows):
                 p = pooled.setdefault(m, [0.0, 0, 0])
                 p[0] += (len(v) - 1) * (statistics.stdev(v) / statistics.mean(v)) ** 2
                 p[1], p[2] = p[1] + len(v) - 1, p[2] + len(v)
-    return {m: (round(math.sqrt(a / df), 3), n) for m, (a, df, n) in pooled.items() if n > 2}
+    return {m: (noise_figure(math.sqrt(a / df)), n) for m, (a, df, n) in pooled.items() if n > 2}
+
+
+def noise_figure(cv):
+    """A noise figure as noise.json holds it, to 3 decimals: 0 only for a metric that read one value in every run,
+    which noise() lists as flat; one that moved by less than 0.05% holds the smallest figure, 0.001."""
+    return max(round(cv, 3), 0.001) if cv > 0 else 0.0
 
 
 
@@ -2518,10 +2526,63 @@ def ratio_interval(m, up, ctrl, cand, rng):
 
 
 def void(row):
-    """Why a row cannot enter a comparison, or None."""
+    """Why a row cannot enter a comparison, or None: a void flag, a start over the load bound, or an exclusion
+    (`excluded`, which ledger_rows reads from beside the ledger)."""
     bad = sorted(VOID_FLAGS & set(row.get("flags", [])))
     load = row.get("env0", {}).get("load1", 0)
-    return ", ".join(bad + ([f"started at load {load}"] if load > MAX_LOAD1 else [])) or None
+    return ", ".join(bad + ([f"started at load {load}"] if load > MAX_LOAD1 else [])
+                     + ([f"excluded: {row['excluded']}"] if row.get("excluded") else [])) or None
+
+
+def excluded_file(ledger):
+    return ledger.with_name(ledger.stem + ".excluded.jsonl")
+
+
+def exclusions(ledger):
+    """{(name, t): why} for each row `bench.py exclude` left out of ledger. A row is named by its name and time, not
+    its line, so the record holds whatever reads the ledger."""
+    f = excluded_file(ledger)
+    return {(e["name"], e["t"]): e["why"] for e in map(json.loads, f.read_text().splitlines())} if f.exists() else {}
+
+
+def mark_excluded(rows, ledger):
+    """rows, read from ledger, each one excluded carrying its why in `excluded`, which void() reads."""
+    out = exclusions(ledger)
+    for r in rows:
+        why = out.get((r.get("name"), r.get("t")))
+        if why:
+            r["excluded"] = why
+    return rows
+
+
+def ledger_rows(ledger):
+    with open(ledger) as f:
+        return mark_excluded([json.loads(l) for l in f], ledger)
+
+
+def exclude(args):
+    """Leave ledger rows out of every compare and noise, as void rows are, for a reason their flags do not record (a
+    reviewer's disk reads beside them): a line for each in ledger.excluded.jsonl, beside the ledger, with the row's
+    line, name and time, the reason and when. Appended, never rewritten, so a window writing rows meanwhile loses
+    none. A selection by name then leaves the row out too."""
+    num = lambda a: re.fullmatch(r"-?\d+", a)
+    if len(args) < 2 or not all(map(num, args[:-1])) or num(args[-1]) or not args[-1].strip():
+        sys.exit("usage: bench.py exclude ROW... WHY  (ROW a ledger line, negative from the end; WHY the reason)")
+    rows = ledger_rows(LEDGER) if LEDGER.exists() else []
+    new = []
+    for a in args[:-1]:
+        n = int(a) if int(a) > 0 else len(rows) + 1 + int(a)
+        if not 1 <= n <= len(rows):
+            sys.exit(f"no ledger row {a}: {LEDGER} has {len(rows)}")
+        r = rows[n - 1]
+        if r.get("excluded") or any(e["t"] == r["t"] and e["name"] == r["name"] for e in new):
+            print(f"row {n} {r['name']} {r['t']}: already excluded, {r.get('excluded') or args[-1]}")
+            continue
+        new.append({"row": n, "name": r["name"], "t": r["t"], "why": args[-1], "at": time.strftime("%F %T")})
+    with open(excluded_file(LEDGER), "a") as f:
+        for e in new:
+            f.write(json.dumps(e) + "\n")
+            print(f"row {e['row']} {e['name']} {e['t']}: excluded, {e['why']}")
 
 
 def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None, noise=None):
@@ -2655,8 +2716,7 @@ def select(args):
             arms.append([])
             continue
         if ledger not in read:
-            with open(ledger) as f:
-                read[ledger] = [json.loads(l) for l in f]
+            read[ledger] = ledger_rows(ledger)
         rows = read[ledger]
         n = int(s) if re.fullmatch(r"-?\d+", s) else None
         if n is not None:
@@ -3012,8 +3072,9 @@ PLAN_PREFIX = {"conc": ("c2_", "c4_"), "prefill": ("p3k_", "p10k_", "p30k_")}
 
 def plan(args):
     """Runs an arm that resolve EFFECT on each named workload or metric (all by default), from each series' noise,
-    with both arms at that series' figure. A metric that several series hold gets a line for each, named by its
-    series' number in bench/noise.json."""
+    with both arms at that series' figure. A metric that several series hold gets a line for each. With more than one
+    series, each line names its series' number in bench/noise.json, and each series gets its own count of runs: an
+    arm is judged on its own series' figures, so one series' wide figure does not size another's runs."""
     if not args:
         sys.exit("usage: bench.py plan EFFECT [WORKLOAD...]  (EFFECT such as 3%; WORKLOAD such as thinkdef or think_med)")
     effect, names = parse_effect(args[0]), args[1:] or [m for m, _ in METRICS if m in NOISE and m not in INFO_ONLY]
@@ -3031,16 +3092,17 @@ def plan(args):
             sys.exit(f"no noise row for {w}: one of {', '.join(sorted(NOISE))}, or a workload {', '.join(WORKLOADS)}")
         ms += [m for m in got if m not in ms]
     print(f"{'metric':18} {'noise':>5}  {f'runs an arm for {effect:.0%}':>18}  {f'MDE at {MIN_RUNS} v {MIN_RUNS}':>12}")
-    runs = []
-    for m in ms:
-        held = [(j, e["noise"][m]) for j, e in enumerate(NOISE_SERIES) if m in e["noise"]]
-        for j, cv in held:
-            runs.append(runs_for([cv, cv], effect))
-            print(f"{m:18} {cv:5.1%}  {runs[-1]:>18}  {mde([cv, cv], MIN_RUNS, MIN_RUNS):12.1%}"
-                  + (f"  series {j}" if len(held) > 1 else ""))
-    n = max(runs)
-    print(f"{n} runs an arm, alternated, plus the warm-up: {2 * n + 1} full panels, about "
-          f"{(2 * n + 1) * FULL_PANEL_MIN / 60:.1f} h")
+    lines = [(m, j, e["noise"][m]) for m in ms for j, e in enumerate(NOISE_SERIES) if m in e["noise"]]
+    several = len({j for _, j, _ in lines}) > 1  # an arm is judged on its own series: each gets its own count
+    runs = {}
+    for m, j, cv in lines:
+        runs.setdefault(j, []).append(runs_for([cv, cv], effect))
+        print(f"{m:18} {cv:5.1%}  {runs[j][-1]:>18}  {mde([cv, cv], MIN_RUNS, MIN_RUNS):12.1%}"
+              + (f"  series {j}" if several else ""))
+    for j, ns in sorted(runs.items()):
+        n = max(ns)
+        print((f"series {j}: " if several else "") + f"{n} runs an arm, alternated, plus the warm-up: {2 * n + 1} "
+              f"full panels, about {(2 * n + 1) * FULL_PANEL_MIN / 60:.1f} h")
 
 
 def noise(args):
@@ -3927,7 +3989,7 @@ def instrument_from(args):
     name, a, b, chunk = args
     if len({a, b, chunk}) < 3:
         sys.exit(f"A, B and CHUNK must be three captures, not {a}, {b} and {chunk}")
-    rows = [r for r in map(json.loads, open(LEDGER)) if r["name"] == name and not void(r)]
+    rows = [r for r in ledger_rows(LEDGER) if r["name"] == name and not void(r)]
     bins = {(r.get("prov") or {}).get("bin_sha256") for r in rows}
     if len(rows) < 2 or len(bins) != 1 or None in bins:
         sys.exit(f"{name}: {len(rows)} ledger rows on {len(bins)} binaries, void ones left out; the repeat needs 2 "
@@ -4564,6 +4626,7 @@ def manifest(args):
                 bad.append(f"ledger line {n} is not readable ({why.msg}), so it is left out here")
         for why in bad:
             print(why)
+        mark_excluded([r for _, r in ledger], LEDGER)
     (harness, h_dirty), (repo, r_dirty) = commit_of(DM), commit_of(REPO)
     print(f"manifest of {REPO.name}: harness {harness}{' UNCOMMITTED' if h_dirty else ''} (deep-mountain),"
           f" model repo {repo}{' UNCOMMITTED' if r_dirty else ''},"
@@ -4692,6 +4755,8 @@ if __name__ == "__main__":
         plan(args)
     elif cmd == "noise":
         noise(args)
+    elif cmd == "exclude":
+        exclude(args)
     elif cmd == "manifest":
         manifest(args)
     elif cmd == "kldcompare":
