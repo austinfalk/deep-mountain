@@ -240,6 +240,10 @@ class Plan(Base):
         f.write_bytes(b"new")
         self.assertEqual(self.render(), [f"server {self.p['models'] / 'org/Beta-8bit'}", f"record {self.p['launch']}"])
         self.assertEqual(self.render(), [])
+        # As a reconversion leaves it: the same names and sizes, written again.
+        st = f.stat()
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        self.assertEqual(self.render(), [f"server {self.p['models'] / 'org/Beta-8bit'}", f"record {self.p['launch']}"])
 
     def test_it_names_a_missing_build_and_a_missing_pack(self):
         (self.p["models"] / "org/Beta-8bit/config.json").unlink()
@@ -498,10 +502,15 @@ class Health(unittest.TestCase):
 
 
 class Lib(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+
     def sh(self, script, env=None):
         r = subprocess.run(["sh", "-c", f'SERVE="$1"; . "$SERVE/lib.sh"; {script}', "sh", str(SERVE)],
                            capture_output=True, text=True,
-                           env={"PATH": os.environ["PATH"], "HOME": "/nonexistent", "LLM_REPO": "/nonexistent",
+                           env={"PATH": os.environ["PATH"], "HOME": self.home, "LLM_REPO": "/nonexistent",
                                 **(env or {})})
         return r.returncode, r.stdout, r.stderr
 
