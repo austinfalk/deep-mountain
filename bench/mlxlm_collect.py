@@ -1,10 +1,13 @@
 """Upstream tests/inkling2_kld.py `collect`, run in-process by mlx-lm (ml-explore/mlx-lm#2086) instead of over HTTP: the same corpus,
 cut the same way, and the same JSON (token strings, top-K {token: logprob}, the text token's logprob).
 Run by `bench.py kldref`, with settings python.mlxlm, the corpus at --root (corpus/kld in the results folder):
-   PYTHON -I deep-mountain/bench/mlxlm_collect.py --root CORPUS_KLD MODEL_DIR OUT [--chars N] [--stream] [files...]
+   PYTHON -I deep-mountain/bench/mlxlm_collect.py --root CORPUS_KLD MODEL_DIR OUT [--chars N] [--stream] [--prov FILE]
+                                                  [files...]
+--prov writes what ran (MLX, mlx-lm and its commit, --stream) to FILE, after OUT.
 --stream (settings reference_stream) is for weights larger than memory: it runs the model a layer at a time, each layer's
-weights read once for every chunk of every text, and writes the same JSON. It runs Qwen4 (mlx-lm's qwen4_exp) only."""
-import argparse, json, sys
+weights read once for every chunk of every text, and writes the same JSON. It runs Qwen4 (mlx-lm's qwen4_exp) only, and
+only the forward it was checked against (FORWARD)."""
+import argparse, hashlib, importlib, json, sys
 from pathlib import Path
 import mlx.core as mx
 import numpy as np
@@ -19,6 +22,31 @@ ap.add_argument("--chars", type=int, default=6000); ap.add_argument("--top", typ
 ap.add_argument("--chunk", type=int, default=1024)
 ap.add_argument("--stream", action="store_true")
 ap.add_argument("files", nargs="*")
+ap.add_argument("--prov")
+# What streamed() restates of mlx-lm, and so must not change under it: the Qwen4 forward's masks, positions, caches and
+# layer loop, and the n-gram lookups cut_tables records. Their sha256 is FORWARD, the source both checks wrote the same
+# bytes on: bench/test_mlxlm_collect.py on the CPU and the Qwen4 repo's scripts/stream-check.py on the GPU. --stream
+# refuses any other: for a new mlx-lm, set FORWARD to the sha256 it prints, then keep it only when both checks pass.
+SOURCE = ("mlx_lm.models.qwen4_exp.model", "mlx_lm.models.qwen4_exp.layers", "mlx_lm.models.qwen4_exp.config",
+          "mlx_lm.models.qwen4_exp.checkpoint", "mlx_lm.models.cache", "mlx_lm.layers.attention",
+          "mlx_lm.layers.recurrent")
+FORWARD = "ae3a1a588629fd0e66137b53c2a7d473b00441a933f29980f57d87c42f09a269"
+
+
+def forward():
+    """The sha256 of SOURCE as this python imports it: a line of each module's name and its file's sha256."""
+    files = ((m, Path(importlib.import_module(m).__file__).read_bytes()) for m in SOURCE)
+    return hashlib.sha256("".join(f"{m} {hashlib.sha256(b).hexdigest()}\n" for m, b in files).encode()).hexdigest()
+
+
+def provenance(stream):
+    """What ran: MLX, and mlx-lm's version, source and commit (pip's direct_url.json), and with --stream the forward."""
+    from importlib.metadata import distribution
+    d = distribution("mlx-lm")
+    url = json.loads(d.read_text("direct_url.json") or "{}")
+    return {"mlx": mx.__version__, "mlx_lm": d.version, "mlx_lm_url": url.get("url"),
+            "mlx_lm_commit": url.get("vcs_info", {}).get("commit_id"), "stream": stream,
+            "forward": forward() if stream else None}
 
 
 def whole(model, texts, size):
@@ -54,10 +82,12 @@ class Rows:
 
 
 def cut_tables(ngram, xs, caches):
-    """An n-gram embedding's tables (38 GiB in Qwen4's layer 1) cut to the rows the texts read, one table in memory
-    at a time. The rows hang on the ids alone: they are recorded through the embedding itself, on fresh caches of its
-    layer (one a text)."""
+    """An n-gram embedding's tables (38 GiB in Qwen4's layer 1) cut to the rows the texts read, read one table at a
+    time. The rows hang on the ids alone: they are recorded through the embedding itself, on fresh caches of its layer
+    (one a text)."""
     tables = ngram.ngram_embedding
+    if any("scales" in t for t in tables):
+        sys.exit("--stream cuts float n-gram tables, and this reference's are quantized")
     seen = [Seen(t) for t in tables]
     tables[:] = seen
     for doc_x, cache in zip(xs, caches):
@@ -106,6 +136,10 @@ a = ap.parse_args()
 model, tok = load(a.model, lazy=a.stream)
 if a.stream and type(model).__module__ != "mlx_lm.models.qwen4_exp.model":
     sys.exit(f"--stream runs mlx-lm's qwen4_exp only, not {type(model).__module__}")
+if a.stream and forward() != FORWARD:
+    sys.exit(f"--stream: this mlx-lm's Qwen4 source (sha256 {forward()}) is not the one the stream was checked on "
+             f"({FORWARD}). Set FORWARD in {__file__} to it only once bench/test_mlxlm_collect.py, with this python, and "
+             "the Qwen4 repo's scripts/stream-check.py both write the same bytes on it")
 names = a.files or CORPUS
 texts = [tok.encode((Path(a.root) / name).read_text(encoding="utf-8", errors="replace")[: a.chars],
                     add_special_tokens=False) for name in names]
@@ -128,4 +162,6 @@ for name, ids, chunks in zip(names, texts, (streamed if a.stream else whole)(mod
     docs.append({"file": name, "tokens": toks, "top": tops[: len(ids)], "logprob": lps[: len(ids)]})
     print(f"{name}: {len(ids)} positions", flush=True)
 Path(a.out).write_text(json.dumps({"top": a.top, "docs": docs}))
+if a.prov:
+    Path(a.prov).write_text(json.dumps(provenance(a.stream)))
 print(f"peak memory {mx.get_peak_memory() / 2**30:.1f} GiB", flush=True)

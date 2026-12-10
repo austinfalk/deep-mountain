@@ -2,9 +2,10 @@
 """Tests for mlxlm_collect.py: with --stream, a layer at a time, it writes the bytes the whole model writes. The model
 is a tiny random Qwen4 (mlx-lm's qwen4_exp, Qwen/Qwen4-35B-A3B's text config with every size cut: deltanet and
 attention layers, the n-gram PLE, the indexer picking key blocks), run on the CPU. It needs a python with mlx-lm's
-Qwen4 port, settings' python.mlxlm; under any other python, CI's included, it skips.
+Qwen4 port, settings' python.mlxlm; under any other python, CI's included, it skips. kldref runs it with --gate
+before it streams: there a skip fails, as a failure does.
 
-  PYTHON bench/test_mlxlm_collect.py
+  PYTHON bench/test_mlxlm_collect.py [--gate]
 
 With KLD_TOKENIZER (a folder holding a tokenizer.json, such as the release's tokenizer-compat/) and KLD_CORPUS
 (corpus/kld in the results home) set, it also runs the corpus's short and long cuts through that tokenizer, at
@@ -64,12 +65,12 @@ def byte_tokenizer(dst):
     return len(alphabet), 0
 
 
-def collect(root, model, out, *args):
+def collect(root, model, out, *args, script=HERE / "mlxlm_collect.py"):
     """mlxlm_collect.py's JSON, run in this process (on the CPU, the default device here)."""
     argv, sys.argv = sys.argv, ["mlxlm_collect.py", "--root", str(root), str(model), str(out), *args]
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            runpy.run_path(str(HERE / "mlxlm_collect.py"), run_name="__main__")
+            runpy.run_path(str(script), run_name="__main__")
     finally:
         sys.argv = argv
     return Path(out).read_bytes()
@@ -98,15 +99,21 @@ class Stream(unittest.TestCase):
             self.fail(f"--stream differs at {len(diff)} positions, the first {diff[:3]}")
         return json.loads(whole)
 
-    def test_stream_writes_the_whole_models_bytes(self):
+    def byte_model(self):
+        """The tiny model with a byte tokenizer, and TEXTS of its words: (model, root)."""
         model, root = self.d / "byte", self.d / "texts"
-        model.mkdir()
-        tiny_qwen4(model, *byte_tokenizer(model))
-        r = random.Random(0)
-        for name, n in TEXTS.items():
-            words = "".join(r.choice(WORDS) + r.choice((" ", " ", ", ", ".\n")) for _ in range(n))
-            (root / name).parent.mkdir(parents=True, exist_ok=True)
-            (root / name).write_text(words[:n])
+        if not model.exists():
+            model.mkdir()
+            tiny_qwen4(model, *byte_tokenizer(model))
+            r = random.Random(0)
+            for name, n in TEXTS.items():
+                words = "".join(r.choice(WORDS) + r.choice((" ", " ", ", ", ".\n")) for _ in range(n))
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(words[:n])
+        return model, root
+
+    def test_stream_writes_the_whole_models_bytes(self):
+        model, root = self.byte_model()
         got = self.same(root, model, "--chunk", str(CHUNK), *TEXTS)
         # Not a vacuous match: every position of every text, and logits that move with the text.
         self.assertEqual([len(d["tokens"]) for d in got["docs"]], list(TEXTS.values()))
@@ -115,6 +122,24 @@ class Stream(unittest.TestCase):
             self.assertTrue(all(math.isfinite(v) for v in d["logprob"][1:]))
         firsts = {max(t, key=t.get) for d in got["docs"] for t in d["top"][1:]}
         self.assertGreater(len(firsts), 5, firsts)
+        # What kldref records beside the reference: the mlx-lm that ran and, streamed, the source it was checked on.
+        collect(root, model, self.d / "p.json", "--stream", "--chunk", str(CHUNK), "--prov", str(self.d / "prov.json"),
+                *TEXTS)
+        prov = json.loads((self.d / "prov.json").read_text())
+        self.assertEqual((prov["stream"], len(prov["forward"])), (True, 64))
+        self.assertTrue(prov["mlx"] and prov["mlx_lm"], prov)
+
+    def test_stream_refuses_other_source(self):
+        """--stream runs only on the mlx-lm source the checks passed on (FORWARD): another forward is refused."""
+        model, root = self.byte_model()
+        src = (HERE / "mlxlm_collect.py").read_text()
+        forward = next(x for x in src.splitlines() if x.startswith("FORWARD = "))
+        other = self.d / "mlxlm_collect.py"
+        other.write_text(src.replace(forward, 'FORWARD = "0" * 64'))
+        with self.assertRaises(SystemExit) as e:
+            collect(root, model, self.d / "x.json", "--stream", "--chunk", str(CHUNK), *TEXTS, script=other)
+        self.assertIn("is not the one the stream was checked on", str(e.exception))
+        self.assertFalse((self.d / "x.json").exists())
 
     @unittest.skipUnless(REAL, "set KLD_TOKENIZER and KLD_CORPUS to run the corpus too")
     def test_the_corpus_short_and_long(self):
@@ -123,7 +148,9 @@ class Stream(unittest.TestCase):
         shutil.copytree(os.environ["KLD_TOKENIZER"], model)
         tk = Tokenizer.from_file(str(model / "tokenizer.json"))
         vocab = -(-tk.get_vocab_size(with_added_tokens=True) // 64) * 64
-        tiny_qwen4(model, vocab, tk.token_to_id("<|endoftext|>") or 0)
+        eos = tk.token_to_id("<|endoftext|>")
+        self.assertIsNotNone(eos, "the tokenizer has no <|endoftext|>")
+        tiny_qwen4(model, vocab, eos)
         root = Path(os.environ["KLD_CORPUS"])
         short = self.same(root, model)
         long = self.same(root, model, "--chars", "100000", "docs/reference.md", "app/CLAUDE.md")
@@ -132,5 +159,12 @@ class Stream(unittest.TestCase):
               f"{len(long['docs'])}, the same bytes", file=sys.stderr)
 
 
+GATE = ("test_stream_writes_the_whole_models_bytes", "test_stream_refuses_other_source")
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--gate"]:  # kldref's, before it streams: both checks run here, and pass
+        r = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite(Stream(t) for t in GATE))
+        if r.skipped:
+            print(f"--gate: skipped ({r.skipped[0][1]}): run it with settings python.mlxlm", file=sys.stderr)
+        sys.exit(0 if r.wasSuccessful() and not r.skipped and r.testsRun == len(GATE) else 1)
     unittest.main(verbosity=1)
