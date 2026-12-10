@@ -15,6 +15,9 @@ TOOLS = {  # modules that are not tests: the first four load MLX as they load, t
     "scripts/gpu-tool.py": "import mlx_lm\n",
     "helper.py": "import tool\n",
     "scripts/lazy-tool.py": "def load():\n    from mlx_lm import load\n    return load\n",
+    "pkg/gpu.py": "import mlx\n",
+    "main_tool.py": 'def f():\n    return 1\n\n\nif __name__ == "__main__":\n    import mlx\n',  # MLX as a script only
+    "plain.py": "def tool():\n    return 1\n",  # a function named as a tool is
 }
 GUARDED = {
     "test_try.py": 'import os\nMETAL = os.environ.get("DM_METAL_TESTS") == "1"\ntry:\n    if not METAL:\n'
@@ -31,6 +34,9 @@ GUARDED = {
     "test_source.py": 'from pathlib import Path\nTEXT = Path("scripts/gpu-tool.py").read_text()\n',  # loads nothing
     "test_lazy.py": 'import importlib.util\nspec = importlib.util.spec_from_file_location("lazy", '
                     '"scripts/lazy-tool.py")\n',
+    "test_main.py": "import main_tool\n",
+    "test_fn.py": "from plain import tool\n",
+    "test_zero.py": 'import os\nif os.environ.get("DM_METAL_TESTS", "0") == "0":\n    raise SystemExit\nimport mlx\n',
 }
 
 
@@ -68,7 +74,9 @@ class CheckMetal(unittest.TestCase):
                                     '    raise unittest.SkipTest("on")\nimport mlx\n', 4),  # leaves the wrong way
                 ("test_try_tool.py", "import try_tool\n", 1),  # a tool's import in a block at its top level
                 ("test_helper.py", "import helper\n", 1),  # a module that loads a tool
-                ("test_from_pkg.py", "from pkg import tool\n", 1),
+                ("test_from_pkg.py", "from pkg import gpu\n", 1),
+                ("test_none_on.py", 'import os\nif os.environ.get("DM_METAL_TESTS") is None:\n    import mlx\n',
+                 3),  # true with the opt-in off
                 ("test_spec.py", 'import importlib.util\nspec = importlib.util.spec_from_file_location("g", '
                                  '"scripts/gpu-tool.py")\n', 2),  # a hyphenated tool, loaded by its path
                 ("test_runpy.py", 'import runpy\nrunpy.run_path("tool.py")\n', 2),

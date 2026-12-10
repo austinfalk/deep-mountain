@@ -7,14 +7,14 @@ beside scored windows too, and the GPU must be the window's alone.
 
 check.sh runs it on every repo. A tracked test_*.py may load mlx or mlx_lm, or a GPU tool, only behind the opt-in.
 A GPU tool is a tracked module that is not a test and loads MLX as it loads (an import at its top level, or in a
-block there, not in a function), or loads such a module. To load is to import it (`import tool`, `from pkg import
-tool`), or to name its file in a call that loads or runs one (importlib's spec_from_file_location, runpy, subprocess);
+block there, not in a function or an `if __name__` block), or loads such a module. To load is to import it (`import
+tool`, or `from pkg import tool` for pkg/tool.py), or to name its file in a call that loads or runs one (importlib's spec_from_file_location, runpy, subprocess);
 a path held in a variable is not seen. Behind the opt-in is:
 - inside an `if` that is true only with DM_METAL_TESTS=1, or the `else` of one that is true only without it;
 - after an `if` in the same or an enclosing block that leaves (raise, return, a skip) when the opt-in is off;
 - in a function or class a skip decorator holds back when the opt-in is off (skipUnless, skipIf).
-A name bound from an expression that reads DM_METAL_TESTS reads it the same way; `not`, `!=` and `not in` turn the
-reading over, and in an `and` or `or` the first part that reads it counts. Tools that are not tests may import mlx:
+A name bound from an expression that reads DM_METAL_TESTS reads it the same way; `not`, `!=`, `not in`, and a
+comparison with "0", "" or None turn the reading over, and in an `and` or `or` the first part that reads it counts. Tools that are not tests may import mlx:
 check.sh does not run them. A test that starts a GPU process another way (mlx-serve) is what the window's GPU_SHARED
 guard in bench.py catches.
 """
@@ -28,12 +28,20 @@ LOADERS = ("spec_from_file_location", "SourceFileLoader", "run_path", "run_modul
 
 
 def imported(node):
-    """The module names an import statement names: the top package, and for `from pkg import x`, x too."""
+    """The module names an import statement names: the top package and the whole dotted name, and for `from pkg
+    import x`, pkg.x too (a module x in pkg, or only a name there: wanted holds tools by their paths)."""
     if isinstance(node, ast.Import):
-        return [a.name.split(".")[0] for a in node.names]
+        return [n for a in node.names for n in (a.name.split(".")[0], a.name)]
     if isinstance(node, ast.ImportFrom):
-        return ([node.module.split(".")[0]] if node.module and not node.level else []) + [a.name for a in node.names]
+        top = [node.module.split(".")[0]] if node.module and not node.level else []
+        return top + [f"{node.module}.{a.name}" if node.module else a.name for a in node.names]
     return []
+
+
+def dotted(f):
+    """The names a module at path f is imported by: a.b.c for a/b/c.py, b.c and c."""
+    parts = [*f.parent.parts, f.stem]
+    return {".".join(parts[i:]) for i in range(len(parts))}
 
 
 BLOCKS = tuple(getattr(ast, n) for n in ("stmt", "excepthandler", "match_case") if hasattr(ast, n))  # 3.10 on
@@ -71,7 +79,8 @@ def at_load(stmts):
     """The statements Python runs as it loads a module: its top level and the blocks there, not function bodies."""
     for n in stmts:
         yield n
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) or (
+                isinstance(n, ast.If) and "__name__" in ast.unparse(n.test)):  # a function, or a script's main block
             continue
         for field in ("body", "orelse", "finalbody"):
             block = getattr(n, field, None)
@@ -81,8 +90,8 @@ def at_load(stmts):
             yield from at_load(h.body)
 
 
-def gpu_tools(files):
-    """(module names, file names) of the tracked modules that are not tests and load MLX as they load."""
+def gpu_tools(files, root):
+    """(module names, file names) of the tracked modules under root that are not tests and load MLX as they load."""
     trees = {}
     for f in files:
         if f.name.startswith("test_"):
@@ -96,10 +105,10 @@ def gpu_tools(files):
         more = {f for f, tree in trees.items() if f not in found
                 and any(loads(n, names, {g.name for g in found}) for n in at_load(tree.body))}
         if not more:
-            return {f.stem for f in found}, {f.name for f in found}
+            return {n for f in found for n in dotted(f.relative_to(root))}, {f.name for f in found}
         for f in more:
             found[f] = True
-            names.add(f.stem)
+            names |= dotted(f.relative_to(root))
 
 
 def sign(expr, names):
@@ -109,7 +118,10 @@ def sign(expr, names):
     if isinstance(expr, ast.BoolOp):
         return next((s for s in (sign(v, names) for v in expr.values) if s), 0)
     if isinstance(expr, ast.Compare) and len(expr.ops) == 1:
-        s = sign(expr.left, names) or sign(expr.comparators[0], names)
+        a, b = expr.left, expr.comparators[0]
+        s, other = (sign(a, names), b) if sign(a, names) else (sign(b, names), a)
+        if isinstance(other, ast.Constant) and other.value in (None, "", "0", 0, False):  # == "0", is None: off
+            s = -s
         return -s if isinstance(expr.ops[0], (ast.NotEq, ast.NotIn, ast.IsNot)) else s
     if isinstance(expr, ast.Name) and expr.id in names:
         return names[expr.id]
@@ -179,7 +191,7 @@ def problems(root):
     """Each unguarded import of MLX, or of a GPU tool, in a tracked test, as path:line: what."""
     ls = subprocess.run(["git", "-C", str(root), "ls-files", "*.py"], capture_output=True, text=True, check=True)
     files = [root / f for f in ls.stdout.split()]
-    tools, tool_files = gpu_tools(files)
+    tools, tool_files = gpu_tools(files, root)
     wanted = set(MLX) | tools
     errs = []
     for f in files:

@@ -1093,10 +1093,10 @@ def quiet():
 
 def gpu_sharers():
     """[[pid, command]] of each process outside the harness (harness_roots and what they started) that runs MLX: it
-    maps one of MLX_FILES (lsof), or is an mlx-serve. [] when none does; None when ps or lsof read nothing, which is
-    unknown: no flag, and no wait."""
+    maps one of MLX_FILES (lsof), or is an mlx-serve. [] when none does; None when ps reads nothing, or lsof reads
+    nothing and ps names no other mlx-serve, which is unknown: no flag, and no wait."""
     procs, files = parse_cpu_times(sh("ps", "-Ao", "pid=,ppid=,time=,comm=")), sh("lsof", "-n", "-Fpn")
-    if not procs or not files:
+    if not procs:
         return None
     ours, mapped, pid = process_tree(procs, harness_roots()), set(), None
     for line in files.splitlines():  # p<pid>, then n<file> for each file it holds
@@ -1104,8 +1104,9 @@ def gpu_sharers():
             pid = int(line[1:]) if line[1:].isdigit() else None
         elif line[:1] == "n" and pid is not None and os.path.basename(line[1:]) in MLX_FILES:
             mapped.add(pid)
-    return [[p, os.path.basename(procs[p][2])] for p in sorted(procs) if p not in ours
-            and (p in mapped or os.path.basename(procs[p][2]) == SERVER_COMM)]
+    shared = [[p, os.path.basename(procs[p][2])] for p in sorted(procs) if p not in ours
+              and (p in mapped or os.path.basename(procs[p][2]) == SERVER_COMM)]
+    return shared or (None if not files else [])  # with no lsof, the mlx-serves ps names, else unknown
 
 
 def shared_names(shared):

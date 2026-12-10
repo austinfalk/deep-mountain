@@ -425,7 +425,7 @@ do it when you plan the window), or *(not yet)*.
 
 | Rule | State |
 |---|---|
-| Run one GPU job at a time. `window.sh` holds `~/.mlx-serve/window.lock`, one lock for every checkout of every model repo, and writes its pid and model repo into it. Outside a window, `bench.py serve`, `kldref` and `probe` take it themselves, `serve` refuses while any mlx-serve runs, `bench.py stop` frees a lock `serve` took and refuses while a window runs, and `build.sh` takes it for a build | done |
+| Run one GPU job at a time. `window.sh` holds `~/.mlx-serve/window.lock`, one lock for every checkout of every model repo, and writes its pid and model repo into it. Outside a window, `bench.py serve`, `kldref` and `probe` take it themselves, every GPU step (`serve`, `run`, the gates, `kldref`, `probe`) refuses while another mlx-serve runs, `bench.py stop` frees a lock `serve` took and refuses while a window runs, and `build.sh` takes it for a build | done |
 | Kill only a server: `bench.py stop` signals a pidfile's pid only when `ps` names it `mlx-serve` | done |
 | Stop production when it is loaded, wait until no `mlx-serve` runs, and start production again after the window if this window stopped it | done: `window.sh` |
 | Check every step's config, its keys, its binary and its pack before anything stops; the settings and the noise file too | done: `bench.py check` |

@@ -1208,7 +1208,9 @@ class Logs(unittest.TestCase):
         self.assertEqual(b.shared_names(REAL_GPU_SHARERS()), "python3.12 (pid 70), mlx-serve (pid 80)")
         for unread in ("ps", "lsof"):  # either read failing is unknown, not clear: no flag, and no wait
             patch(self, sh=lambda *cmd: "" if cmd[0] == unread else {"ps": ps, "lsof": lsof}[cmd[0]])
-            self.assertIsNone(REAL_GPU_SHARERS(), unread)
+            self.assertEqual(REAL_GPU_SHARERS(), None if unread == "ps" else [[80, "mlx-serve"]], unread)
+        patch(self, sh=lambda *cmd: "" if cmd[0] == "lsof" else ps.replace("/prod/mlx-serve", "/prod/other"))
+        self.assertIsNone(REAL_GPU_SHARERS())  # ps alone names no server: still unknown
 
     def test_quiet_waits_for_mlx_beside_it_then_refuses(self):
         """A step waits while another process runs MLX, as it waits for the load, and refuses after LOAD_WAIT_S."""
@@ -2883,6 +2885,17 @@ class Lock(unittest.TestCase):
             b.kldref()
         self.assertEqual(len(got), 3)
         self.assertTrue(b.LOCK.is_dir())
+        b.LOCK.rmdir()
+
+        def refuse():
+            got.append(("quiet", b.LOCK.is_dir()))
+            sys.exit("load average 9.0 stayed over 4.0 for 600 s; refusing")
+        patch(self, quiet=refuse)
+        with self.assertRaises(SystemExit):
+            b.kldref()
+        self.assertEqual(got[-1], ("quiet", True))
+        self.assertEqual(len(got), 4)  # no collector runs
+        self.assertFalse(b.LOCK.exists())  # a refusal gives the lock back
 
     def test_kldref_streams_where_settings_say(self):
         """settings reference_stream runs both of kldref's passes a layer at a time (mlxlm_collect.py --stream),
