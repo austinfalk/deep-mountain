@@ -200,10 +200,13 @@ def stream(body):
 
 
 def tracked(root):
-    """The files git tracks under root, its submodules' included, resolved; None when root is no git checkout."""
+    """The files git tracks under root, its submodules' included, resolved; None when root is no git checkout. A
+    tracked link is not one: what it points at is readable only when git tracks that too."""
     r = subprocess.run(["git", "-C", str(root), "ls-files", "--recurse-submodules", "-z"], capture_output=True)
-    return {(root / f).resolve() for f in r.stdout.decode("utf-8", "replace").split("\0") if f} if r.returncode == 0 \
-        else None
+    if r.returncode:
+        return None
+    return {(root / f).resolve() for f in r.stdout.decode("utf-8", "replace").split("\0")
+            if f and not (root / f).is_symlink()}
 
 
 class Tools:
@@ -215,12 +218,15 @@ class Tools:
         self.root, self.client = Path(root).resolve(), client
         self.tracked = tracked(self.root)
         self.dirs = None if self.tracked is None else {d for f in self.tracked for d in f.parents}
+        # A disk that ignores case (macOS's, by default) opens README.md as readme.md, as the client would.
+        self.folded = None if self.tracked is None else {str(f).casefold() for f in self.tracked | self.dirs}
 
     def shown(self, q):
         """Whether a resolved path may be read or listed."""
         if not (q == self.root or self.root in q.parents) or ".git" in q.relative_to(self.root).parts:
             return False
-        return self.tracked is None or q in self.tracked or q in self.dirs
+        return (self.tracked is None or q in self.tracked or q in self.dirs
+                or q.exists() and str(q).casefold() in self.folded)
 
     def path(self, p):
         q = (self.root / (p or ".")).resolve()

@@ -139,7 +139,11 @@ LONGCTX = (115000, 100000)
 NEEDLES = (115000, 215000)
 LONG_ROOM = 6000
 GROW_CHARS = 150_000  # chars a growth turn adds, about 50K tokens
-VOID_FLAGS = {"ON_BATTERY", "VIDEO_ENCODING", "BACKUP_RUNNING", "IO_BUSY", "CPU_BUSY", "GPU_FAULT"}
+VOID_FLAGS = {"ON_BATTERY", "VIDEO_ENCODING", "BACKUP_RUNNING", "IO_BUSY", "CPU_BUSY", "GPU_SHARED", "GPU_FAULT"}
+# GPU_SHARED: a process outside the harness ran MLX when a run ended. Every MLX process maps MLX's library and kernels
+# (MLX_FILES), as an mlx-serve or a python with mlx does; the system's own Metal users (apps drawing their windows,
+# media analysis) map other .metallib files, which on 2026-12-10 a dozen processes held, so those do not count.
+MLX_FILES = ("libmlx.dylib", "mlx.metallib")
 # CPU_BUSY: processes outside the harness used more than CPU_MAX_CORES cores on average over the busiest CPU_SPAN
 # seconds of a run, from every process's CPU time read each CPU_EVERY seconds with `ps`. The harness is this process,
 # the server and every process they started, told apart by pid: a name cannot do it, since `ps` and `top` show a
@@ -1059,14 +1063,46 @@ def take_lock():
 
 
 def quiet():
-    """Wait for the machine to settle, and refuse to start on a loaded one."""
-    t0 = time.monotonic()
-    while os.getloadavg()[0] > MAX_LOAD1:
-        if time.monotonic() - t0 > LOAD_WAIT_S:
-            sys.exit(f"load average {os.getloadavg()[0]:.1f} stayed over {MAX_LOAD1} for {LOAD_WAIT_S} s; refusing")
-        if time.monotonic() - t0 < 1:
-            log(f"load average {os.getloadavg()[0]:.1f} is over {MAX_LOAD1}; waiting")
+    """Wait for the machine to settle, and refuse to start on a loaded one, or beside another process that runs MLX
+    (gpu_sharers): a GPU job times its own work only."""
+    t0, said = time.monotonic(), set()
+    while True:
+        load, shared = os.getloadavg()[0], gpu_sharers()
+        if load <= MAX_LOAD1 and not shared:
+            return
+        waited = time.monotonic() - t0
+        if load > MAX_LOAD1:
+            if waited > LOAD_WAIT_S:
+                sys.exit(f"load average {load:.1f} stayed over {MAX_LOAD1} for {LOAD_WAIT_S} s; refusing")
+            why = f"load average {load:.1f} is over {MAX_LOAD1}"
+        else:
+            if waited > LOAD_WAIT_S:
+                sys.exit(f"GPU_SHARED: {shared_names(shared)} still ran MLX after {LOAD_WAIT_S} s; refusing")
+            why = f"GPU_SHARED: {shared_names(shared)} runs MLX"
+        if why[:8] not in said:  # each reason once
+            said.add(why[:8])
+            log(f"{why}; waiting")
         time.sleep(10)
+
+
+def gpu_sharers():
+    """[[pid, command]] of each process outside the harness (harness_roots and what they started) that runs MLX: it
+    maps one of MLX_FILES (lsof), or is an mlx-serve. [] when none does, or ps or lsof read nothing."""
+    procs = parse_cpu_times(sh("ps", "-Ao", "pid=,ppid=,time=,comm="))
+    if not procs:
+        return []
+    ours, mapped, pid = process_tree(procs, harness_roots()), set(), None
+    for line in sh("lsof", "-n", "-Fpn").splitlines():  # p<pid>, then n<file> for each file it holds
+        if line[:1] == "p":
+            pid = int(line[1:]) if line[1:].isdigit() else None
+        elif line[:1] == "n" and pid is not None and os.path.basename(line[1:]) in MLX_FILES:
+            mapped.add(pid)
+    return [[p, os.path.basename(procs[p][2])] for p in sorted(procs) if p not in ours
+            and (p in mapped or os.path.basename(procs[p][2]) == SERVER_COMM)]
+
+
+def shared_names(shared):
+    return ", ".join(f"{name} (pid {pid})" for pid, name in shared)
 
 
 def boot_log():
@@ -1527,7 +1563,7 @@ def cpu_used(before, after):
     whatever its command reads now (a process may rewrite its argv[0], which `comm` shows); one started since, or
     whose time fell (a reused pid), all of its time. A process that started and ended between the reads is not seen:
     a stream of processes shorter than CPU_EVERY reads at about their mean lifetime over twice CPU_EVERY of their load
-    (1 s ones, a tenth), which host_other in cpu_other does see."""
+    (1 s ones, a tenth), which host_mean and host_peak in cpu_other do see."""
     used = {}
     for pid, (_, t, _) in after.items():
         old = before.get(pid)
@@ -1586,13 +1622,14 @@ def cpu_busy(cpu):
 def disturbed(e0, row, cfg):
     """The void flags a run's surroundings earn, from what its row records of them: power, video encoding and a
     backup (env1, and e0 from before the run), disk traffic (io_mbs), other processes' CPU (cpu_other), a GPU fault
-    (gpu_faults)."""
+    (gpu_faults), another process running MLX as the run ended (gpu_shared; quiet() saw none as it began)."""
     e1 = row["env1"]
     return ({"ON_BATTERY"} if not e1["ac"] else set()) | \
         ({"VIDEO_ENCODING"} if max(e0["video_cpu"], e1["video_cpu"]) > 5 else set()) | \
         ({"BACKUP_RUNNING"} if max(e0["backup_cpu"], e1["backup_cpu"]) > 20 else set()) | \
         ({"IO_BUSY"} if io_busy(row.get("io_mbs"), cfg) else set()) | \
-        ({"CPU_BUSY"} if cpu_busy(row.get("cpu_other")) else set()) | ({"GPU_FAULT"} if row.get("gpu_faults") else set())
+        ({"CPU_BUSY"} if cpu_busy(row.get("cpu_other")) else set()) | ({"GPU_FAULT"} if row.get("gpu_faults") else set()) | \
+        ({"GPU_SHARED"} if row.get("gpu_shared") else set())
 
 
 def sh(*cmd):
@@ -1715,23 +1752,27 @@ class Sampler:
         which sees processes too short-lived for `ps` and the kernel's own work, the harness's included, so they are
         recorded and not judged. None when no two reads were taken. since: the first read to count."""
         with self.cpu_lock:
-            reads = self.cpu_reads[since:]
-            secs = sum(r[0] for r in reads)
-            if not secs:
-                return None
-            wide = [(r[0], r[2]) for r in reads] if all(r[2] is not None for r in reads) else None
-            out = {"mean": round(sum(r[1] for r in reads) / secs, 2), "peak": round(busiest([r[:2] for r in reads]), 2),
-                   "host_mean": round(sum(c for _, c in wide) / secs, 2) if wide else None,
-                   "host_peak": round(busiest(wide), 2) if wide else None, "seconds": round(secs)}
-            if top:
-                out["top"] = [[k, round(v, 1)] for k, v in sorted(self.cpu_top.items(), key=lambda kv: -kv[1])[:5]]
-            return out
+            return self.cpu_figures(since, top)
+
+    def cpu_figures(self, since, top):
+        """cpu_result's figures; the caller holds cpu_lock."""
+        reads = self.cpu_reads[since:]
+        secs = sum(r[0] for r in reads)
+        if not secs:
+            return None
+        wide = [(r[0], r[2]) for r in reads] if all(r[2] is not None for r in reads) else None
+        out = {"mean": round(sum(r[1] for r in reads) / secs, 2), "peak": round(busiest([r[:2] for r in reads]), 2),
+               "host_mean": round(sum(c for _, c in wide) / secs, 2) if wide else None,
+               "host_peak": round(busiest(wide), 2) if wide else None, "seconds": round(secs)}
+        if top:
+            out["top"] = [[k, round(v, 1)] for k, v in sorted(self.cpu_top.items(), key=lambda kv: -kv[1])[:5]]
+        return out
 
     def cpu_section(self):
         """cpu_result over the reads since cpu_section's last call, without top."""
-        with self.cpu_lock:
+        with self.cpu_lock:  # one hold: a read landing between the cut and the figures would count in two rows
             start, self.cpu_sec0 = self.cpu_sec0, len(self.cpu_reads)
-        return self.cpu_result(since=start, top=False) if start < self.cpu_sec0 else None
+            return self.cpu_figures(start, False) if start < self.cpu_sec0 else None
 
     def result(self):
         if not self.on:
@@ -2088,6 +2129,9 @@ def run(cfg, scored=True):
     res["cpu_other"] = mem.cpu_result()
     res["env1"] = env_state()
     res["gpu_faults"] = gpu_faults(started)
+    res["gpu_shared"] = gpu_sharers()
+    if res["gpu_shared"]:
+        log(name, f"GPU_SHARED: {shared_names(res['gpu_shared'])} ran MLX beside this run, which is void")
     res["flags"] = sorted(set(res["flags"]) | disturbed(e0, res, cfg))
     if scored:
         with open(LEDGER, "a") as f:
@@ -4184,19 +4228,23 @@ def step(s):
     if errs:
         sys.exit("\n".join(errs))
     cmd, path, extra = parse_step(resolved)
-    if cmd == "probe":
-        return probe()
-    if cmd == "kldref":
-        return kldref()
+    if cmd in ("probe", "kldref"):
+        out = {"probe": probe, "kldref": kldref}[cmd]()
+        shared_at_end(cmd)
+        return out
     c = load(path)
     if cmd == "grow":
-        return gate_step(c, OUT / f"grow-{c['name']}.jsonl",
-                         lambda: [("grow", lambda: grow(OUT / f"grow-{c['name']}.jsonl", c, parse_target(extra[0]),
-                                                        extra[1:] == ["restart"]))])
+        out = gate_step(c, OUT / f"grow-{c['name']}.jsonl",
+                        lambda: [("grow", lambda: grow(OUT / f"grow-{c['name']}.jsonl", c, parse_target(extra[0]),
+                                                       extra[1:] == ["restart"]))])
+        shared_at_end(c["name"])
+        return out
     if cmd == "odd":
         n = int(extra[0]) if extra else 40
-        return gate_step(c, OUT / f"odd-{c['name']}.jsonl",
-                         lambda: [(f"odd, {n} answers", lambda: odd(OUT / f"odd-{c['name']}.jsonl", n))])
+        out = gate_step(c, OUT / f"odd-{c['name']}.jsonl",
+                        lambda: [(f"odd, {n} answers", lambda: odd(OUT / f"odd-{c['name']}.jsonl", n))])
+        shared_at_end(c["name"])
+        return out
     started = time.time()
     try:
         {"run": run, "warm": lambda c: run(c, scored=False), "gates": gates,
@@ -4207,6 +4255,16 @@ def step(s):
         if faults:
             log(c["name"], f"the GPU faulted during this step: {', '.join(faults)}")
         raise
+    if cmd not in ("run", "warm"):  # a run's row records it, and voids itself
+        shared_at_end(c["name"])
+
+
+def shared_at_end(what):
+    """A step that writes no ledger row says so when another process ran MLX as it ended: its results are suspect,
+    and the next step's quiet() waits for that process to end, or refuses."""
+    shared = gpu_sharers()
+    if shared:
+        log(what, f"GPU_SHARED: {shared_names(shared)} ran MLX as this step ended; its results are suspect")
 
 
 def untargeted(steps):

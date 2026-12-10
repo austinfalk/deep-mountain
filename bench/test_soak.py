@@ -13,8 +13,8 @@ b = soak.bench
 class Stub(BaseHTTPRequestHandler):
     """Lists m-a and m-b. A first turn with tools gets a read call on note.txt, a later one text. m-b is answered
     as m-a, as mlx-serve answers a name it does not serve with its default model. The third request gets an error
-    event, and the first writes a gpuEvent report. on_post(k), when set, runs before the k-th request's answer and
-    may return a status to answer with instead."""
+    event, and the first writes a gpuEvent report. on_post(k, request), when set, runs before the k-th request's
+    answer and may return a status to answer with instead."""
     seen, lock, reports, on_post = [], threading.Lock(), None, None
 
     def log_message(self, *a):
@@ -36,7 +36,7 @@ class Stub(BaseHTTPRequestHandler):
             k = len(Stub.seen)
         if k == 1:
             (Stub.reports / "gpuEvent-stub.ips").write_text('{"restart_reason_desc":"stub hang"}')
-        status = Stub.on_post(k) if Stub.on_post else None
+        status = Stub.on_post(k, req) if Stub.on_post else None
         if status:
             return self.reply(status, '{"error": "stub"}')
         chunk = lambda delta, finish=None: "data: " + json.dumps({
@@ -131,7 +131,7 @@ class Soak(unittest.TestCase):
         its long session; memory and CPU rows come each MEM_EVERY_S and at the end; and the summary has a line per
         model and client."""
         soak.MEM_EVERY_S = 0.2
-        Stub.on_post = lambda k: time.sleep(0.1)  # a soak long enough for a memory row
+        Stub.on_post = lambda k, req: time.sleep(0.1)  # a soak long enough for a memory row
         rows, printed = self.soak("--requests", "9", "--worker", "pi=m-a", "--worker", "opencode=m-b")
         reqs = [r for r in rows if r["kind"] == "request"]
         self.assertEqual(len(reqs), 9)
@@ -161,7 +161,7 @@ class Soak(unittest.TestCase):
 
     def test_a_server_that_fails_every_request_stops_the_soak(self):
         """A refusing server fails each request at once: the soak stops after ERRORS_IN_A_ROW, not at the budget."""
-        Stub.on_post = lambda k: 503
+        Stub.on_post = lambda k, req: 503
         rows, _ = self.soak("--requests", "1100", "--worker", "pi=m-a", "--worker", "opencode=m-b")
         end = rows[-1]
         self.assertEqual(end["stopped_by"], f"errors: {soak.ERRORS_IN_A_ROW} in a row")
@@ -180,7 +180,7 @@ class Soak(unittest.TestCase):
         cfg.write_text("{}")
         b.BASE = self.base
 
-        def on_post(k):
+        def on_post(k, req):
             if k == 2:
                 with open(log, "a") as f:
                     f.write("PLD speculative decoding: ENABLED (n=3; default for new requests)\n"
@@ -205,9 +205,20 @@ class Soak(unittest.TestCase):
             self.soak("--worker", "pi=m-a", server=["--config", str(cfg)])
         self.assertIn("exists", str(e.exception))
         (self.d / "soak.jsonl").unlink()
+        b.BASE = "http://127.0.0.1:9"  # nothing answers: the pid is checked first, with a message, not a traceback
         with self.assertRaises(SystemExit) as e:
             self.soak("--worker", "pi=m-a", server=["--config", str(cfg)])
         self.assertIn("no live bench server", str(e.exception))
+
+    def test_a_slow_model_still_opens_its_long_session(self):
+        """Workers share one budget, so a worker opens its long session at a share of the whole budget spent, not
+        of its own requests: a slow model that sends few still opens one."""
+        Stub.on_post = lambda k, req: time.sleep(0.6 if req["model"] == "m-b" else 0.1)
+        rows, _ = self.soak("--requests", "40", "--worker", "opencode=m-a", "--worker", "pi=m-b")
+        slow = [r for r in rows if r["kind"] == "request" and r["model"] == "m-b"]
+        # The second worker's long session waits for 55% of the budget: 22 of 40 spent, or 11 of its own half.
+        self.assertLess(len(slow), 11, "the slow worker sent fewer requests than its own half's 55%")
+        self.assertIn("pi", {r["client"] for r in rows if r["kind"] == "session" and r["long"]})
 
     def test_a_model_the_server_does_not_list_or_a_bad_worker_refuses(self):
         with self.assertRaises(SystemExit) as e:
@@ -225,16 +236,22 @@ class Soak(unittest.TestCase):
         (proj / "config.env").write_text("SECRET=heron\n")
         (self.d / "outside.txt").write_text("heron outside\n")
         (proj / "link.txt").symlink_to(self.d / "outside.txt")
+        (proj / "env-link").symlink_to("config.env")
+        (proj / "note-link").symlink_to("note.txt")
         git = lambda *a: subprocess.run(["git", "-C", str(proj), *a], check=True, capture_output=True)
         git("init", "-q")
-        git("add", "note.txt", ".gitignore", "link.txt")
+        git("add", "note.txt", ".gitignore", "link.txt", "env-link", "note-link")
         t = soak.Tools(proj, "pi")
         self.assertEqual(t.run("read", {"path": "note.txt"}), "blue heron\n")
-        for path in ("config.env", "link.txt", "../outside.txt"):
+        self.assertEqual(t.run("read", {"path": "note-link"}), "blue heron\n")
+        for path in ("config.env", "env-link", "link.txt", "../outside.txt"):
             self.assertIn("file not found", t.run("read", {"path": path}))
+        # As the client finds it: on a disk that ignores case, NOTE.TXT is note.txt; elsewhere there is none.
+        self.assertEqual(t.run("read", {"path": "NOTE.TXT"}),
+                         "blue heron\n" if (proj / "NOTE.TXT").exists() else "Error: file not found: NOTE.TXT")
         self.assertEqual(t.run("grep", {"pattern": "heron"}), "note.txt:1: blue heron")
         self.assertEqual(t.run("glob", {"pattern": "../*"}), "No files found")
-        self.assertEqual(t.run("bash", {"command": "ls"}), ".gitignore\nnote.txt")
+        self.assertEqual(t.run("bash", {"command": "ls"}), ".gitignore\nnote-link\nnote.txt")
         self.assertEqual(t.run("bash", {"command": "rm -rf note.txt"}),
                          "(this command was not run)\n\nCommand exited with code 1")
         self.assertTrue((proj / "note.txt").exists())

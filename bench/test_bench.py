@@ -31,6 +31,9 @@ import corpus  # noqa: E402
 # The model repo bench.py found on import, before any test points it at a fixture: the superproject when this
 # checkout is a model repo's submodule, else None. Only the tests of that repo's own files read it.
 REAL_REPO, REAL_KLD_PY = b.REPO, b.KLD_PY
+# A test's servers are its own stand-ins, so a process running MLX beside it, a window's server included, is not the
+# test's to wait for: quiet() sees none. test_gpu_sharers_are_mlx_processes_outside_the_harness reads the real one.
+REAL_GPU_SHARERS, b.gpu_sharers = b.gpu_sharers, lambda: []
 # The machine's GPU lock and key file, as bench.py names them, and the stand-ins every test uses: a test never takes
 # the real lock or reads the real key. A bench.py these tests start runs with HOME here (bench_cli), so its own
 # ~/.mlx-serve and key file are under this folder too.
@@ -480,6 +483,20 @@ class NoModelRepo(unittest.TestCase):
             "greedy_med", "t1_med", "t1_tot", "edit_chars_med", "c2_aggregate", "c4_aggregate", "follow_p3k_s",
             "follow_p10k_s", "follow_p30k_s", "depth_0", "depth_1", "drafted_per_round", "copy_per_round",
             "plain_share"})
+
+    def test_run_records_each_field_disturbed_reads_before_it_judges(self):
+        """disturbed() reads a run's void flags from its row, so run() records each field it reads first: one left
+        unrecorded reads as quiet and voids nothing. cpu_other is the sampler's. (run() needs a server, so this reads
+        its source, as the test below does.)"""
+        tree = ast.parse(textwrap.dedent(inspect.getsource(b.run)))
+        sets = {ast.unparse(t.slice): (n.lineno, ast.unparse(n.value)) for n in ast.walk(tree)
+                if isinstance(n, ast.Assign) for t in n.targets
+                if isinstance(t, ast.Subscript) and ast.unparse(t.value) == "res"}
+        call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "disturbed")
+        self.assertEqual(ast.unparse(call), "disturbed(e0, res, cfg)")
+        for field in ("env1", "io_mbs", "gpu_faults", "cpu_other", "gpu_shared"):
+            self.assertLess(sets[repr(field)][0], call.lineno, field)
+        self.assertEqual(sets["'cpu_other'"][1], "mem.cpu_result()")
 
     def test_run_scans_gpu_reports_from_its_wall_clock_start(self):
         tree = ast.parse(textwrap.dedent(inspect.getsource(b.run)))
@@ -1109,6 +1126,9 @@ class Logs(unittest.TestCase):
                          {"VIDEO_ENCODING", "BACKUP_RUNNING"})
         self.assertEqual(b.disturbed(quiet, row(cpu_other={"peak": 1.6, "host_peak": 0.2}), cfg), {"CPU_BUSY"})
         self.assertEqual(b.disturbed(quiet, row(cpu_other={"peak": 0.4, "host_peak": 9.0}), cfg), set())
+        self.assertEqual(b.disturbed(quiet, row(gpu_shared=[[812, "python3.12"]]), cfg), {"GPU_SHARED"})
+        self.assertEqual(b.disturbed(quiet, row(gpu_shared=[]), cfg), set())
+        self.assertIn("GPU_SHARED", b.VOID_FLAGS)
 
     def test_cpu_busy_counts_only_what_the_harness_did_not_start(self):
         """CPU_BUSY sums the CPU time of every process outside the harness between two `ps` reads. The harness is
@@ -1171,6 +1191,42 @@ class Logs(unittest.TestCase):
             self.assertEqual(s.cpu_result()["peak"], 1.5)
         self.assertIsNone(b.Sampler(on=False).cpu_result())
         self.assertIn("CPU_BUSY", b.VOID_FLAGS)
+
+    def test_gpu_sharers_are_mlx_processes_outside_the_harness(self):
+        """A process that maps MLX's library or kernels, or is an mlx-serve, runs MLX; the harness's own (this
+        process, its server and what they started) and the system's Metal users, which map other .metallib files,
+        do not count."""
+        ps = ("  1     0   1:00.00 /sbin/launchd\n  50     1   0:10.00 /usr/bin/python3\n"
+              "  60    50   9:00.00 /b/26.12.2-a/mlx-serve\n  70     1   0:30.00 /opt/py/bin/python3.12\n"
+              "  80     1   2:00.00 /prod/mlx-serve\n  90     1   0:05.00 /Applications/Rex.app/Contents/MacOS/Rex\n"
+              "  95    60   0:01.00 /b/26.12.2-a/helper\n")
+        lsof = ("p60\nn/b/26.12.2-a/lib/libmlx.dylib\np70\nn/x/site-packages/mlx/lib/libmlx.dylib\n"
+                "n/x/site-packages/mlx/lib/mlx.metallib\np90\nn/System/Library/Frameworks/CoreImage.framework/"
+                "Versions/A/Resources/ci_stdlib.metallib\np95\nn/b/26.12.2-a/lib/mlx.metallib\n")
+        patch(self, sh=lambda *cmd: {"ps": ps, "lsof": lsof}[cmd[0]], harness_roots=lambda: {50})
+        self.assertEqual(REAL_GPU_SHARERS(), [[70, "python3.12"], [80, "mlx-serve"]])
+        self.assertEqual(b.shared_names(REAL_GPU_SHARERS()), "python3.12 (pid 70), mlx-serve (pid 80)")
+        patch(self, sh=lambda *cmd: "")
+        self.assertEqual(REAL_GPU_SHARERS(), [])  # no ps: unknown, and no refusal on it
+
+    def test_quiet_waits_for_mlx_beside_it_then_refuses(self):
+        """A step waits while another process runs MLX, as it waits for the load, and refuses after LOAD_WAIT_S."""
+        class Ticks:
+            t, strftime = 0.0, staticmethod(time.strftime)
+            monotonic = classmethod(lambda c: c.t)
+            sleep = classmethod(lambda c, s: setattr(c, "t", c.t + s))
+        seen = iter([[[70, "python3.12"]]] * 2 + [[]])
+        patch(self, time=Ticks, gpu_sharers=lambda: next(seen))
+        patch(self, os=type("O", (), {"getloadavg": staticmethod(lambda: (0.5, 0.5, 0.5)), "environ": os.environ}))
+        out = quiet(self)
+        b.quiet()
+        self.assertEqual(Ticks.t, 20)
+        self.assertEqual(out.getvalue().count("GPU_SHARED: python3.12 (pid 70) runs MLX; waiting"), 1)
+        patch(self, gpu_sharers=lambda: [[70, "python3.12"]])
+        Ticks.t = 0.0
+        with self.assertRaises(SystemExit) as e:
+            b.quiet()
+        self.assertIn("GPU_SHARED: python3.12 (pid 70) still ran MLX after 600 s; refusing", str(e.exception))
 
     def test_a_failing_memory_read_does_not_stop_the_cpu_reads(self):
         s, got = b.Sampler(on=False), []
@@ -2314,15 +2370,20 @@ class KvMem(unittest.TestCase):
 
     def test_settled(self):
         """The median of the first five reads in a row within the span; a missing read is skipped; reads that never
-        hold give the last five's median, marked unsettled."""
+        hold give the last five's median, marked unsettled. The clock moves only when settled() sleeps, one read a
+        second, so how many reads fit does not depend on how fast this machine runs (it read 500, the median of four,
+        at background QoS)."""
+        class Ticks:
+            t = 0.0
+            monotonic = classmethod(lambda c: c.t)
+            sleep = classmethod(lambda c, s: setattr(c, "t", c.t + s))
+        patch(self, time=Ticks)
         b.SETTLE_SPAN = 32
         reads = iter([100, 600, 1000, None, 1010, 1005, 1000, 1020, 2000])
-        self.assertEqual(b.settled(lambda: next(reads))[:2], (1005, True))
-        b.SETTLE_MAX_S = 0.2
+        self.assertEqual(b.settled(lambda: next(reads)), (1005, True, 7))
+        b.SETTLE_MAX_S, Ticks.t = 6, 0.0
         flip = iter([0, 1000] * 100)
-        v, ok, _ = b.settled(lambda: next(flip))
-        self.assertFalse(ok)
-        self.assertIn(v, (0, 1000))
+        self.assertEqual(b.settled(lambda: next(flip)), (1000, False, 7))  # the last five: 1000 0 1000 0 1000
 
     def test_cut_to_tokens(self):
         for text in ("ab " * 200000, "abcdefgh " * 100000):
@@ -2686,7 +2747,8 @@ class Lock(unittest.TestCase):
         and its helpers (probe.py, mlxlm_collect.py) the stand-ins there, that runs `call`."""
         code = (f"import sys; sys.path.insert(0, {str(HERE)!r}); import bench as b; from pathlib import Path\n"
                 f"d = Path({str(self.d)!r}); b.LOCK, b.PIDFILE, b.OUT, b.HERE = d / 'window.lock', d / 'server.pid', d, d\n"
-                f"b.REFERENCE, b.MLXLM_PY, b.MLX_PY = d / 'ref', Path(sys.executable), Path(sys.executable)\n{call}\n")
+                f"b.REFERENCE, b.MLXLM_PY, b.MLX_PY = d / 'ref', Path(sys.executable), Path(sys.executable)\n"
+                f"b.gpu_sharers = lambda: []\n{call}\n")  # as in this process: the machine's MLX is not the test's
         return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 env=child_env(**repo_env()))
 
@@ -2735,6 +2797,25 @@ class Lock(unittest.TestCase):
                     i += 2
                 Path(c[i]).write_text(cap())
         patch(self, subprocess=Sub)
+
+    def test_the_stream_test_loads_mlx_only_when_asked(self):
+        """test_mlxlm_collect.py imports mlx only with DM_METAL_TESTS=1 or kldref's --gate: check.sh runs every
+        test_*.py, beside scored windows too, and must load nothing that touches the GPU. A stand-in mlx records each
+        import, and fails it, so the real one never loads here."""
+        fake = Path(tempfile.mkdtemp(dir=TMP.name))
+        (fake / "mlx").mkdir()
+        seen = fake / "imported"
+        (fake / "mlx" / "__init__.py").write_text(
+            f"open({str(seen)!r}, 'a').write('mlx\\n')\nraise ImportError('stand-in')\n")
+        env = {k: v for k, v in os.environ.items() if k != "DM_METAL_TESTS"}
+        run = lambda *args, **extra: subprocess.run([sys.executable, str(b.HERE / "test_mlxlm_collect.py"), *args],
+                                                    env={**env, "PYTHONPATH": str(fake), **extra}, capture_output=True)
+        self.assertEqual(run().returncode, 0)  # every test skips
+        self.assertFalse(seen.exists(), "imported mlx without DM_METAL_TESTS=1")
+        self.assertEqual(run(DM_METAL_TESTS="1").returncode, 0)
+        self.assertEqual(seen.read_text(), "mlx\n")
+        self.assertEqual(run("--gate").returncode, 1)  # the gate fails a skip
+        self.assertEqual(seen.read_text(), "mlx\nmlx\n")
 
     def test_kldref_takes_lock(self):
         """kldref runs the reference weights on the GPU, so it holds the lock while it runs and refuses another

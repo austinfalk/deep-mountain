@@ -133,13 +133,19 @@ The run also records:
   for a workload's output; `VIDEO_ENCODING`, `BACKUP_RUNNING`, `ON_BATTERY`;
   `IO_BUSY`, when the disks moved more than the harness's bound while the
   requests ran (not for a config with `--prefix-cache-disk`); `CPU_BUSY`,
-  when `cpu_other`'s `peak` passed the harness's bound of 1.5 cores; and `GPU_FAULT`, when macOS wrote a `gpuEvent-*.ips`
+  when `cpu_other`'s `peak` passed the harness's bound of 1.5 cores;
+  `GPU_SHARED`, when a process outside the harness ran MLX as the run ended
+  (`gpu_shared`: each one's pid and command); and `GPU_FAULT`, when macOS wrote a `gpuEvent-*.ips`
   report under `/Library/Logs/DiagnosticReports` after the run started. A
-  failed read of the disks, the processes or the reports leaves its flag unknown, not clear. The last six void
+  failed read of the disks, the processes or the reports leaves its flag unknown, not clear. The last seven void
   the row: `compare` and `noise` leave it out.
 
 A step refuses to start on battery, or while the load average stays over 4
-for 10 minutes. It fails when the server's log does not show the drafter
+for 10 minutes, or while another process runs MLX for 10 minutes: one that
+maps MLX's library or kernels (`libmlx.dylib`, `mlx.metallib`) or is an
+mlx-serve, outside the step's own process and server. Apps that draw with
+Metal map the system's own `.metallib` files and do not count. A step that
+writes no ledger row logs `GPU_SHARED` when such a process ran as it ended. It fails when the server's log does not show the drafter
 settings name loaded and drafting: its numbers would not be production's.
 A config with `"drafting": false` measures without the drafter on purpose.
 It also fails when the server answers a chat request that carries no key
@@ -423,14 +429,14 @@ do it when you plan the window), or *(not yet)*.
 | `serve()` stops at once on an HTTP 4xx or a malformed reply, retries only a refused, reset or dropped connection, a timeout, or a 5xx, and leaves no server running whatever ends its wait | done |
 | Require the API key from loopback too, and check the server refuses a request without it | done |
 | A request fails on a stream error event, a missing `finish_reason` or a finish of `error` | done |
-| Refuse to run on battery, or over a load average of 4 after 10 minutes' wait. Flag a run when a video encoder or Time Machine was busy, when the disks were busy, when processes outside the harness used the CPU, or when macOS reported a GPU fault | done |
+| Refuse to run on battery, over a load average of 4, or beside another process running MLX, after 10 minutes' wait. Flag a run when a video encoder or Time Machine was busy, when the disks were busy, when processes outside the harness used the CPU, when another process ran MLX, or when macOS reported a GPU fault | done |
 | Fail a step whose server log shows the drafter did not load or did not draft | done |
 | Count tokens with the pack's tokenizer, not the server's count | done |
 | A unique nonce opens each prefill, follow-up, depth, long-session, needle and growth prompt, so no cache hits | done |
 | Score each workload as the median of its prompts, and as total tokens over total time | done |
 | Warm up with one unscored full panel. The first scored run read prompts slower in 9 of 10 windows on Inkling 2 Mini | done: `bench.py check` puts `warm:` of the first speed run's config first, unless a step already warms |
 | Alternate the control and the candidate (A B A B), with the runs an arm from `bench.py plan EFFECT WORKLOAD...` | by hand |
-| Apply the keep rule above, leaving out a run flagged `BACKUP_RUNNING`, `VIDEO_ENCODING`, `ON_BATTERY`, `IO_BUSY`, `CPU_BUSY` or `GPU_FAULT`, or started over the load bound | done: `bench.py compare` |
+| Apply the keep rule above, leaving out a run flagged `BACKUP_RUNNING`, `VIDEO_ENCODING`, `ON_BATTERY`, `IO_BUSY`, `CPU_BUSY`, `GPU_SHARED` or `GPU_FAULT`, or started over the load bound | done: `bench.py compare` |
 | Judge only with noise of the rows' own series, from 2 windows or more, with nothing beside its runs | done: `bench/noise.json` |
 | A verdict on every gate row, and a `PASS`, `FAIL` or `SKIP` line for each gate | done |
 | The edit check takes exactly one code block equal to the expected file | done |
@@ -818,6 +824,10 @@ folder. `bench/test_mlxlm_collect.py` checks that `kldref`'s streamed
 collector writes the bytes the whole model writes, on a tiny random Qwen4
 on the CPU, and that it refuses an mlx-lm whose Qwen4 source is not the one
 it was checked on (`FORWARD` in `mlxlm_collect.py`). It needs mlx-lm's Qwen4
-port, so run it with settings' `python.mlxlm`; under any other python, CI's
-included, it skips. CI therefore does not check the stream itself: `kldref`
-runs the test with `--gate` before each streamed run, where a skip fails.
+port, so run it with settings' `python.mlxlm`, and it loads mlx only when
+asked, `DM_METAL_TESTS=1`, since `check.sh` runs every test, beside scored
+windows too; otherwise, and under any other python, CI's included, it
+skips. CI therefore does not check the stream itself: `kldref` runs the
+test with `--gate`, which asks, before each streamed run, where a skip
+fails. `scripts/check-metal.py`, which `check.sh` runs, fails a test that
+imports MLX, or a module that does, without that opt-in.

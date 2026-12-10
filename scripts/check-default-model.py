@@ -19,7 +19,7 @@ PREFILL = ("p3k", "p10k", "p30k")
 METRICS = {"thinkdef_chars_med": ("chars/s", "thinkdef", lambda r, chars: r["thinkdef_chars_med"])}
 METRICS.update({f"{k}_chars_s": ("chars/s", "prefill", lambda r, chars, k=k: r[f"{k}_med"] * chars[k] / r[f"{k}_tokens"])
                 for k in PREFILL})
-VOID = {"ON_BATTERY", "VIDEO_ENCODING", "BACKUP_RUNNING", "IO_BUSY", "CPU_BUSY", "GPU_FAULT"}  # bench.py VOID_FLAGS
+VOID = {"ON_BATTERY", "VIDEO_ENCODING", "BACKUP_RUNNING", "IO_BUSY", "CPU_BUSY", "GPU_SHARED", "GPU_FAULT"}  # bench.py VOID_FLAGS
 # The workloads the Inkling harness sends its one recorded panel effort to (its AT_PANEL_EFFORT); the rest send none.
 STRING_EFFORT_WORKLOADS = ("greedy", "t1", "edit", "conc", "follow", "depth")
 MAX_LOAD1 = 4.0  # bench.py's void(): a row started above this load average is void too
