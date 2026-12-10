@@ -545,6 +545,21 @@ class Settings(unittest.TestCase):
         self.assertIn("commit 'main' is not a hex commit", " | ".join(b.PROBLEMS))
         self.assertIn("watch.match is not a regex", " | ".join(b.PROBLEMS))
 
+    def test_reference_stream_is_optional_and_needs_a_reference(self):
+        """kldref streams the reference a layer at a time only where settings say so, and only a reference it has."""
+        s = qwen4_settings()
+        use(s, qwen4_noise())
+        self.assertEqual((b.PROBLEMS, b.REFERENCE_STREAM), ([], False))
+        s.update(reference="~/ref", reference_stream=True)
+        use(s, qwen4_noise())
+        self.assertEqual((b.PROBLEMS, b.REFERENCE_STREAM), ([], True))
+        s["reference"] = None
+        use(s, qwen4_noise())
+        self.assertEqual(b.PROBLEMS, ["bench/settings.json.reference_stream: no reference to stream"])
+        s["reference_stream"] = "yes"
+        use(s, qwen4_noise())
+        self.assertIn("bench/settings.json.reference_stream must be true or false", " | ".join(b.PROBLEMS))
+
     def test_where_prints_the_results_home(self):
         """`where` prints the results home alone on stdout; a model repo named by DEEP_MOUNTAIN_REPO is named on
         stderr, so a run never reads another repo than it seems to without saying so."""
@@ -1842,6 +1857,40 @@ class Kld(unittest.TestCase):
             b.kld_compare("control", "cand")
         self.assertIn("is incomplete", str(e.exception))
 
+    def test_compare_against_the_reference(self):
+        """kldcompare release NAME scores a pack against kldref's capture of the reference weights, which no build
+        ran: NAME's build alone needs an instrument check, and it ends SCORED, with no verdict. The two parts must be
+        the pair kldref's record names; the reference is never NAME."""
+        for n in ("release", "cand"):
+            for part in ("short", "long"):
+                (self.d / "kld" / f"{n}.{part}.json").write_text(cap())
+        with self.assertRaises(SystemExit) as e:  # kldref's from before it kept a record
+            b.kld_compare("release", "cand")
+        self.assertIn("run bench.py kldref again", str(e.exception))
+        rec = {"reference": "/w/Org--Model@abc", "stream": True,
+               "sha256": {part: b.sha256(self.d / "kld" / f"release.{part}.json") for part in b.PARTS}}
+        (self.d / "kld" / "release.prov.json").write_text(json.dumps(rec))
+        (self.d / "kld" / "cand.prov.json").write_text(json.dumps({"engine": "26.12.1-stock", "bin_sha256": "abc"}))
+        with self.assertRaises(SystemExit) as e:
+            b.kld_compare("release", "cand")
+        self.assertIn("NO VERDICT: no instrument check for 26.12.1-stock", str(e.exception))
+        write_instrument(self.d, bin_sha256="abc")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            b.kld_compare("release", "cand")
+        lines = out.getvalue().splitlines()
+        self.assertIn("instrument 26.12.1-stock (-): A/A KLD 0.00e+00 short", out.getvalue())
+        self.assertRegex(out.getvalue(), r"short: KLD 1\.2000e-03, top-1 agreement 100\.0000%, perplexity 8\.2000 to "
+                                         r"8\.2000 \(\+0\.0000%\), 1 positions")
+        self.assertEqual(lines[-1], "SCORED: cand against the reference weights (streamed, Org--Model@abc); no "
+                                    "verdict, the band reads a change between packs")
+        with self.assertRaises(SystemExit) as e:
+            b.kld_compare("cand", "release")
+        self.assertIn("release is the reference weights' capture", str(e.exception))
+        (self.d / "kld" / "release.long.json").write_text(cap(0.002))  # a long part of another run
+        with self.assertRaises(SystemExit) as e:
+            b.kld_compare("release", "cand")
+        self.assertIn("release.long.json is not the capture release.prov.json records", str(e.exception))
+
     def test_kld_stats_at_full_precision(self):
         """The KLD is read at full precision, not from upstream's 4-decimal print: 4e-05 is not 0, nor is a
         difference of 1e-6 at one position."""
@@ -2456,26 +2505,82 @@ class Lock(unittest.TestCase):
         p = self.driver("b.kldref()")
         self.term_stops_the_child(p, self.d / "kld" / "release.short.json.pid")
 
+    def collector(self, seen, fail=None):
+        """A stand-in for kldref's subprocess: each mlxlm_collect.py or test_mlxlm_collect.py command and whether
+        the lock was held go to seen; the collector writes its JSON and, with --prov, its record, except where its
+        command holds fail, which fails. git answers nothing."""
+        class Sub:
+            @staticmethod
+            def run(c, check=False, **kw):
+                if c[0] == "git":
+                    return type("R", (), {"stdout": ""})
+                seen.append((c, b.LOCK.is_dir()))
+                if fail and fail in c:
+                    raise RuntimeError(f"{fail} failed")
+                if "--gate" in c:
+                    return
+                i = c.index(str(b.REFERENCE)) + 1
+                if c[i] == "--prov":
+                    Path(c[i + 1]).write_text(json.dumps({"mlx": "0.32.5", "stream": "--stream" in c}))
+                    i += 2
+                Path(c[i]).write_text(cap())
+        patch(self, subprocess=Sub)
+
     def test_kldref_takes_lock(self):
         """kldref runs the reference weights on the GPU, so it holds the lock while it runs and refuses another
         job's."""
         self.reference()
         quiet(self)
-        seen = []
-
-        class Sub:
-            @staticmethod
-            def run(c, check):
-                seen.append(b.LOCK.is_dir())
-        patch(self, subprocess=Sub)
+        got = []
+        self.collector(got)
         b.kldref()
+        seen = [held for _, held in got]
         self.assertEqual(seen, [True, True])
         self.assertFalse(b.LOCK.exists())
         b.LOCK.mkdir()
         with self.assertRaises(SystemExit):
             b.kldref()
-        self.assertEqual(len(seen), 2)
+        self.assertEqual(len(got), 2)
         self.assertTrue(b.LOCK.is_dir())
+
+    def test_kldref_streams_where_settings_say(self):
+        """settings reference_stream runs both of kldref's passes a layer at a time (mlxlm_collect.py --stream),
+        after the exactness test passes with the same python (test_mlxlm_collect.py --gate, where a skip fails)."""
+        self.reference()
+        quiet(self)
+        got = []
+        self.collector(got)
+        for stream in (False, True):
+            patch(self, REFERENCE_STREAM=stream)
+            b.kldref()
+        self.assertEqual([("--gate" in c, "--stream" in c) for c, _ in got],
+                         [(False, False), (False, False), (True, False), (False, True), (False, True)])
+        self.assertEqual(got[2][0], [str(b.MLXLM_PY), "-I", str(b.HERE / "test_mlxlm_collect.py"), "--gate"])
+        got.clear()
+        self.collector(got, fail="--gate")
+        with self.assertRaises(RuntimeError):
+            b.kldref()
+        self.assertEqual(len(got), 1)  # no collector runs after a failed gate
+        self.assertFalse(b.LOCK.exists())
+
+    def test_kldref_records_one_run(self):
+        """kldref removes the old pair and its record first, so a failed run leaves no part of an older one; the
+        record, written last, names the reference, what ran and each part's sha256."""
+        self.reference()
+        quiet(self)
+        got = []
+        self.collector(got)
+        patch(self, REFERENCE_STREAM=True)
+        b.kldref()
+        kld = self.d / "kld"
+        rec = json.loads((kld / "release.prov.json").read_text())
+        self.assertEqual((rec["reference"], rec["mlx"], rec["stream"]), (str(b.REFERENCE), "0.32.5", True))
+        self.assertEqual(rec["sha256"], {part: b.sha256(kld / f"release.{part}.json") for part in b.PARTS})
+        self.assertFalse((kld / "release.run.json").exists())
+        self.collector(got, fail=str(kld / "release.long.json"))
+        with self.assertRaises(RuntimeError):
+            b.kldref()
+        self.assertEqual(sorted(p.name for p in kld.iterdir()), ["release.short.json"])
 
     def run_probe(self, others=(), ac=True):
         """probe() with stand-ins for its two commands, the probe and git, and for the running servers and the power:

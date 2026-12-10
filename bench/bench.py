@@ -24,7 +24,8 @@ which stops the production server first, holds the GPU lock and restores product
   bench.py instrument GREEDY A B CHUNK the same check from captures already taken: A and B of one config, CHUNK
                               with only --prefill-chunk changed, GREEDY's runs' greedy answers
   bench.py kldcompare REF NAME [--engine REF_BUILD NAME_BUILD]   NAME's KLD movement and perplexity against REF's,
-                              read against REF's build's numerics band: PASS-band or TRADE
+                              read against REF's build's numerics band: PASS-band or TRADE. REF release
+                              (kldref's) scores NAME against the reference weights: SCORED, no verdict
   bench.py kvmem CONFIG       KV bytes a token of context, from the GPU's in-use memory idle and after one session
                               of ~64K and then ~128K tokens, less to fit the server's context
   bench.py probe              this GPU's FP16 matmul peak and read bandwidth (probe.py, settings python.mlx)
@@ -269,6 +270,8 @@ PARTS = ("short", "long")
 #   bin, pack            str          production's binary and pack: the base every config changes
 #   src                  str          mlx-serve's source tree (tests/inkling2_kld.py; corpus.py reads it)
 #   reference            str|null     the reference weights kldref reads with mlx-lm; null: no kldref
+#   reference_stream     bool         (optional) kldref runs the reference a layer at a time (mlxlm_collect.py
+#                                     --stream), for weights larger than memory; Qwen4 only
 #   python.mlxlm         str|null     a python with mlx-lm (requirements-mlxlm.txt), for kldref
 #   python.tokenizer     str          a python with `tokenizers` (requirements.txt): every run counts tokens with it
 #   python.mlx           str|null     a python with MLX, for probe; BENCH_MLX_PY names another
@@ -307,7 +310,8 @@ WORD_OR_NULL = ("or", None, str)
 EFFORT_MAP = ("map", WORKLOADS, WORD_OR_NULL, True)
 TEXT_BARS = ("map", ("greedy", "t1", "edit", "think", "thinkdef"), ("tuple", float, float), False)
 SETTINGS_SPEC = {
-    "model": str, "port": int, "bin": str, "pack": str, "src": str, "reference": WORD_OR_NULL,
+    "model": str, "port": int, "bin": str, "pack": str, "src": str,
+    "reference": WORD_OR_NULL, "reference_stream": ("opt", bool),
     "python": {"mlxlm": WORD_OR_NULL, "tokenizer": str, "mlx": WORD_OR_NULL},
     "panel": {"name": str, "efforts": EFFORT_MAP,
               "legacy": {"name": str, "panel_effort": ("or", str, EFFORT_MAP), "efforts": EFFORT_MAP},
@@ -415,6 +419,8 @@ def settings_problems(s, where="settings"):
         errs += [f"{where}.{name}.{w}: a bar below 0" for w, bars in (s[name] or {}).items() if min(bars) < 0]
     if g["needle"]["reply"] <= 0 or g["needle"]["tokens_per_target"] <= 0:
         errs.append(f"{where}.gates.needle: reply and tokens_per_target must be over 0")
+    if s.get("reference_stream") and s["reference"] is None:
+        errs.append(f"{where}.reference_stream: no reference to stream")
     return errs
 
 
@@ -525,8 +531,8 @@ def read_model(repo):
 def use(repo):
     """Point the module at a model repo (None: none) and set every model-specific global from its files."""
     global REPO, RECIPE, SETTINGS, PROBLEMS, OUT, LEDGER, PIDFILE, LEGACY_OUT, MODEL, PORT, BASE, SRC, KLD_PY, TOK_PY
-    global MLXLM_PY, MLX_PY, REFERENCE, PANEL, EFFORTS, GATES, DRAFTER, NOISE_SERIES, NOISE, TEXT_BAR
-    global TEXT_BAR_ONE, KV_THEORY
+    global MLXLM_PY, MLX_PY, REFERENCE, REFERENCE_STREAM, PANEL, EFFORTS, GATES, DRAFTER, NOISE_SERIES, NOISE
+    global TEXT_BAR, TEXT_BAR_ONE, KV_THEORY
     REPO = Path(repo) if repo else None
     RECIPE, SETTINGS, noise, PROBLEMS = read_model(REPO) if REPO else ({}, {}, {}, [])
     ok = REPO is not None and not PROBLEMS
@@ -542,7 +548,7 @@ def use(repo):
     py = s.get("python", {})
     TOK_PY, MLXLM_PY = path(py.get("tokenizer")), path(py.get("mlxlm"))
     MLX_PY = path(os.environ.get("BENCH_MLX_PY") or py.get("mlx"))
-    REFERENCE = path(s.get("reference"))
+    REFERENCE, REFERENCE_STREAM = path(s.get("reference")), bool(s.get("reference_stream"))
     PANEL, EFFORTS, GATES = s.get("panel"), s.get("efforts"), s.get("gates")
     DRAFTER = DRAFTERS[s.get("drafter")]
     NOISE_SERIES = noise.get("series", []) if ok else []
@@ -3302,7 +3308,9 @@ def kldref_missing():
     errs = [f"settings {k} is null: kldref has no {what}" for k, v, what in
             (("reference", REFERENCE, "reference weights"), ("python.mlxlm", MLXLM_PY, "python with mlx-lm")) if v is None]
     errs += [f"no {v}: {how}" for v, how in ((REFERENCE, "fetch the reference weights there"),
-                                             (MLXLM_PY, "make it from deep-mountain/bench/requirements-mlxlm.txt"))
+                                             (MLXLM_PY, "make it with an mlx-lm that loads the reference: "
+                                                        "deep-mountain/bench/requirements-mlxlm.txt for Inkling, the "
+                                                        "model repo's own for any other (Qwen4: its scripts/pins.sh)"))
              if v is not None and not v.exists()]
     return errs + [f"no corpus {OUT / 'corpus' / 'kld' / f}: run python3 deep-mountain/bench/corpus.py" for f in KLD_FILES
                    if not (OUT / "corpus" / "kld" / f).is_file()]
@@ -3385,6 +3393,23 @@ def kld_pairs(ref, name):
     return pairs
 
 
+def kld_reference(name):
+    """kldref's record of NAME's captures when they are the reference weights' (NAME.prov.json naming a reference),
+    else None. Exits when the pair is not the one that record names, or is kldref's from before it kept one."""
+    p = OUT / "kld" / f"{name}.prov.json"
+    r = json.loads(p.read_text()) if p.is_file() else {}
+    if "reference" not in r:
+        if name == "release":
+            sys.exit("the reference's captures (release) carry no record of the run that wrote them: kldref writes "
+                     "release.prov.json since it records one; run bench.py kldref again")
+        return None
+    for part in PARTS:
+        if sha256(OUT / "kld" / f"{name}.{part}.json") != r.get("sha256", {}).get(part):
+            sys.exit(f"{name}.{part}.json is not the capture {p.name} records: the parts are of different kldref "
+                     "runs, or one changed since. Run bench.py kldref again")
+    return r
+
+
 def kld_builds(*names):
     """The binaries' folders the captures record (kld writes NAME.prov.json beside them), one per capture or None."""
     out = []
@@ -3398,17 +3423,24 @@ def kld_compare(ref, name, engines=None):
     """Upstream's compare of NAME's logprobs against REF's, two kld runs of the same corpus: short, then long, with
     the movement read against the numerics band of REF's build: PASS-band when the KLD is within the band and the
     perplexity no worse than the band's own shift, else TRADE, for the user. Each capture's build is its
-    NAME.prov.json, or ENGINE for one from before, and each needs an instrument check; the gates stay separate."""
+    NAME.prov.json, or ENGINE for one from before, and each needs an instrument check; the gates stay separate.
+    REF may be release, kldref's capture of the reference weights, which no build ran: NAME is then scored against
+    them, its KLD, top-1 agreement and perplexity, with no verdict, since the band reads a change between packs."""
     pairs = kld_pairs(ref, name)
-    builds = [b or e for b, e in zip(kld_builds(ref, name), engines or (None, None))]
-    if None in builds:
-        sys.exit(f"{' and '.join(n for n, b in zip((ref, name), builds) if not b)} record no build (captured before "
-                 "kld wrote NAME.prov.json): name each capture's, bench.py kldcompare REF NAME --engine REF_BUILD "
-                 "NAME_BUILD")
+    if kld_reference(name):
+        sys.exit(f"{name} is the reference weights' capture: score a pack against it, bench.py kldcompare {name} NAME")
+    original = kld_reference(ref)
+    builds = [None if original and n == ref else b or e
+              for n, b, e in zip((ref, name), kld_builds(ref, name), engines or (None, None))]
+    unbuilt = [n for n, b in zip((ref, name), builds) if not b and not (original and n == ref)]
+    if unbuilt:
+        sys.exit(f"{' and '.join(unbuilt)} record no build (captured before kld wrote NAME.prov.json): name each "
+                 "capture's, bench.py kldcompare REF NAME --engine REF_BUILD NAME_BUILD")
     shas = [json.loads(f.read_text()).get("bin_sha256") if f.is_file() else None
             for f in (OUT / "kld" / f"{n}.prov.json" for n in (ref, name))]
+    ran = sorted({b for b in builds if b})
     # A capture with no sha256 (from before kld wrote it, named by --engine) is legacy, as a ledger row with none is.
-    why = [w for e in sorted(set(builds))
+    why = [w for e in ran
            for w in [instrument_missing(OUT, e, [s for s, b in zip(shas, builds) if b == e],
                                         legacy=not all(s for s, b in zip(shas, builds) if b == e))] if w]
     if why:
@@ -3417,8 +3449,16 @@ def kld_compare(ref, name, engines=None):
     for (r, n), part in zip(pairs, ("short", "long")):
         print(f"{name} against {ref}, {part}:", flush=True)
         got[part] = kld_stats(r, n, f"{name} against {ref}, {part}", echo=True)
-    for e in sorted(set(builds)):
+    for e in ran:
         print(instrument_line(OUT, e, legacy=not all(s for s, b in zip(shas, builds) if b == e)))
+    if original:
+        for part in PARTS:
+            g = got[part]
+            print(f"{part}: KLD {g['mean']:.4e}, top-1 agreement {g['top1']:.4%}, perplexity {g['ppl_ref']:.4f} to "
+                  f"{g['ppl_pack']:.4f} ({g['ppl_pack'] / g['ppl_ref'] - 1:+.4%}), {g['positions']} positions")
+        print(f"SCORED: {name} against the reference weights ({'streamed, ' if original.get('stream') else ''}"
+              f"{Path(original['reference']).name}); no verdict, the band reads a change between packs")
+        return
     print(numerics_verdict(got, json.loads((OUT / "instrument" / f"{builds[0]}.json").read_text())))
 
 
@@ -3681,8 +3721,11 @@ def instrument_from(args):
 
 
 def kldref():
-    """The reference weights (settings.reference) in their own format, run by mlx-lm in-process: the capture every
-    pack is scored on, kld/release.short.json and .long.json."""
+    """The reference weights (settings.reference) in their own format, run by mlx-lm in-process, a layer at a time
+    with settings.reference_stream: the capture every pack is scored on, kld/release.short.json and .long.json. It
+    first removes the old pair and its record, so a run that fails leaves no part of an older one to pair with; a
+    streamed run first passes test_mlxlm_collect.py --gate on the CPU with the same python. kld/release.prov.json,
+    written last, records what ran and each part's sha256, which kldcompare checks."""
     errs = kldref_missing()
     if errs:
         sys.exit("\n".join(errs))
@@ -3693,10 +3736,25 @@ def kldref():
     # as an exception, it makes subprocess.run kill its child first.
     old = {sg: signal.signal(sg, lambda n, f: sys.exit(128 + n)) for sg in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        (OUT / "kld").mkdir(parents=True, exist_ok=True)
-        c = [str(MLXLM_PY), "-I", str(HERE / "mlxlm_collect.py"), "--root", str(OUT / "corpus" / "kld"), str(REFERENCE)]
-        subprocess.run(c + [str(OUT / "kld" / "release.short.json")], check=True)
-        subprocess.run(c + [str(OUT / "kld" / "release.long.json"), *KLD_LONG], check=True)
+        kld_dir = OUT / "kld"
+        kld_dir.mkdir(parents=True, exist_ok=True)
+        parts = {part: kld_dir / f"release.{part}.json" for part in PARTS}
+        prov, run = kld_dir / "release.prov.json", kld_dir / "release.run.json"
+        for p in (prov, run, *parts.values()):
+            p.unlink(missing_ok=True)
+        if REFERENCE_STREAM:
+            subprocess.run([str(MLXLM_PY), "-I", str(HERE / "test_mlxlm_collect.py"), "--gate"], check=True)
+        c = [str(MLXLM_PY), "-I", str(HERE / "mlxlm_collect.py"), *(["--stream"] if REFERENCE_STREAM else []),
+             "--root", str(OUT / "corpus" / "kld"), str(REFERENCE)]
+        subprocess.run(c + [str(parts["short"])], check=True)
+        subprocess.run(c + ["--prov", str(run), str(parts["long"]), *KLD_LONG], check=True)
+        (harness, h_dirty), (repo, r_dirty) = commit_of(DM), commit_of(REPO)
+        prov.write_text(json.dumps({
+            "t": time.strftime("%F %T"), "reference": str(REFERENCE), **pack_identity(REFERENCE),
+            **json.loads(run.read_text()), "harness": harness, "harness_dirty": h_dirty, "harness_repo": "deep-mountain",
+            "repo": repo, "repo_dirty": r_dirty, "sha256": {part: sha256(p) for part, p in parts.items()}}))
+        run.unlink()
+        log("kldref", f"kldref: {kld_dir}/release.short.json and .long.json, recorded in {prov.name}")
     finally:
         for sg, h in old.items():
             signal.signal(sg, h)
