@@ -1064,10 +1064,16 @@ def take_lock():
 
 def quiet():
     """Wait for the machine to settle, and refuse to start on a loaded one, or beside another process that runs MLX
-    (gpu_sharers): a GPU job times its own work only."""
+    (gpu_sharers): a GPU job times its own work only. What no wait ends it refuses at once, as serve() does: another
+    job's lock, and, outside a window, another mlx-serve."""
+    if lock_held_elsewhere():
+        sys.exit(held())
     t0, said = time.monotonic(), set()
     while True:
         load, shared = os.getloadavg()[0], gpu_sharers()
+        servers = [str(pid) for pid, name in shared or [] if name == SERVER_COMM]
+        if servers and os.environ.get("BENCH_LOCK_HELD") != "1":
+            sys.exit(server_runs(servers))
         if load <= MAX_LOAD1 and not shared:
             return
         waited = time.monotonic() - t0
@@ -1087,12 +1093,13 @@ def quiet():
 
 def gpu_sharers():
     """[[pid, command]] of each process outside the harness (harness_roots and what they started) that runs MLX: it
-    maps one of MLX_FILES (lsof), or is an mlx-serve. [] when none does, or ps or lsof read nothing."""
-    procs = parse_cpu_times(sh("ps", "-Ao", "pid=,ppid=,time=,comm="))
-    if not procs:
-        return []
+    maps one of MLX_FILES (lsof), or is an mlx-serve. [] when none does; None when ps or lsof read nothing, which is
+    unknown: no flag, and no wait."""
+    procs, files = parse_cpu_times(sh("ps", "-Ao", "pid=,ppid=,time=,comm=")), sh("lsof", "-n", "-Fpn")
+    if not procs or not files:
+        return None
     ours, mapped, pid = process_tree(procs, harness_roots()), set(), None
-    for line in sh("lsof", "-n", "-Fpn").splitlines():  # p<pid>, then n<file> for each file it holds
+    for line in files.splitlines():  # p<pid>, then n<file> for each file it holds
         if line[:1] == "p":
             pid = int(line[1:]) if line[1:].isdigit() else None
         elif line[:1] == "n" and pid is not None and os.path.basename(line[1:]) in MLX_FILES:
@@ -1244,6 +1251,11 @@ def other_servers():
     return subprocess.run(["pgrep", "-x", SERVER_COMM], capture_output=True, text=True).stdout.split()
 
 
+def server_runs(pids):
+    return (f"mlx-serve already runs as pid {' '.join(pids)}: one server fits in memory, so this one does not start. "
+            "Stop it, or run the step in a window")
+
+
 def keyless_answer():
     """What the server does with a chat request that carries no key: None when it answers HTTP 401, else what it
     did instead, a status or a failed connection."""
@@ -1268,8 +1280,7 @@ def serve(cfg):
     if os.environ.get("BENCH_LOCK_HELD") != "1":  # a window has waited for every mlx-serve to end; alone, check here
         others = other_servers()
         if others:
-            sys.exit(f"mlx-serve already runs as pid {' '.join(others)}: one server fits in memory, so this one does "
-                     "not start. Stop it, or run the step in a window")
+            sys.exit(server_runs(others))
     take_lock()
     try:  # until the pidfile exists, stop() cannot know the lock is ours: give it back on any exit
         quiet()
@@ -4000,6 +4011,7 @@ def kldref():
     # as an exception, it makes subprocess.run kill its child first.
     old = {sg: signal.signal(sg, lambda n, f: sys.exit(128 + n)) for sg in (signal.SIGTERM, signal.SIGHUP)}
     try:
+        quiet()
         kld_dir = OUT / "kld"
         kld_dir.mkdir(parents=True, exist_ok=True)
         parts = {part: kld_dir / f"release.{part}.json" for part in PARTS}

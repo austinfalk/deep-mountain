@@ -144,8 +144,12 @@ A step refuses to start on battery, or while the load average stays over 4
 for 10 minutes, or while another process runs MLX for 10 minutes: one that
 maps MLX's library or kernels (`libmlx.dylib`, `mlx.metallib`) or is an
 mlx-serve, outside the step's own process and server. Apps that draw with
-Metal map the system's own `.metallib` files and do not count. A step that
-writes no ledger row logs `GPU_SHARED` when such a process ran as it ended. It fails when the server's log does not show the drafter
+Metal map the system's own `.metallib` files and do not count. Outside a
+window, another mlx-serve or another job's lock is refused at once, since
+no wait ends it. A step that writes no ledger row logs `GPU_SHARED` when
+such a process ran as it ended. The check runs as a step starts and ends,
+not while it runs: an MLX job that starts and ends inside a run is not
+seen. It fails when the server's log does not show the drafter
 settings name loaded and drafting: its numbers would not be production's.
 A config with `"drafting": false` measures without the drafter on purpose.
 It also fails when the server answers a chat request that carries no key
@@ -830,4 +834,6 @@ windows too; otherwise, and under any other python, CI's included, it
 skips. CI therefore does not check the stream itself: `kldref` runs the
 test with `--gate`, which asks, before each streamed run, where a skip
 fails. `scripts/check-metal.py`, which `check.sh` runs, fails a test that
-imports MLX, or a module that does, without that opt-in.
+loads MLX, or a tool that does, without that opt-in: an import, or a tool's
+file named to importlib, runpy or subprocess. Its docstring lists what
+counts as the opt-in.

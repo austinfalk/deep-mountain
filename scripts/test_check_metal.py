@@ -9,6 +9,13 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "check-metal.py"
 TOOL = "import mlx.core as mx\n\ndef run():\n    return mx.zeros(1)\n"
+TOOLS = {  # modules that are not tests: the first four load MLX as they load, the last only when a function runs
+    "tool.py": TOOL,
+    "try_tool.py": "try:\n    import mlx.core as mx\nexcept ImportError:\n    mx = None\n",
+    "scripts/gpu-tool.py": "import mlx_lm\n",
+    "helper.py": "import tool\n",
+    "scripts/lazy-tool.py": "def load():\n    from mlx_lm import load\n    return load\n",
+}
 GUARDED = {
     "test_try.py": 'import os\nMETAL = os.environ.get("DM_METAL_TESTS") == "1"\ntry:\n    if not METAL:\n'
                    '        raise ImportError("off")\n    import mlx.core as mx\nexcept ImportError:\n    mx = None\n',
@@ -16,6 +23,14 @@ GUARDED = {
     "test_skip.py": 'import os, unittest\nif os.environ.get("DM_METAL_TESTS") != "1":\n'
                     '    raise unittest.SkipTest("off")\nimport tool\n',
     "test_none.py": "import json\nimport mlxtra\n",  # another package whose name starts with mlx
+    "test_else.py": 'import os\nif os.environ.get("DM_METAL_TESTS") != "1":\n    mx = None\nelse:\n'
+                    '    import mlx.core as mx\n',
+    "test_class.py": 'import os, unittest\nMETAL = os.environ.get("DM_METAL_TESTS") == "1"\n\n\n'
+                     '@unittest.skipUnless(METAL, "off")\nclass T(unittest.TestCase):\n    def test_it(self):\n'
+                     '        import mlx.core\n',
+    "test_source.py": 'from pathlib import Path\nTEXT = Path("scripts/gpu-tool.py").read_text()\n',  # loads nothing
+    "test_lazy.py": 'import importlib.util\nspec = importlib.util.spec_from_file_location("lazy", '
+                    '"scripts/lazy-tool.py")\n',
 }
 
 
@@ -25,7 +40,7 @@ class CheckMetal(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        for path, text in {"tool.py": TOOL, **files}.items():
+        for path, text in {**TOOLS, **files}.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(text)
         for args in (["init", "-q"], ["add", "-A"]):
@@ -46,11 +61,23 @@ class CheckMetal(unittest.TestCase):
                                  'SystemExit\n', 2),  # the guard must come first
                 ("test_in_def.py", "def setUpModule():\n    import mlx.core\n", 2),
                 ("test_open_if.py", 'import os\nif os.environ.get("DM_METAL_TESTS") != "1":\n    print("off")\n'
-                                    "import mlx\n", 4)):  # an if that does not leave guards nothing after it
+                                    "import mlx\n", 4),  # an if that does not leave guards nothing after it
+                ("test_else_on.py", 'import os\nif os.environ.get("DM_METAL_TESTS") == "1":\n    pass\nelse:\n'
+                                    "    import mlx\n", 5),  # the else of an opt-in runs without it
+                ("test_skip_on.py", 'import os, unittest\nif os.environ.get("DM_METAL_TESTS") == "1":\n'
+                                    '    raise unittest.SkipTest("on")\nimport mlx\n', 4),  # leaves the wrong way
+                ("test_try_tool.py", "import try_tool\n", 1),  # a tool's import in a block at its top level
+                ("test_helper.py", "import helper\n", 1),  # a module that loads a tool
+                ("test_from_pkg.py", "from pkg import tool\n", 1),
+                ("test_spec.py", 'import importlib.util\nspec = importlib.util.spec_from_file_location("g", '
+                                 '"scripts/gpu-tool.py")\n', 2),  # a hyphenated tool, loaded by its path
+                ("test_runpy.py", 'import runpy\nrunpy.run_path("tool.py")\n', 2),
+                ("test_child.py", 'import subprocess, sys\nsubprocess.run([sys.executable, "scripts/gpu-tool.py"])\n',
+                 2)):
             with self.subTest(path):
                 rc, out = self.check({**GUARDED, path: text})
                 self.assertEqual(rc, 1, out)
-                self.assertEqual(out, f"FAIL {path}:{line}: imports MLX, or a module that does, without the "
+                self.assertEqual(out, f"FAIL {path}:{line}: loads MLX, or a tool that does, without the "
                                       "DM_METAL_TESTS=1 opt-in\n")
 
     def test_a_tool_that_is_not_a_test_may_import_mlx(self):

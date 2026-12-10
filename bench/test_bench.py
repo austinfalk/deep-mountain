@@ -1206,8 +1206,9 @@ class Logs(unittest.TestCase):
         patch(self, sh=lambda *cmd: {"ps": ps, "lsof": lsof}[cmd[0]], harness_roots=lambda: {50})
         self.assertEqual(REAL_GPU_SHARERS(), [[70, "python3.12"], [80, "mlx-serve"]])
         self.assertEqual(b.shared_names(REAL_GPU_SHARERS()), "python3.12 (pid 70), mlx-serve (pid 80)")
-        patch(self, sh=lambda *cmd: "")
-        self.assertEqual(REAL_GPU_SHARERS(), [])  # no ps: unknown, and no refusal on it
+        for unread in ("ps", "lsof"):  # either read failing is unknown, not clear: no flag, and no wait
+            patch(self, sh=lambda *cmd: "" if cmd[0] == unread else {"ps": ps, "lsof": lsof}[cmd[0]])
+            self.assertIsNone(REAL_GPU_SHARERS(), unread)
 
     def test_quiet_waits_for_mlx_beside_it_then_refuses(self):
         """A step waits while another process runs MLX, as it waits for the load, and refuses after LOAD_WAIT_S."""
@@ -1227,6 +1228,36 @@ class Logs(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             b.quiet()
         self.assertIn("GPU_SHARED: python3.12 (pid 70) still ran MLX after 600 s; refusing", str(e.exception))
+
+    def test_quiet_refuses_at_once_what_no_wait_ends(self):
+        """Outside a window another mlx-serve, production's or a window's, will not end while a step waits, and
+        another job's lock will not be given back: quiet() refuses both at once, as serve() does, rather than after
+        LOAD_WAIT_S. In a window, which waited for every server to end, a new one is waited for."""
+        sleeps = []
+        patch(self, gpu_sharers=lambda: [[80, "mlx-serve"]], time=type("T", (), {
+            "monotonic": staticmethod(lambda: len(sleeps) * 10.0), "strftime": staticmethod(time.strftime),
+            "sleep": staticmethod(lambda s: sleeps.append(s))}))
+        patch(self, os=type("O", (), {"getloadavg": staticmethod(lambda: (0.5, 0.5, 0.5)), "environ": {}}))
+        with self.assertRaises(SystemExit) as e:
+            b.quiet()
+        self.assertEqual(str(e.exception), "mlx-serve already runs as pid 80: one server fits in memory, so this "
+                                           "one does not start. Stop it, or run the step in a window")
+        self.assertEqual(sleeps, [])
+        quiet(self)
+        patch(self, os=type("O", (), {"getloadavg": staticmethod(lambda: (0.5, 0.5, 0.5)),
+                                      "environ": {"BENCH_LOCK_HELD": "1"}}))
+        with self.assertRaises(SystemExit) as e:
+            b.quiet()
+        self.assertIn("GPU_SHARED: mlx-serve (pid 80) still ran MLX after 600 s", str(e.exception))
+        self.assertEqual(len(sleeps), 61)
+        b.LOCK.mkdir(parents=True)  # another job's: no marker of this checkout's
+        self.addCleanup(b.LOCK.rmdir)
+        patch(self, os=type("O", (), {"getloadavg": staticmethod(lambda: (0.5, 0.5, 0.5)), "environ": {}}))
+        sleeps.clear()
+        with self.assertRaises(SystemExit) as e:
+            b.quiet()
+        self.assertEqual(str(e.exception), b.held())
+        self.assertEqual(sleeps, [])
 
     def test_a_failing_memory_read_does_not_stop_the_cpu_reads(self):
         s, got = b.Sampler(on=False), []
@@ -1668,6 +1699,24 @@ class Steps(unittest.TestCase):
         self.assertIn(f"no corpus {b.OUT / 'corpus' / 'grow.txt'}: run python3 deep-mountain/bench/corpus.py", err)
         patch(self, MLX_PY=Path(sys.executable), Tok=None)
         self.assertEqual(bench_check("--from", str(self.d), "probe"), (0, "probe\n", ""))
+
+    def test_a_step_without_a_row_says_when_mlx_ran_beside_it_as_it_ended(self):
+        """probe, kldref and every config step but run and warm write no ledger row to void: step() logs GPU_SHARED
+        when another process runs MLX as one ends. A run's row records it instead (gpu_shared)."""
+        ran = []
+        patch(self, kld=lambda c: ran.append("kld"), probe=lambda: ran.append("probe"),
+              kldref=lambda: ran.append("kldref"), run=lambda c: ran.append("run"), MLX_PY=Path(sys.executable),
+              gpu_sharers=lambda: [[70, "python3.12"]])
+        out = quiet(self)
+        good = self.d / "good.json"
+        for st in ("probe", f"kld:{good}", f"run:{good}"):
+            b.step(st)
+        self.inkling()
+        b.step("kldref")
+        self.assertEqual(ran, ["probe", "kld", "run", "kldref"])
+        said = [line.split("GPU_SHARED")[0].split()[-1] for line in out.getvalue().splitlines()
+                if "GPU_SHARED: python3.12 (pid 70) ran MLX as this step ended; its results are suspect" in line]
+        self.assertEqual(said, ["probe", "good", "kldref"])
 
     def test_step_runs_the_new_steps(self):
         """step() sends kld, kvmem, probe and kldref to their functions, a config's loaded; `bench.py probe` goes
@@ -2740,7 +2789,7 @@ class Lock(unittest.TestCase):
         for f in b.KLD_FILES:
             (self.d / "corpus" / "kld" / f).parent.mkdir(parents=True, exist_ok=True)
             (self.d / "corpus" / "kld" / f).write_text("x")
-        patch(self, REFERENCE=self.d / "ref", MLXLM_PY=Path(sys.executable))
+        patch(self, REFERENCE=self.d / "ref", MLXLM_PY=Path(sys.executable), quiet=lambda: None)
 
     def driver(self, call):
         """A bench.py process on this test's fixture model repo, its lock, pidfile and results in the test's folder
@@ -2748,7 +2797,7 @@ class Lock(unittest.TestCase):
         code = (f"import sys; sys.path.insert(0, {str(HERE)!r}); import bench as b; from pathlib import Path\n"
                 f"d = Path({str(self.d)!r}); b.LOCK, b.PIDFILE, b.OUT, b.HERE = d / 'window.lock', d / 'server.pid', d, d\n"
                 f"b.REFERENCE, b.MLXLM_PY, b.MLX_PY = d / 'ref', Path(sys.executable), Path(sys.executable)\n"
-                f"b.gpu_sharers = lambda: []\n{call}\n")  # as in this process: the machine's MLX is not the test's
+                f"b.gpu_sharers, b.MAX_LOAD1 = (lambda: []), 1e9\n{call}\n")  # the machine's MLX and load are not the test's
         return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 env=child_env(**repo_env()))
 
@@ -2824,14 +2873,15 @@ class Lock(unittest.TestCase):
         quiet(self)
         got = []
         self.collector(got)
+        patch(self, quiet=lambda: got.append(("quiet", b.LOCK.is_dir())))  # it waits for the load and MLX, as every step
         b.kldref()
-        seen = [held for _, held in got]
-        self.assertEqual(seen, [True, True])
+        self.assertEqual([c if c == "quiet" else "collect" for c, _ in got], ["quiet", "collect", "collect"])
+        self.assertEqual([held for _, held in got], [True, True, True])
         self.assertFalse(b.LOCK.exists())
         b.LOCK.mkdir()
         with self.assertRaises(SystemExit):
             b.kldref()
-        self.assertEqual(len(got), 2)
+        self.assertEqual(len(got), 3)
         self.assertTrue(b.LOCK.is_dir())
 
     def test_kldref_streams_where_settings_say(self):
