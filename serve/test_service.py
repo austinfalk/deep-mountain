@@ -92,8 +92,8 @@ class Base(unittest.TestCase):
         (work / "recipe.json").write_text(json.dumps(r, indent=2) + "\n")
         self.git(work, "add", "recipe.json")
         self.git(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "r")
-        if tag:
-            self.git(work, "tag", tag)
+        if tag:  # annotated, as a release tag is
+            self.git(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "tag", "-a", tag, "-m", tag)
         self.git(work, "push", "-q", "origin", "main", *([tag] if tag else []))
         bare = self.git_base / "o" / f"{name}.git"
         subprocess.run(["git", "-C", str(bare), "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
@@ -146,6 +146,8 @@ class Tracked(unittest.TestCase):
                            (lambda s: s["models"]["alpha"].update(recipe="gamma"), "recipe 'gamma'"),
                            (lambda s: s["models"]["alpha"].update(pack="/abs/path"), "pack"),
                            (lambda s: s["models"]["alpha"].update(thinking={"huge": "x"}), "thinking"),
+                           (lambda s: s["models"]["alpha"].update(thinking={"off": "none"}), "high among them"),
+                           (lambda s: s["models"]["alpha"].update(pack="org/Beta-8bit"), "two models serve pack"),
                            (lambda s: s["models"].update({"a b": s["models"]["alpha"]}), "an id")):
             s = serve_json()
             edit(s)
@@ -169,7 +171,8 @@ class Plan(Base):
         self.assertEqual({e.name: os.readlink(e) for e in self.p["served"].iterdir()},
                          {"alpha": str(self.p["models"] / "local/Alpha-8bit"),
                           "beta": str(self.p["models"] / "org/Beta-8bit")})
-        self.assertFalse(self.p["settings"].exists())
+        self.assertEqual(json.loads(self.p["settings"].read_text()),
+                         {str(self.p["served"] / "alpha"): {}, str(self.p["served"] / "beta"): {}})
         kinds = {line.split()[0] for line in changed}
         self.assertEqual(kinds, {"server", "health", "client", "record"})
 
@@ -215,10 +218,28 @@ class Plan(Base):
         self.assertIn(f"server {self.p['served'] / 'alpha'}", changed)
         self.assertEqual([e.name for e in self.p["served"].iterdir()], ["beta"])
 
-    def test_it_refuses_anything_but_its_links_in_the_served_folder(self):
-        (self.p["served"] / "stray").mkdir(parents=True)
+    def test_it_refuses_anything_but_its_links_in_the_served_folder_before_it_changes_one(self):
+        self.render()
+        s = serve_json()
+        del s["models"]["alpha"]
+        (self.p["served"] / "stray").mkdir()
         with self.assertRaises(svc.Problems):
-            self.render()
+            self.render(s)
+        self.assertTrue((self.p["served"] / "alpha").is_symlink())
+
+    def test_a_link_an_interrupted_render_left_goes_and_is_not_counted(self):
+        self.render()
+        os.symlink("/nowhere", self.p["served"] / ".beta.tmp.123")
+        self.assertTrue(all(l.startswith("ok") for l in svc.installed(self.home)), svc.installed(self.home))
+        self.render()
+        self.assertFalse((self.p["served"] / ".beta.tmp.123").is_symlink())
+
+    def test_a_pack_made_again_in_place_restarts_the_server(self):
+        self.render()
+        f = self.p["models"] / "org/Beta-8bit" / "model.safetensors"
+        f.write_bytes(b"new")
+        self.assertEqual(self.render(), [f"server {self.p['models'] / 'org/Beta-8bit'}", f"record {self.p['launch']}"])
+        self.assertEqual(self.render(), [])
 
     def test_it_names_a_missing_build_and_a_missing_pack(self):
         (self.p["models"] / "org/Beta-8bit/config.json").unlink()
@@ -240,7 +261,9 @@ class Plan(Base):
         pl = self.plan()
         self.assertEqual(pl["args"]["--kv-quant"], "4")
         self.assertEqual(pl["recipes"][B]["ref"], "refs/tags/v1")
-        self.assertRegex(pl["recipes"][B]["commit"], r"^[0-9a-f]{40}$")
+        tagged = subprocess.run(["git", "-C", str(self.tmp / "work" / B), "rev-parse", "v1^{commit}"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(pl["recipes"][B]["commit"], tagged)  # the commit, not the tag object
 
     def test_it_refuses_a_recipe_that_fails_its_check_or_is_withdrawn_or_another_model_s(self):
         bad = recipe(B, dict(BASE_ARGS))
@@ -293,7 +316,7 @@ class Env(Base):
     def test_none_sets_no_environment_anywhere(self):
         self.render()
         self.assertNotIn("EnvironmentVariables", self.job())
-        self.assertFalse(self.p["settings"].exists())
+        self.assertEqual(list(json.loads(self.p["settings"].read_text()).values()), [{}, {}])
 
     def test_process_sets_every_recipe_s_environment_and_refuses_a_conflict(self):
         self.render(serve_json(env="process"))
@@ -310,16 +333,25 @@ class Env(Base):
         self.assertNotIn("EnvironmentVariables", self.job())
         self.assertEqual(json.loads(self.p["settings"].read_text()),
                          {**other, str(self.p["served"] / "alpha"): {"max_ops_per_buffer": 100,
-                                                                     "max_mb_per_buffer": 1000000}})
+                                                                     "max_mb_per_buffer": 1000000},
+                          str(self.p["served"] / "beta"): {}})
         self.assertEqual(svc.installed(self.home), [l for l in svc.installed(self.home) if l.startswith("ok")])
-        # Back to none: the served entries go, the other stays.
-        self.render()
-        self.assertEqual(json.loads(self.p["settings"].read_text()), other)
-
-    def test_per_model_removes_the_file_it_alone_wrote(self):
-        self.render(serve_json(env="per-model"))
+        # Back to none: the served entries empty, the other stays.
         self.assertIn(f"server {self.p['settings']}", self.render())
-        self.assertFalse(self.p["settings"].exists())
+        self.assertEqual(json.loads(self.p["settings"].read_text()),
+                         {**other, str(self.p["served"] / "alpha"): {}, str(self.p["served"] / "beta"): {}})
+
+    def test_each_served_link_has_an_entry_so_a_real_path_entry_never_applies(self):
+        """mlx-serve falls back to an entry keyed by the pack's real path only when the link has none."""
+        real = str(self.p["models"] / "org/Beta-8bit")
+        self.p["settings"].parent.mkdir(parents=True, exist_ok=True)
+        self.p["settings"].write_text(json.dumps({real: {"drafter": "off"}}))
+        self.render()
+        got = json.loads(self.p["settings"].read_text())
+        self.assertEqual((got[real], got[str(self.p["served"] / "beta")]), ({"drafter": "off"}, {}))
+        got[str(self.p["served"] / "beta")] = {"drafter": "off"}
+        self.p["settings"].write_text(json.dumps(got))
+        self.assertTrue(any(l.startswith("FAIL") and "model-settings" in l for l in svc.installed(self.home)))
 
     def test_per_model_refuses_what_mlx_serve_cannot_set_per_model(self):
         self.publish(B, recipe(B, dict(BASE_ARGS), {"MLX_OTHER": "1", "MLX_MAX_OPS_PER_BUFFER": "0"}))
@@ -341,6 +373,23 @@ class Env(Base):
         self.assertEqual(shlex.split(f["SERVE_IDS"]), ["beta alpha"])
         self.assertEqual(shlex.split(f["SERVE_COMMAND"]), [" ".join(self.job()["ProgramArguments"][4:])])
         self.assertEqual(shlex.split(f["SERVE_ENV_MODE"]), ["per-model"])
+
+
+class Listed(Base):
+    def test_verify_compares_the_list_the_default_first_and_the_rest_in_any_order(self):
+        self.render()
+        f = dict(line.split("=", 1) for line in svc.facts(self.home).splitlines())
+        want = shlex.split(f["SERVE_LISTED"])[0]
+        self.assertEqual(want, "beta:262144 alpha:262144")
+        for order in (["beta", "alpha"],):
+            data = json.dumps({"data": [{"id": i, "context_length": 262144} for i in order]})
+            r = subprocess.run([sys.executable, str(SERVE / "service.py"), "listed"], input=data, capture_output=True,
+                               text=True)
+            self.assertEqual(r.stdout.strip(), want)
+        self.assertEqual(svc.listed([{"id": "d"}, {"id": "c"}, {"id": "a"}]), "d:None a:None c:None")
+        r = subprocess.run([sys.executable, str(SERVE / "service.py"), "listed"], input="{}", capture_output=True,
+                           text=True)
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
 
 
 class Clients(Base):
@@ -374,16 +423,40 @@ class Installed(Base):
         fails = [l for l in svc.installed(self.home) if l.startswith("FAIL")]
         self.assertEqual(len(fails), 2, fails)
 
-    def test_the_cli_renders_and_reports_through_exit_status(self):
-        env = {**os.environ, "DEEP_MOUNTAIN_GIT_BASE": self.git_base.as_uri()}
+    def test_the_cli_reports_through_exit_status(self):
         run = lambda *a: subprocess.run([sys.executable, str(SERVE / "service.py"), *a], capture_output=True,
-                                        text=True, env=env)
-        self.assertEqual(run("check").returncode, 0)
+                                        text=True)
+        r = run("check")
+        self.assertEqual((r.returncode, r.stdout), (0, "ok   serve.json\n"))
         r = run("installed", "--home", str(self.home))
         self.assertEqual(r.returncode, 1)
+        self.assertTrue(r.stdout.startswith("FAIL  no plan recorded"), r.stdout + r.stderr)
+        self.render()
+        r = run("installed", "--home", str(self.home))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
         r = run("paths", "--home", "/h")
         self.assertIn("MLX_SERVE_LABEL=com.llmserver.mlx-serve\n", r.stdout)
 
+    def test_the_stamp_follows_what_the_server_reads_at_start(self):
+        self.render()
+        stamp = svc.server_stamp(self.home)
+        self.assertEqual((self.render(), svc.server_stamp(self.home)), ([], stamp))
+        self.render(endpoint="https://other.example.com")  # the clients only
+        self.assertEqual(svc.server_stamp(self.home), stamp)
+        served = self.p["served"]
+        for name, edit in (("settings", lambda: self.p["settings"].write_text(json.dumps({str(served / "beta"): {"x": 1}}))),
+                           ("link", lambda: (served / "alpha").unlink()),
+                           ("plist", lambda: self.p["plist"].write_bytes(self.p["plist"].read_bytes() + b" "))):
+            with self.subTest(name):
+                self.render()
+                before = svc.server_stamp(self.home)
+                edit()
+                self.assertNotEqual(svc.server_stamp(self.home), before)
+        self.render()
+        before = svc.server_stamp(self.home)
+        (self.p["models"] / "org/Beta-8bit" / "w.safetensors").write_bytes(b"w")  # the pack made again
+        self.render()
+        self.assertNotEqual(svc.server_stamp(self.home), before)
 
 class Health(unittest.TestCase):
     """The health check with launchctl, curl and id stubbed: each stub logs its arguments."""
@@ -436,6 +509,28 @@ class Lib(unittest.TestCase):
         rc, out, err = self.sh('LLM_HOME=/h; service_paths; printf "%s\\n" "$KEY_FILE" "$MLX_SERVE_PLIST" "$LLM_PORT"')
         self.assertEqual((rc, out.split()), (0, [str(svc.paths("/h")["key_file"]), str(svc.paths("/h")["plist"]),
                                                  str(svc.PORT)]), err)
+
+    def test_server_current_wants_the_plan_s_command_line_and_the_key(self):
+        """install.sh leaves a running server alone only when it runs the recorded plan and takes the key."""
+        stubs = ('job_loaded() { [ "$LOADED" = yes ]; }; '
+                 'launchctl() { printf "\tpid = 42\n"; }; '
+                 'python3() { case $2 in stamp) echo "$STAMP" ;; '
+                 'facts) printf "SERVE_COMMAND=%s\n" "\'/b/mlx-serve --model x\'" ;; esac; }; '
+                 'ps() { printf "%s\n" "$RUNS"; }; '
+                 'http_code() { printf "%s" "$CODE"; }; key() { :; }; '
+                 'LLM_UID=501 MLX_SERVE_LABEL=l LLM_PORT=8000; '
+                 'server_current && echo current || echo stale')
+        with tempfile.TemporaryDirectory() as d:
+            started = Path(d) / "started"
+            started.write_text("s1\n")
+            ok = {"LOADED": "yes", "STAMP": "s1", "RUNS": "/b/mlx-serve --model x", "CODE": "200",
+                  "SERVE_STARTED": str(started)}
+            for change, want in (({}, "current"), ({"LOADED": "no"}, "stale"), ({"STAMP": "s2"}, "stale"),
+                                 ({"RUNS": "/b/mlx-serve --model old"}, "stale"), ({"CODE": "401"}, "stale"),
+                                 ({"SERVE_STARTED": f"{d}/none"}, "stale")):
+                with self.subTest(change=change):
+                    rc, out, err = self.sh(stubs, {**ok, **change})
+                    self.assertEqual(out.strip(), want, err)
 
     def test_curl_hdr_keeps_the_header_off_curl_s_command_line(self):
         rc, out, err = self.sh('curl() { printf "args: %s\\n" "$*"; cat; }; curl_hdr "Authorization: Bearer s3cret" -s http://x/')

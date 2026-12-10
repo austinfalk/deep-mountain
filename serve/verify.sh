@@ -52,7 +52,7 @@ installed=$(python3 "$SERVE/service.py" installed --home "$LLM_HOME")
 n_bad=$?
 printf '%s\n' "$installed" | sed 's/^ok    /  ok    /; s/^FAIL  /  FAIL  /'
 FAILS=$((FAILS + n_bad))
-SERVE_IDS='' SERVE_DEFAULT='' SERVE_BUILD='' SERVE_VERSION='' SERVE_COMMAND='' SERVE_CTX='' SERVE_ENV_MODE='' SERVE_LIMITS=''
+SERVE_IDS='' SERVE_DEFAULT='' SERVE_BUILD='' SERVE_VERSION='' SERVE_COMMAND='' SERVE_ENV_MODE='' SERVE_LIMITS='' SERVE_LISTED=''
 facts=$(python3 "$SERVE/service.py" facts --home "$LLM_HOME" 2>/dev/null) && eval "$facts"
 if job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL"; then
 	pass "$MLX_SERVE_LABEL loaded in $LLM_USER's login session"
@@ -112,21 +112,14 @@ expect "metrics without a key" "$(http_code "$EP/metrics")" 401
 # /health stays open without the key, and says nothing else. A lost GPU
 # context reads {"status":"gpu context lost"}.
 expect "health without a key" "$(curl -s -m 10 "$EP/health")" '{"status":"ok"}'
-# The ids clients see, the default first, as mlx-serve lists the --model pack
-# before the rest of --model-dir, each at the plan's context.
-listed=$(curl_hdr "Authorization: Bearer $KEY" -s -m 20 "$EP/v1/models" | python3 -c '
-import json, sys
-try:
-    print(" ".join(f"{m[\"id\"]}:{m.get(\"context_length\")}" for m in json.load(sys.stdin)["data"]))
-except Exception:
-    pass')
-want=$(for i in $SERVE_IDS; do printf '%s:%s ' "$i" "$SERVE_CTX"; done)
-expect "models listed, the default first, with their context" "${listed:-none}" "${want% }"
+# The ids clients see, the default first, each at the plan's context.
+listed=$(curl_hdr "Authorization: Bearer $KEY" -s -m 20 "$EP/v1/models" | python3 "$SERVE/service.py" listed)
+expect "models listed, the default first, with their context" "${listed:-none}" "$SERVE_LISTED"
 # A build can answer 200 and still write nonsense, so each model answers a
-# follow-up whose answer is known, the default last so it stays loaded. Each
+# follow-up whose answer is known, the default last so it stays loaded. It
+# reasons at its default effort first, which max_tokens counts. Each
 # switch loads a model, and logs the command-buffer limits it sets when the
 # build sets them per model.
-log0=$(wc -l <"$MLX_SERVE_LOG" 2>/dev/null || echo 0)
 set --
 for i in $SERVE_IDS; do
 	[ "$i" = "$SERVE_DEFAULT" ] || set -- "$@" "$i"
@@ -135,22 +128,25 @@ switched=$#
 for i in "$@" "$SERVE_DEFAULT"; do
 	[ -n "$i" ] || continue
 	answer=$(curl_hdr "Authorization: Bearer $KEY" -s -m 600 -H 'Content-Type: application/json' \
-		-d "{\"model\":\"$i\",\"max_tokens\":2048,\"messages\":[{\"role\":\"user\",\"content\":\"What is 2+2?\"},{\"role\":\"assistant\",\"content\":\"4\"},{\"role\":\"user\",\"content\":\"And 3+3? Digits only.\"}]}" \
+		-d "{\"model\":\"$i\",\"max_tokens\":8192,\"messages\":[{\"role\":\"user\",\"content\":\"What is 2+2?\"},{\"role\":\"assistant\",\"content\":\"4\"},{\"role\":\"user\",\"content\":\"And 3+3? Digits only.\"}]}" \
 		"$EP/v1/chat/completions" | plutil -extract choices.0.message.content raw -o - - 2>/dev/null)
 	expect "$i answers a follow-up" "$(printf '%s' "$answer" | tr -d '[:space:].')" 6
 done
-# With the limits per model, each load above logged the pair it set:
+# With the limits per model, mlx-serve logs the pair a model's activation sets
+# when it differs from the last pair logged:
 # `[buffer-limits] ID: max_ops_per_buffer=N (setting) max_mb_per_buffer=N (setting)`.
+# The requests above alternate models, so each model's last line in the log
+# shows the pair it sets.
 if [ "$SERVE_ENV_MODE" = per-model ] && [ "$switched" -gt 0 ]; then
-	new=$(tail -n +"$((log0 + 1))" "$MLX_SERVE_LOG" 2>/dev/null)
 	while read -r i ops mb; do
 		[ -n "$i" ] || continue
 		o='[0-9]+ [(]default[)]'; [ "$ops" = - ] || o="$ops [(]setting[)]"
 		m='[0-9]+ [(]default[)]'; [ "$mb" = - ] || m="$mb [(]setting[)]"
-		if printf '%s\n' "$new" | grep -Eq "[[]buffer-limits[]] $i: max_ops_per_buffer=$o max_mb_per_buffer=$m"; then
-			pass "$i's load set its command-buffer limits ($ops, $mb)"
+		if grep -F "[buffer-limits] $i: " "$MLX_SERVE_LOG" 2>/dev/null | tail -1 \
+			| grep -Eq "^.*[[]buffer-limits[]] $i: max_ops_per_buffer=$o max_mb_per_buffer=$m"; then
+			pass "$i sets its command-buffer limits ($ops, $mb)"
 		else
-			fail "$i's load logged no [buffer-limits] line with its settings: does the build carry the per-model buffer-limits patch?"
+			fail "$i's last [buffer-limits] line in $MLX_SERVE_LOG is not its settings: does the build carry the per-model buffer-limits patch?"
 		fi
 	done <<LIMITS
 $SERVE_LIMITS

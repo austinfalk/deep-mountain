@@ -150,6 +150,9 @@ model waits while it loads.
 
 A client on the server uses `http://127.0.0.1:8000/v1` and the same key
 file, because the server asks for the key from loopback too. Skip steps 1
-and 2. Use the provider id `local` instead of `tailnet` and that address as
+and 2. `install.sh` writes the key with no trailing newline; a key file
+made by an older setup may end in one, which a client would send. Remove it
+with `( umask 077; tr -d '\n' < ~/.config/llm-server/api-key > ~/.config/llm-server/api-key.new ) && mv ~/.config/llm-server/api-key.new ~/.config/llm-server/api-key`;
+the key, and so the server, stay as they are. Use the provider id `local` instead of `tailnet` and that address as
 the base URL; for pi, `defaultProvider` `local` and `enabledModels`
 `["local/*"]`.

@@ -63,7 +63,7 @@ branch while it names none, and `install.sh` renders and starts the result.
 |---|---|
 | `build` | The mlx-serve build, a folder under `~/.mlx-serve/builds` |
 | `env` | How the recipes' `launch.env` applies: `none`, `process` (to the whole server; recipes that set a variable differently stop it) or `per-model` (each recipe's command-buffer limits as its model's settings in `~/.mlx-serve/model-settings.json`, which needs a build with the per-model buffer-limits patch) |
-| `args` | Server-wide flags. Every flag a recipe sets applies to the one process, so a flag the recipes disagree on, or one sets and another leaves out, stops the install until `args` settles it |
+| `args` | Server-wide flags. Every flag a recipe sets applies to the one process, so a flag the recipes disagree on, or one sets and another leaves out, stops the install until `args` settles it. A flag here wins over the recipes, even where they agree |
 | `default` | The model loaded at start, listed first, and the clients' default |
 | `models` | Each served model by the id clients use: its `recipe`, its `pack` under `~/.mlx-serve/models`, and what clients show (`name`, `input`, `thinking`: pi's levels to the model's effort words) |
 
@@ -73,16 +73,23 @@ of links to the packs, so `/v1/models` lists only the served models;
 `--api-key-strict`, so the key stays off the command line and loopback
 clients, `tailscale serve` among them, need it too; `--log-file off`, since
 launchd writes the log. The LaunchAgent's shell reads the key from its file
-at each start.
+at each start. Each served link has its own entry in
+`~/.mlx-serve/model-settings.json`, empty unless `env` is `per-model`:
+mlx-serve falls back to an entry keyed by the pack's real path, such as a
+bench step's or the mlx-serve app's, only for a link with none.
 
-`install.sh` changes nothing when the plan stops on a problem, and restarts
-the server only when what it runs changed. It records the plan in
+When the plan stops on a problem, `install.sh` installs and restarts
+nothing. Otherwise it restarts the server unless the server runs the
+recorded plan's command line, takes the key, and started with what is
+installed now: the LaunchAgent, the served packs (one made again in place
+counts) and their settings, as `~/.deep-mountain/serve/started` records at
+each good start. It records the plan in
 `~/.deep-mountain/serve/launch.json`, with each recipe's commit, and writes
 the client configs beside it. A change to `serve.json` lands with a
 deep-mountain pointer bump, then `install.sh` again.
 
-**Restarts.** A crash ends mlx-serve, and launchd starts it again after
-30 s. A lost GPU context does not end it: mlx-serve logs
+**Restarts.** A crash ends mlx-serve, and launchd starts it again, at most
+once every 30 s. A lost GPU context does not end it: mlx-serve logs
 `GPU context lost`, refuses every request, and answers `/health` with 503
 `{"status":"gpu context lost"}`. `com.llmserver.mlx-serve-health` checks
 `/health` every minute and then restarts the server, unless a GPU job holds
@@ -141,7 +148,7 @@ the power settings to match.
 | `~/Library/LaunchAgents/com.llmserver.mlx-serve-health.plist`, `~/.deep-mountain/serve/mlx-serve-health.sh` | `install.sh`, from `config/mlx-serve-health.sh` | The health check, every 60 s |
 | `~/.config/llm-server/api-key` | `install.sh`, once | The API key, mode 600 |
 | `~/.mlx-serve/served/`, `~/.mlx-serve/model-settings.json` | `install.sh` | A link to each served pack, and their per-model settings |
-| `~/.deep-mountain/serve/launch.json`, `~/.deep-mountain/serve/clients/` | `install.sh` | The plan it installed, and the client configs |
+| `~/.deep-mountain/serve/launch.json`, `started`, `clients/` | `install.sh` | The plan it installed, the server's state at its last good start, and the client configs |
 | `~/Library/Logs/llm-server/` | launchd | The server's and the health check's logs |
 
 `lib.sh` holds the machine's paths and `service.py` the server's, and

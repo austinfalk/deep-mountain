@@ -153,6 +153,21 @@ service_paths() {
 	_v=$(python3 "$SERVE/service.py" paths --home "$LLM_HOME") || die "python3 $SERVE/service.py paths failed"
 	eval "$_v"
 }
+# server_current: whether the running server is what is installed now, with
+# this key: install.sh saved the installed state at its last good start
+# (service.py stamp), its command line is the plan's, and the key opens it. A
+# run that stopped between render and restart, or a key made since the server
+# started, shows here. After service_paths.
+server_current() {
+	job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL" || return 1
+	[ "$(python3 "$SERVE/service.py" stamp --home "$LLM_HOME" 2>/dev/null)" = "$(cat "$SERVE_STARTED" 2>/dev/null)" ] || return 1
+	_pid=$(launchctl print "gui/$LLM_UID/$MLX_SERVE_LABEL" 2>/dev/null | awk '$1 == "pid" {print $3; exit}')
+	[ -n "$_pid" ] || return 1
+	_facts=$(python3 "$SERVE/service.py" facts --home "$LLM_HOME") || return 1
+	eval "$_facts"
+	[ "$(ps -ww -o command= -p "$_pid")" = "$SERVE_COMMAND" ] || return 1
+	[ "$(http_code "http://127.0.0.1:$LLM_PORT/v1/models" "$(key)")" = 200 ]
+}
 # The key is read here and handed to curl on stdin, never printed or put on a
 # command line: any local account can read command lines with ps.
 key() { head -1 "$KEY_FILE" 2>/dev/null; }

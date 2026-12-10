@@ -28,7 +28,7 @@ done
 # The health check first, so it cannot restart the server as it goes.
 stop_job "gui/$LLM_UID/$HEALTH_LABEL"
 stop_job "gui/$LLM_UID/$MLX_SERVE_LABEL"
-rm -f "$HEALTH_PLIST" "$MLX_SERVE_PLIST" "$HEALTH_SH"
+rm -f "$HEALTH_PLIST" "$MLX_SERVE_PLIST" "$HEALTH_SH" "$SERVE_STARTED"
 ok "$MLX_SERVE_LABEL and $HEALTH_LABEL removed"
 
 step "Hardening"

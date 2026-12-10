@@ -62,11 +62,11 @@ tailscale status --json | plutil -extract CertDomains.0 raw -o - - >/dev/null 2>
 service_paths
 
 step "API key"
-new_key=no
 if [ ! -s "$KEY_FILE" ]; then
-	new_key=yes
 	mkdir -p "$(dirname "$KEY_FILE")"
-	( umask 077; LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 48 >"$KEY_FILE"; echo >>"$KEY_FILE" )
+	# No newline after the key: a client that reads the file whole, such as
+	# OpenCode, would send it.
+	( umask 077; LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 48 >"$KEY_FILE" )
 	ok "generated $KEY_FILE"
 else
 	ok "using existing $KEY_FILE"
@@ -89,7 +89,7 @@ launchctl enable "gui/$LLM_UID/$MLX_SERVE_LABEL"
 launchctl enable "gui/$LLM_UID/$HEALTH_LABEL"
 # mlx-serve reads the key, its packs and model-settings.json at start and at
 # each load, so a change to any of them, or a new key, needs a restart.
-if [ $new_key = no ] && ! printf '%s\n' "$changed" | grep -q '^server ' && job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL"; then
+if server_current; then
 	ok "already running with these settings"
 else
 	if lsof -nP -iTCP:"$LLM_PORT" -sTCP:LISTEN >/dev/null 2>&1 && ! job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL"; then
@@ -117,6 +117,8 @@ until curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$LLM_PORT/he
 	sleep 5
 done
 ok "ready"
+# What it started with, so a later run that finds anything else restarts it.
+python3 "$SERVE/service.py" stamp --home "$LLM_HOME" >"$SERVE_STARTED"
 
 step "Health check"
 if ! printf '%s\n' "$changed" | grep -q '^health ' && job_loaded "gui/$LLM_UID/$HEALTH_LABEL"; then
@@ -146,8 +148,8 @@ done
 step "Checking"
 # tailscale serve connects from loopback, which mlx-serve exempts from the key
 # unless --api-key-strict is on. The 401 shows that it is.
-code=$(http_code "$EP/v1/models" "$(key)")
-unauth=$(http_code "$EP/v1/models")
+code=$(http_code "$EP/v1/models" "$(key)" || :)
+unauth=$(http_code "$EP/v1/models" || :)
 if [ "$code" = 200 ]; then ok "with the key    -> 200"; else bad "with the key    -> $code (want 200)"; fi
 if [ "$unauth" = 401 ]; then ok "without the key -> 401"; else bad "without the key -> $unauth (want 401)"; fi
 [ "$code" = 200 ] && [ "$unauth" = 401 ] \
