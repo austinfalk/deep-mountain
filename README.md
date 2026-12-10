@@ -52,9 +52,10 @@ and the noise and evidence that qualified them.
   steps check the gates. `manifest` and `plan` check a window before it
   spends GPU time.
 - [`serve/`](serve/README.md) sets up the machine: Tailscale as a system
-  daemon, hardening (SSH, pf firewall rules and power) and the battery
-  watchdog. `uninstall.sh` removes the hardening and the watchdog. The
-  mlx-serve service that serves both models is planned for serve/.
+  daemon, hardening (SSH, pf firewall rules and power), the battery
+  watchdog, and one mlx-serve LaunchAgent that serves every model
+  [`serve/serve.json`](serve/serve.json) lists, each launched as its recipe
+  says. `uninstall.sh` removes what `install.sh` set up.
 - [`schema/recipe.v1.json`](schema/recipe.v1.json) defines `recipe.json`,
   and `scripts/check-recipe.py` checks it. The recipe's `launch_sha256`
   hashes its engine, weights and launch. Every ledger row records it, and
