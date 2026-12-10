@@ -11,6 +11,7 @@
 #   - shellcheck on the tracked shell scripts
 #   - every tracked test_*.py
 #   - check-public.sh, the scan for identifying details and tokens
+#   - check-old-paths.sh, the scan for results paths from before the results home
 #   - check-recipe.py on recipe.json, when the repo has one
 #   - the repo's own scripts/check-*.sh, given BASE (check-rules.sh, ...)
 # With BASE (origin/main for a branch), also the commit messages since BASE.
@@ -32,10 +33,11 @@ for t in $(git ls-files ':(glob)**/test_*.py'); do
 	run python3 "$t"
 done
 run sh "$D/check-public.sh"
+run sh "$D/check-old-paths.sh"
 [ ! -f recipe.json ] || run python3 "$D/check-recipe.py" --repo .
-# The repo's own checks; these three are the shared ones, run above or by CI on the PR body.
+# The repo's own checks; these four are the shared ones, run above or by CI on the PR body.
 for c in $(git ls-files 'scripts/check-*.sh'); do
-	case $c in scripts/check.sh | scripts/check-public.sh | scripts/check-tradeoffs.sh) continue ;; esac
+	case $c in scripts/check.sh | scripts/check-public.sh | scripts/check-old-paths.sh | scripts/check-tradeoffs.sh) continue ;; esac
 	run sh "$c" "$@"
 done
 if [ $# -gt 0 ]; then

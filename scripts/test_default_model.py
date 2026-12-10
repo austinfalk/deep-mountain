@@ -138,7 +138,7 @@ class Check(unittest.TestCase):
             self.assertIn("0 row(s) hold", out.getvalue())
 
     def test_ledger_defaults_to_the_results_folder(self):
-        """With no --ledger, a model's ledger is its bench results folder's, never the checkout's bench/out."""
+        """With no --ledger, a model's ledger is its bench results folder's, never one in the checkout."""
         with tempfile.TemporaryDirectory() as t:
             d = Path(t)
             (d / "inkling").mkdir()
