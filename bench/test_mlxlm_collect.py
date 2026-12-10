@@ -2,10 +2,12 @@
 """Tests for mlxlm_collect.py: with --stream, a layer at a time, it writes the bytes the whole model writes. The model
 is a tiny random Qwen4 (mlx-lm's qwen4_exp, Qwen/Qwen4-35B-A3B's text config with every size cut: deltanet and
 attention layers, the n-gram PLE, the indexer picking key blocks), run on the CPU. It needs a python with mlx-lm's
-Qwen4 port, settings' python.mlxlm; under any other python, CI's included, it skips. kldref runs it with --gate
-before it streams: there a skip fails, as a failure does.
+Qwen4 port, settings' python.mlxlm, and it runs only when asked, with DM_METAL_TESTS=1 or --gate: mlx is the GPU's
+library, and check.sh, which runs every test, must not load it beside a scored window. Otherwise, and under any other
+python, CI's included, it skips. kldref runs it with --gate before it streams: there a skip fails, as a failure does.
 
-  PYTHON bench/test_mlxlm_collect.py [--gate]
+  DM_METAL_TESTS=1 PYTHON bench/test_mlxlm_collect.py
+  PYTHON bench/test_mlxlm_collect.py --gate
 
 With KLD_TOKENIZER (a folder holding a tokenizer.json, such as the release's tokenizer-compat/) and KLD_CORPUS
 (corpus/kld in the results home) set, it also runs the corpus's short and long cuts through that tokenizer, at
@@ -15,7 +17,10 @@ import contextlib, io, json, math, os, random, runpy, shutil, sys, tempfile, uni
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+METAL = os.environ.get("DM_METAL_TESTS") == "1" or sys.argv[1:] == ["--gate"]
 try:
+    if not METAL:
+        raise ImportError("DM_METAL_TESTS is not 1")
     import mlx.core as mx
     from mlx.utils import tree_flatten, tree_map
     from mlx_lm.models.qwen4_exp import Model, ModelArgs
@@ -76,7 +81,7 @@ def collect(root, model, out, *args, script=HERE / "mlxlm_collect.py"):
     return Path(out).read_bytes()
 
 
-@unittest.skipIf(mx is None, "needs a python with mlx-lm's Qwen4 port (settings python.mlxlm)")
+@unittest.skipIf(mx is None, "needs DM_METAL_TESTS=1 and a python with mlx-lm's Qwen4 port (settings python.mlxlm)")
 class Stream(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

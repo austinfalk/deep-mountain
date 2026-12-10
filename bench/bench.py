@@ -53,7 +53,7 @@ settings.port and requires the key on every request, loopback included (--api-ke
 Tokens are recounted from the streamed text with the pack's own tokenizer, because mlx-serve's completion_tokens
 varies up to 2x for the same text. decode = tokens after the first / time after the first.
 """
-import hashlib, http.client, json, math, os, random, re, runpy, signal, socket, statistics, string, subprocess
+import ctypes, hashlib, http.client, json, math, os, random, re, runpy, signal, socket, statistics, string, subprocess
 import sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
@@ -139,7 +139,21 @@ LONGCTX = (115000, 100000)
 NEEDLES = (115000, 215000)
 LONG_ROOM = 6000
 GROW_CHARS = 150_000  # chars a growth turn adds, about 50K tokens
-VOID_FLAGS = {"ON_BATTERY", "VIDEO_ENCODING", "BACKUP_RUNNING", "IO_BUSY", "GPU_FAULT"}
+VOID_FLAGS = {"ON_BATTERY", "VIDEO_ENCODING", "BACKUP_RUNNING", "IO_BUSY", "CPU_BUSY", "GPU_SHARED", "GPU_FAULT"}
+# GPU_SHARED: a process outside the harness ran MLX when a run ended. Every MLX process maps MLX's library and kernels
+# (MLX_FILES), as an mlx-serve or a python with mlx does; the system's own Metal users (apps drawing their windows,
+# media analysis) map other .metallib files, which on 2026-12-10 a dozen processes held, so those do not count.
+MLX_FILES = ("libmlx.dylib", "mlx.metallib")
+# CPU_BUSY: processes outside the harness used more than CPU_MAX_CORES cores on average over the busiest CPU_SPAN
+# seconds of a run, from every process's CPU time read each CPU_EVERY seconds with `ps`. The harness is this process,
+# the server and every process they started, told apart by pid: a name cannot do it, since `ps` and `top` show a
+# python as `Python` and a window's step as whatever its interpreter is called. Sampled 2026-12-10 in 5-second reads
+# beside a Qwen4 window: agents' light reads and Spotlight peaked at 1.3 cores over a minute, the tail of a check.sh
+# run read 0.5-2.3 cores, and another checkout's Metal shader build 6-8. Each row records its cpu_other, so the bar
+# can be refit from the ledger.
+CPU_EVERY = 5
+CPU_SPAN = 60
+CPU_MAX_CORES = 1.5
 # IO_BUSY: the disks moved more than this, read plus written less swap-outs, MB a second on average over the panel's
 # requests (the pack's load at boot is before, so it does not count). A copy, a download, a build or a backup moves
 # hundreds of MB/s; while a server answered requests the disks moved 11-22 MB/s (sampled 2026-12-06 beside a Qwen4
@@ -341,9 +355,13 @@ SETTINGS_SPEC = {
 # both name has no value in common (keys_disjoint).
 DIMS = ("model", "release", "build", "launch", "env", "panel", "workloads", "switch", "effort", "harness")
 SEPARATES = ("model", "release", "build", "launch", "env", "panel", "workloads", "switch")
+# flat: the metrics that read one value in every run of the series, which `noise` leaves out of its noise, since a
+# noise of 0 floors no interval. compare judges such a metric on a row of the series against the loss bar, as the
+# figure 0 of that arm, and counts no gain on it.
 NOISE_SPEC = {"source": str, "series": ("list", {
     "key": ("map", DIMS + ("harness_also",), ("list", str), False),
     "noise": ("map", [m for m, _ in METRICS], float, False),
+    "flat": ("opt", ("list", ("enum", *(m for m, _ in METRICS)))),
     "windows": ("list", str), "source": str, "confound": WORD_OR_NULL})}
 HEX = re.compile(r"[0-9a-f]{7,40}")
 
@@ -438,12 +456,14 @@ def noise_problems(n, where="noise"):
     for i, s in enumerate(n["series"]):
         at = f"{where}.series[{i}]"
         for j, t in enumerate(n["series"][:i]):
-            both = [m for m in s["noise"] if m in t["noise"]]
+            both = [m for m in held_by(s) if m in held_by(t)]
             if both and not keys_disjoint(s["key"], t["key"]):
                 errs.append(f"{at}: holds {', '.join(both)} as series {j} does, and a row can lie inside both keys:"
                             f" two series share a metric only when some dimension both keys name ("
                             f"{', '.join(SEPARATES)}) has no value in common")
         errs += [f"{at}.noise.{m}: noise must be over 0" for m, cv in s["noise"].items() if cv <= 0]
+        errs += [f"{at}.flat.{m}: the series holds a noise for it, so it did not read one value in every run"
+                 for m in s.get("flat", []) if m in s["noise"]]
         errs += [f"{at}.key.{k}: an empty list matches no row; leave the dimension out to match every row"
                  for k, v in s["key"].items() if v == []]
         for l in s["key"].get("launch", []):
@@ -461,6 +481,11 @@ def noise_problems(n, where="noise"):
             if isinstance(e, dict) and set(e) - set(WORKLOADS):
                 errs.append(f"{at}.key.effort {label!r} names no workload {', '.join(sorted(set(e) - set(WORKLOADS)))}")
     return errs
+
+
+def held_by(entry):
+    """The metrics a noise series judges: those with a figure and those that read one value in every run (flat)."""
+    return [*entry["noise"], *entry.get("flat", [])]
 
 
 def keys_disjoint(a, b):
@@ -531,7 +556,7 @@ def read_model(repo):
 def use(repo):
     """Point the module at a model repo (None: none) and set every model-specific global from its files."""
     global REPO, RECIPE, SETTINGS, PROBLEMS, OUT, LEDGER, PIDFILE, LEGACY_OUT, MODEL, PORT, BASE, SRC, KLD_PY, TOK_PY
-    global MLXLM_PY, MLX_PY, REFERENCE, REFERENCE_STREAM, PANEL, EFFORTS, GATES, DRAFTER, NOISE_SERIES, NOISE
+    global MLXLM_PY, MLX_PY, REFERENCE, REFERENCE_STREAM, PANEL, EFFORTS, GATES, DRAFTER, NOISE_SERIES, NOISE, HELD
     global TEXT_BAR, TEXT_BAR_ONE, KV_THEORY
     REPO = Path(repo) if repo else None
     RECIPE, SETTINGS, noise, PROBLEMS = read_model(REPO) if REPO else ({}, {}, {}, [])
@@ -553,6 +578,7 @@ def use(repo):
     DRAFTER = DRAFTERS[s.get("drafter")]
     NOISE_SERIES = noise.get("series", []) if ok else []
     NOISE = {m for e in NOISE_SERIES for m in e["noise"]}  # the metrics a series holds; arm_noise gives figures
+    HELD = {m for e in NOISE_SERIES for m in held_by(e)}  # NOISE and the metrics a series lists as flat
     TEXT_BAR = s.get("text_bar", {})
     TEXT_BAR_ONE = s.get("text_bar_one") or TEXT_BAR
     KV_THEORY = s.get("kv_theory")
@@ -1037,14 +1063,54 @@ def take_lock():
 
 
 def quiet():
-    """Wait for the machine to settle, and refuse to start on a loaded one."""
-    t0 = time.monotonic()
-    while os.getloadavg()[0] > MAX_LOAD1:
-        if time.monotonic() - t0 > LOAD_WAIT_S:
-            sys.exit(f"load average {os.getloadavg()[0]:.1f} stayed over {MAX_LOAD1} for {LOAD_WAIT_S} s; refusing")
-        if time.monotonic() - t0 < 1:
-            log(f"load average {os.getloadavg()[0]:.1f} is over {MAX_LOAD1}; waiting")
+    """Wait for the machine to settle, and refuse to start on a loaded one, or beside another process that runs MLX
+    (gpu_sharers): a GPU job times its own work only. What no wait ends it refuses at once, as serve() does: another
+    job's lock, and, outside a window, another mlx-serve."""
+    if lock_held_elsewhere():
+        sys.exit(held())
+    t0, said = time.monotonic(), set()
+    while True:
+        load, shared = os.getloadavg()[0], gpu_sharers()
+        servers = [str(pid) for pid, name in shared or [] if name == SERVER_COMM]
+        if servers and os.environ.get("BENCH_LOCK_HELD") != "1":
+            sys.exit(server_runs(servers))
+        if load <= MAX_LOAD1 and not shared:
+            return
+        waited = time.monotonic() - t0
+        if load > MAX_LOAD1:
+            if waited > LOAD_WAIT_S:
+                sys.exit(f"load average {load:.1f} stayed over {MAX_LOAD1} for {LOAD_WAIT_S} s; refusing")
+            why = f"load average {load:.1f} is over {MAX_LOAD1}"
+        else:
+            if waited > LOAD_WAIT_S:
+                sys.exit(f"GPU_SHARED: {shared_names(shared)} still ran MLX after {LOAD_WAIT_S} s; refusing")
+            why = f"GPU_SHARED: {shared_names(shared)} runs MLX"
+        if why[:8] not in said:  # each reason once
+            said.add(why[:8])
+            log(f"{why}; waiting")
         time.sleep(10)
+
+
+def gpu_sharers():
+    """[[pid, command]] of each process outside the harness (harness_roots and what they started) that runs MLX: it
+    maps one of MLX_FILES (lsof), or is an mlx-serve. [] when none does; None when ps reads nothing, or lsof reads
+    nothing and ps names no other mlx-serve, which is unknown: no flag, and no wait."""
+    procs, files = parse_cpu_times(sh("ps", "-Ao", "pid=,ppid=,time=,comm=")), sh("lsof", "-n", "-Fpn")
+    if not procs:
+        return None
+    ours, mapped, pid = process_tree(procs, harness_roots()), set(), None
+    for line in files.splitlines():  # p<pid>, then n<file> for each file it holds
+        if line[:1] == "p":
+            pid = int(line[1:]) if line[1:].isdigit() else None
+        elif line[:1] == "n" and pid is not None and os.path.basename(line[1:]) in MLX_FILES:
+            mapped.add(pid)
+    shared = [[p, os.path.basename(procs[p][2])] for p in sorted(procs) if p not in ours
+              and (p in mapped or os.path.basename(procs[p][2]) == SERVER_COMM)]
+    return shared or (None if not files else [])  # with no lsof, the mlx-serves ps names, else unknown
+
+
+def shared_names(shared):
+    return ", ".join(f"{name} (pid {pid})" for pid, name in shared)
 
 
 def boot_log():
@@ -1186,6 +1252,11 @@ def other_servers():
     return subprocess.run(["pgrep", "-x", SERVER_COMM], capture_output=True, text=True).stdout.split()
 
 
+def server_runs(pids):
+    return (f"mlx-serve already runs as pid {' '.join(pids)}: one server fits in memory, so this one does not start. "
+            "Stop it, or run the step in a window")
+
+
 def keyless_answer():
     """What the server does with a chat request that carries no key: None when it answers HTTP 401, else what it
     did instead, a status or a failed connection."""
@@ -1210,8 +1281,7 @@ def serve(cfg):
     if os.environ.get("BENCH_LOCK_HELD") != "1":  # a window has waited for every mlx-serve to end; alone, check here
         others = other_servers()
         if others:
-            sys.exit(f"mlx-serve already runs as pid {' '.join(others)}: one server fits in memory, so this one does "
-                     "not start. Stop it, or run the step in a window")
+            sys.exit(server_runs(others))
     take_lock()
     try:  # until the pidfile exists, stop() cannot know the lock is ours: give it back on any exit
         quiet()
@@ -1458,12 +1528,120 @@ def disk_moved():
         return total
 
 
-def disturbed(e0, e1, busy, faults):
-    """The void flags a run's surroundings earn: power, video encoding, a backup, disk traffic, a GPU fault."""
+def cpu_seconds(t):
+    """A CPU time as `ps` writes it, [[DD-]HH:]MM:SS[.ss], in seconds."""
+    days, _, rest = t.rpartition("-")
+    s = 0.0
+    for part in rest.split(":"):
+        s = s * 60 + float(part)
+    return s + (int(days) * 86400 if days else 0)
+
+
+def parse_cpu_times(s):
+    """{pid: (ppid, CPU seconds, command)} from `ps -Ao pid=,ppid=,time=,comm=`; a line it cannot read is left out."""
+    out = {}
+    for line in s.splitlines():
+        f = line.split(None, 3)
+        try:
+            out[int(f[0])] = (int(f[1]), cpu_seconds(f[2]), f[3].strip())
+        except (IndexError, ValueError):
+            continue
+    return out
+
+
+def process_tree(procs, roots):
+    """The pids of roots and of every process they started, through parent pids, in one read of parse_cpu_times."""
+    kids = {}
+    for pid, (ppid, _, _) in procs.items():
+        kids.setdefault(ppid, []).append(pid)
+    tree, todo = set(), [r for r in roots if r]
+    while todo:
+        pid = todo.pop()
+        if pid not in tree:
+            tree.add(pid)
+            todo += kids.get(pid, [])
+    return tree
+
+
+def harness_roots():
+    """The pids the harness's own processes descend from: this process, and the server PIDFILE names, which a
+    process other than the one that booted it (soak.py beside `bench.py serve`) does not hold as a child."""
+    pid = PIDFILE.read_text().strip() if PIDFILE and PIDFILE.exists() else ""
+    return {os.getpid(), *([int(pid)] if pid.isdigit() else [])}
+
+
+def cpu_used(before, after):
+    """{pid: CPU seconds} each process used between two reads of parse_cpu_times: a pid in both, the difference,
+    whatever its command reads now (a process may rewrite its argv[0], which `comm` shows); one started since, or
+    whose time fell (a reused pid), all of its time. A process that started and ended between the reads is not seen:
+    a stream of processes shorter than CPU_EVERY reads at about their mean lifetime over twice CPU_EVERY of their load
+    (1 s ones, a tenth), which host_mean and host_peak in cpu_other do see."""
+    used = {}
+    for pid, (_, t, _) in after.items():
+        old = before.get(pid)
+        d = t - old[1] if old and t >= old[1] else t
+        if d > 0:
+            used[pid] = d
+    return used
+
+
+def other_cpu(before, after, harness):
+    """CPU seconds each command outside the pids in harness used between two reads (cpu_used), by its executable's
+    name."""
+    out = {}
+    for pid, d in cpu_used(before, after).items():
+        if pid not in harness:
+            comm = after[pid][2]
+            name = os.path.basename(comm) or comm
+            out[name] = out.get(name, 0.0) + d
+    return out
+
+
+def host_busy():
+    """CPU seconds every core has spent busy since boot, the kernel's included (host_statistics' tick counts, 100
+    a second), or None off macOS or when the call fails."""
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.dylib")
+        lib.mach_host_self.restype = ctypes.c_uint
+        info, n = (ctypes.c_uint * 4)(), ctypes.c_uint(4)
+        if lib.host_statistics(lib.mach_host_self(), 3, info, ctypes.byref(n)) != 0:  # HOST_CPU_LOAD_INFO
+            return None
+        return (info[0] + info[1] + info[3]) / 100  # user, system and nice; info[2] is idle
+    except (OSError, AttributeError):
+        return None
+
+
+def busiest(reads, span=CPU_SPAN):
+    """The most cores, on average, over any run of consecutive reads that covers span seconds, or over all of them
+    when they cover less. reads: (seconds, CPU seconds) between one read and the next."""
+    best = None
+    for i in range(len(reads)):
+        secs = cpu = 0.0
+        for dt, c in reads[i:]:
+            secs, cpu = secs + dt, cpu + c
+            if secs >= span:
+                break
+        if secs and (secs >= span or i == 0):
+            best = cpu / secs if best is None else max(best, cpu / secs)
+    return best
+
+
+def cpu_busy(cpu):
+    """Whether a run's cpu_other voids it: its busiest CPU_SPAN seconds over CPU_MAX_CORES. Unread is not busy."""
+    return bool(cpu) and cpu.get("peak") is not None and cpu["peak"] > CPU_MAX_CORES
+
+
+def disturbed(e0, row, cfg):
+    """The void flags a run's surroundings earn, from what its row records of them: power, video encoding and a
+    backup (env1, and e0 from before the run), disk traffic (io_mbs), other processes' CPU (cpu_other), a GPU fault
+    (gpu_faults), another process running MLX as the run ended (gpu_shared; quiet() saw none as it began)."""
+    e1 = row["env1"]
     return ({"ON_BATTERY"} if not e1["ac"] else set()) | \
         ({"VIDEO_ENCODING"} if max(e0["video_cpu"], e1["video_cpu"]) > 5 else set()) | \
         ({"BACKUP_RUNNING"} if max(e0["backup_cpu"], e1["backup_cpu"]) > 20 else set()) | \
-        ({"IO_BUSY"} if busy else set()) | ({"GPU_FAULT"} if faults else set())
+        ({"IO_BUSY"} if io_busy(row.get("io_mbs"), cfg) else set()) | \
+        ({"CPU_BUSY"} if cpu_busy(row.get("cpu_other")) else set()) | ({"GPU_FAULT"} if row.get("gpu_faults") else set()) | \
+        ({"GPU_SHARED"} if row.get("gpu_shared") else set())
 
 
 def sh(*cmd):
@@ -1490,7 +1668,8 @@ class Sampler:
     memory, and `swapped_out_mib`, what was written to swap during the step (swap in use is a level that can predate
     the step). `section()` gives the same for the stretch since its last call. The server's footprint is read once,
     when the step ends, and is not a peak: `footprint` walks every region of a 42 GB process, and reading it each
-    second slowed prompt reading."""
+    second slowed prompt reading. Every CPU_EVERY seconds it also reads the CPU time of every process, for
+    `cpu_result()` (and `cpu_section()`, since its last call): what the processes outside the harness used."""
     KEYS = ("wired_compressed_gib", "swap_gib", "gpu_in_use_gib")
 
     def __init__(self, on=True):
@@ -1502,6 +1681,11 @@ class Sampler:
         self.swapouts = self.swapouts0 = self.sec_swapouts0 = None
         self.samples = 0
         self.lock = threading.Lock()
+        self.cpu_lock = threading.Lock()
+        self.cpu_at = None  # (monotonic time, parse_cpu_times, host_busy) of the last CPU read
+        # A read: (seconds, CPU seconds of processes outside the harness, CPU seconds of everything outside them,
+        # short-lived processes and the kernel included, or None); and {command: seconds}.
+        self.cpu_reads, self.cpu_top, self.cpu_sec0 = [], {}, 0
         self.done = threading.Event()
         self.t = threading.Thread(target=self.loop, daemon=True)
 
@@ -1519,12 +1703,34 @@ class Sampler:
                     self.sec[k] = max(self.sec[k], v)
             self.samples += 1
 
+    def read_cpu(self, force=False):
+        """The CPU seconds processes outside the harness (harness_roots and what they started) used since the last
+        read, at most once each CPU_EVERY seconds unless forced. A failed ps read is skipped: the next one spans it."""
+        with self.cpu_lock:
+            now = time.monotonic()
+            if self.cpu_at and not force and now - self.cpu_at[0] < CPU_EVERY:
+                return
+            host = host_busy()
+            procs = parse_cpu_times(sh("ps", "-Ao", "pid=,ppid=,time=,comm="))
+            if not procs:
+                return
+            if self.cpu_at:
+                harness = process_tree(procs, harness_roots())
+                used = other_cpu(self.cpu_at[1], procs, harness)
+                ours = sum(d for pid, d in cpu_used(self.cpu_at[1], procs).items() if pid in harness)
+                wide = host - self.cpu_at[2] - ours if host is not None and self.cpu_at[2] is not None else None
+                self.cpu_reads.append((now - self.cpu_at[0], sum(used.values()), wide if wide is None else max(wide, 0.0)))
+                for k, v in used.items():
+                    self.cpu_top[k] = self.cpu_top.get(k, 0.0) + v
+            self.cpu_at = (now, procs, host)
+
     def loop(self):
         while not self.done.is_set():
-            try:
-                self.sample()
-            except Exception as e:  # a sampler that dies silently would report a false peak
-                log("memory sampler:", e)
+            for read in (self.sample, self.read_cpu):  # one failing read must not stop the other
+                try:
+                    read()
+                except Exception as e:  # a sampler that dies silently would report a false peak
+                    log("sampler:", e)
             self.done.wait(1)
 
     def __enter__(self):
@@ -1537,6 +1743,7 @@ class Sampler:
             return
         self.done.set(); self.t.join()
         self.sample()
+        self.read_cpu(force=True)
         self.footprint_end = (parse_footprint(sh("footprint", "-p", PIDFILE.read_text().strip())) if PIDFILE.exists()
                               else FOOTPRINT_AT_STOP.pop("gib", None))
 
@@ -1549,6 +1756,35 @@ class Sampler:
             self.sec = dict.fromkeys(self.KEYS, 0.0)
             self.sec_swapouts0 = self.swapouts
         return out
+
+    def cpu_result(self, since=0, top=True):
+        """cpu_other: the cores processes outside the harness used, on average over the step (mean) and over its
+        busiest CPU_SPAN seconds (peak), over how many seconds, and the commands that used the most CPU seconds
+        (top); and host_mean and host_peak, the same for all the CPU the host spent outside the harness's processes,
+        which sees processes too short-lived for `ps` and the kernel's own work, the harness's included, so they are
+        recorded and not judged. None when no two reads were taken. since: the first read to count."""
+        with self.cpu_lock:
+            return self.cpu_figures(since, top)
+
+    def cpu_figures(self, since, top):
+        """cpu_result's figures; the caller holds cpu_lock."""
+        reads = self.cpu_reads[since:]
+        secs = sum(r[0] for r in reads)
+        if not secs:
+            return None
+        wide = [(r[0], r[2]) for r in reads] if all(r[2] is not None for r in reads) else None
+        out = {"mean": round(sum(r[1] for r in reads) / secs, 2), "peak": round(busiest([r[:2] for r in reads]), 2),
+               "host_mean": round(sum(c for _, c in wide) / secs, 2) if wide else None,
+               "host_peak": round(busiest(wide), 2) if wide else None, "seconds": round(secs)}
+        if top:
+            out["top"] = [[k, round(v, 1)] for k, v in sorted(self.cpu_top.items(), key=lambda kv: -kv[1])[:5]]
+        return out
+
+    def cpu_section(self):
+        """cpu_result over the reads since cpu_section's last call, without top."""
+        with self.cpu_lock:  # one hold: a read landing between the cut and the figures would count in two rows
+            start, self.cpu_sec0 = self.cpu_sec0, len(self.cpu_reads)
+            return self.cpu_figures(start, False) if start < self.cpu_sec0 else None
 
     def result(self):
         if not self.on:
@@ -1902,9 +2138,13 @@ def run(cfg, scored=True):
         res["panel_mem"] = mem.section()
         stop()
     res["mem_peak"] = mem.result()
+    res["cpu_other"] = mem.cpu_result()
     res["env1"] = env_state()
     res["gpu_faults"] = gpu_faults(started)
-    res["flags"] = sorted(set(res["flags"]) | disturbed(e0, res["env1"], io_busy(res["io_mbs"], cfg), res["gpu_faults"]))
+    res["gpu_shared"] = gpu_sharers()
+    if res["gpu_shared"]:
+        log(name, f"GPU_SHARED: {shared_names(res['gpu_shared'])} ran MLX beside this run, which is void")
+    res["flags"] = sorted(set(res["flags"]) | disturbed(e0, res, cfg))
     if scored:
         with open(LEDGER, "a") as f:
             f.write(json.dumps(res) + "\n")
@@ -2311,7 +2551,12 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None, noise=None):
         if not cr and not nr:
             continue
         d, need = mde(noise.get(m), len(cr), len(nr)), runs_for(noise.get(m), effect)
-        size = (f"MDE {d:.1%} at {len(nr)} v {len(cr)}" if d is not None else
+        # A figure of 0 is an arm whose series read one value in every run (flat): judged against the loss bar, as
+        # the bar holds, with no gain, since no spread was measured to size one.
+        flat = [w for w, x in zip(("control", "candidate"), noise.get(m) or ()) if x == 0]
+        size = (f"the {' and the '.join(flat)} read one value in every run of {'their' if flat[1:] else 'its'} "
+                "series, so no gain counts; " if flat else "") + \
+               (f"MDE {d:.1%} at {len(nr)} v {len(cr)}" if d is not None else
                 "no noise row" if noise.get(m) is None else "no MDE without a run in each arm") + \
                (f"; {effect:.0%} needs {need} an arm" if need else "")
         tag = " (target)" if m in targets else ""
@@ -2349,14 +2594,14 @@ def keep_rule(ctrl, cand, targets=(), effect=EFFECT, skip=None, noise=None):
         if m in INFO_ONLY or (m in MECHANISM and m not in targets):
             verdict = "info"
         elif m in MECHANISM:
-            verdict = "GAIN" if d is not None and change > d else "-"
+            verdict = "GAIN" if d is not None and change > d and not flat else "-"
         elif -change > bar or hi < 1 - LOSS_BAR:
             verdict = "LOSS"
             shown.append((m, max(-change, 1 - r), -change > bar and hi < 1 - LOSS_BAR, bar, max(len(cr), len(nr))))
         elif lo > 1:
             # With no noise row there is no MDE to floor the interval with, so a few runs' bootstrap can read a gain
             # that nothing sizes: a target needs a measured noise before a gain counts.
-            verdict = "GAIN" if m in targets and d is not None else "-"  # size already reads "no noise row"
+            verdict = "GAIN" if m in targets and d is not None and not flat else "-"  # size says why not
             tag = tag or " (not a target)"
         if verdict == "GAIN":
             gains.append(m)
@@ -2601,12 +2846,13 @@ def arm_noise(arms):
     against the noise of its own setup, and two arms of two setups against two figures. A metric has none when a row
     that scored it lies in no series that holds it (NOISE OUT OF SERIES) or in two (NOISE IN TWO SERIES, which
     noise_problems' disjoint keys rule out of a noise file), when one arm's rows lie in two series (NOISE SPLIT),
-    or when a series that holds its rows refuses to judge (series_refusals)."""
+    or when a series that holds its rows refuses to judge (series_refusals). A series that lists the metric as flat
+    holds it too, at a figure of 0: its runs read one value each, and keep_rule counts no gain on it."""
     outs = [[[outside_series(r, e["key"]) for e in NOISE_SERIES] for r in rows] for rows in arms]
     scored = [[scores(r) for r in rows] for rows in arms]
     noise, skip = {}, {}
     for m, _ in METRICS:
-        held = [j for j, e in enumerate(NOISE_SERIES) if m in e["noise"]]
+        held = [j for j, e in enumerate(NOISE_SERIES) if m in held_by(e)]
         if not held:
             continue
         used, out, two, split, figures = [], set(), set(), [], []
@@ -2625,7 +2871,7 @@ def arm_noise(arms):
             if len(mine) > 1:
                 split.append(f"the {which} arm's rows lie in series {' and '.join(map(str, sorted(mine)))}")
             used += [j for j in sorted(mine) if j not in used]
-            figures.append(NOISE_SERIES[min(mine)]["noise"][m] if len(mine) == 1 else None)
+            figures.append(NOISE_SERIES[min(mine)]["noise"].get(m, 0.0) if len(mine) == 1 else None)
         named = lambda j: f"series {j}: " if len(held) > 1 else ""
         why = [named(j) + w for j in used or held for w in series_refusals(NOISE_SERIES[j])]
         why += ["NOISE OUT OF SERIES: " + "; ".join(sorted(out))] if out else []
@@ -2753,7 +2999,7 @@ def compare(args):
     if missing:
         print("VERDICT NONE: a build has no instrument check")
         return
-    shown = [l for l in lines if l.split()[0] in NOISE]
+    shown = [l for l in lines if l.split()[0] in HELD]
     left = sum(l.split()[0] in skip or l.split(None, 2)[2].startswith(("not comparable:", "too few runs")) for l in shown)
     if left and left == len(shown):
         print(f"VERDICT NONE: all {left} metrics left out, above")
@@ -2835,12 +3081,10 @@ def noise(args):
     elif got:  # a metric under 3 runs keeps no row
         flat = sorted(m for m, (cv, _) in got.items() if cv <= 0)
         if flat:  # noise_problems refuses a 0, and an MDE of 0 floors no interval: leave the metric out
-            print("left out of the entry, the same value in every run: " + ", ".join(flat) +
-                  "; compare judges such a metric against the loss bar and counts no gain on it")
-        kept = {m: cv for m, (cv, _) in got.items() if cv > 0}
-        if not kept:
-            print("no entry: every metric read the same value in every run")
-            return
+            print("left out of the entry's noise and listed as flat, the same value in every run: " + ", ".join(flat)
+                  + "; compare judges such a metric on a row of this series against the loss bar and counts no gain "
+                  "on it")
+        kept = {m: cv for m, (cv, _) in got.items() if cv > 0}  # none when every metric was flat: flat holds them
         ss = [series(r) for r in rows]
         key = {k: sorted({s[k] for s in ss}) for k in DIMS if all(s[k] is not None for s in ss)}
         for k in DIMS:
@@ -2848,14 +3092,15 @@ def noise(args):
                 said = ", the hazard these two dimensions exist to catch" if k in ("launch", "env") else ""
                 print(f"left out of the key, a row records none: {k}; the entry then judges a row whatever its"
                       f" {k}{said}")
-        print(json.dumps({"key": key, "noise": kept, "windows": wins,
+        print(json.dumps({"key": key, "noise": kept, **({"flat": flat} if flat else {}), "windows": wins,
                           "source": "ROWS", "confound": None}))
         print("Put that entry in bench/noise.json's series, in place of the one it replaces or beside series whose "
               "keys no row can share (two series hold one metric only when some dimension both keys name has no "
               "value in common), name the rows in its source, set confound to anything that ran beside them, and "
               "update the noise table in the model repo's bench/README.md" +
-              (f". Keep the replaced entry's figure for {', '.join(flat)} in another series: the model repos' tests "
-               "want a noise row for every metric, and this entry holds none for those" if flat else ""))
+              (f". Keep the replaced entry's figure for {', '.join(flat)} in another series whose key holds none of "
+               "these rows, as a row inside two series that hold a metric is judged by neither: the model repos' "
+               "tests want a noise row for every metric, and flat holds no figure" if flat else ""))
 
 
 # ---------------------------------------------------------------- gates
@@ -3344,11 +3589,8 @@ def kld(cfg):
     (OUT / "kld").mkdir(parents=True, exist_ok=True)
     for p in packs.values():
         p.unlink(missing_ok=True)
-    prov = provenance(cfg)  # its "engine" is the release; the file's is the build, which kld_builds reads
-    (OUT / "kld" / f"{name}.prov.json").write_text(json.dumps(
-        {**prov, "engine": build_of(cfg["argv"]), "release": prov.get("engine"),
-         "prefill_chunk": flag(cfg, "--prefill-chunk"), "argv": cfg["argv"], "env": cfg.get("env"),
-         "env_all": served_env(cfg)}))
+    prov = capture_record(cfg)
+    (OUT / "kld" / f"{name}.prov.json").write_text(json.dumps(prov))
     serve(cfg)
     try:
         kld_collect(packs["short"], [])
@@ -3573,14 +3815,40 @@ def with_chunk(cfg, chunk):
     return {**cfg, "argv": a}
 
 
+PACK_KEYS = ("pack_config_sha256", "pack_index_sha256", "pack_recipe_sha256", "pack_files_sha256", "pack_files")
+
+
+def capture_record(cfg, parts=None):
+    """What a KLD capture of cfg ran, the record kld writes beside one (NAME.prov.json) and instrument beside each of
+    its own: the provenance (binary, pack, commits), the build (engine, which kld_builds reads) and its release, the
+    prefill chunk, the command, its launch as a series key names it, and the environment; and given the captured
+    parts ({part: path}), each one's sha256, as kldref's release.prov.json holds them."""
+    prov = provenance(cfg)
+    return {**prov, "engine": build_of(cfg["argv"]), "release": prov.get("engine"),
+            "prefill_chunk": flag(cfg, "--prefill-chunk"), "argv": cfg["argv"], "env": cfg.get("env"),
+            "env_all": served_env(cfg), "launch": launch_of({"cfg": cfg}),
+            **({"sha256": {part: sha256(path) for part, path in parts.items()}} if parts else {})}
+
+
+def band_setup(record):
+    """What an instrument check's band was measured on, from its a capture's record: the pack (its folder and
+    identity) and the launch (its flags as a series key names them, and its environment). Both None for a capture
+    with no record, from before kld kept one."""
+    if not record or not isinstance(record.get("argv"), list):
+        return {"pack": None, "launch": None}
+    row = {"cfg": {"argv": record["argv"]}}
+    return {"pack": {"name": pack_of(row), **{k: record.get(k) for k in PACK_KEYS}},
+            "launch": {"flags": launch_of(row), "env": record.get("env_all")}}
+
 
 def instrument(cfg, chunk=BAND_CHUNK):
     """One build's instrument check, from three boots: a and b of cfg, then cfg with only --prefill-chunk changed.
     Each takes a KLD capture (short and long). a against b is the repeatability (`aa`); a against the chunk boot is
     the band, the KLD and perplexity movement a change of prefill math order alone makes, which kld and kldcompare
-    hold a candidate to. The greedy prompts asked in a and b are compared, and reported only. Writes
-    instrument/BUILD.json, BUILD the binary's folder, without which compare, kld, kldcompare and the gates give no
-    verdict on that build."""
+    hold a candidate to. The greedy prompts asked in a and b are compared, and reported only. Each boot's capture
+    gets a record, instrument/NAME.BUILD.ARM.prov.json (capture_record). Writes instrument/BUILD.json, BUILD the
+    binary's folder, without which compare, kld, kldcompare and the gates give no verdict on that build; it names
+    the pack and launch the band was measured on, from a's record."""
     build = build_of(cfg["argv"])
     if not build:
         sys.exit(f"{cfg['argv'][0]}: the binary is in no build folder")
@@ -3590,7 +3858,7 @@ def instrument(cfg, chunk=BAND_CHUNK):
                  f"request's prefill is capped at {ECHO_CHUNK}): give a CHUNK under {own}")
     d = OUT / "instrument"
     d.mkdir(parents=True, exist_ok=True)
-    caps, greedy = {arm: {} for arm in ("a", "b", "chunk")}, {}
+    caps, greedy, records = {arm: {} for arm in ("a", "b", "chunk")}, {}, {}
     for arm, c in (("a", cfg), ("b", cfg), ("chunk", with_chunk(cfg, chunk))):
         serve(c)
         try:
@@ -3602,12 +3870,16 @@ def instrument(cfg, chunk=BAND_CHUNK):
                                     effort=PANEL["efforts"]["greedy"]) for q in GREEDY]
         finally:
             stop()
+        records[arm] = f"instrument/{cfg['name']}.{build}.{arm}.prov.json"
+        (OUT / records[arm]).write_text(json.dumps(capture_record(c, {part: OUT / caps[arm][part] for part in PARTS})))
     differ = [i for i, (x, y) in enumerate(zip(greedy["a"], greedy["b"]))
               if (x["text"], x["reasoning"]) != (y["text"], y["reasoning"])]
     prov = provenance(cfg)
     res = {"engine": build, "release": engine_of(cfg["argv"][0]), "bin_sha256": prov["bin_sha256"],
            "t": time.strftime("%F %T"), "harness": prov["harness"], "harness_repo": prov["harness_repo"],
-           "kld": {"aa": {}, "band": {}, "chunk": chunk, "captures": caps, "builds_recorded": bool(prov["bin_sha256"])},
+           **band_setup(json.loads((OUT / records["a"]).read_text())),
+           "kld": {"aa": {}, "band": {}, "chunk": chunk, "captures": caps, "records": records,
+                   "builds_recorded": bool(prov["bin_sha256"])},
            "ppl": {"a": {}, "chunk": {}},
            "greedy_repeat": {"config": cfg["name"], "runs": 2, "prompts": len(GREEDY),
                              "identical": len(GREEDY) - len(differ), "differ": differ}}
@@ -3666,6 +3938,7 @@ def instrument_from(args):
         sys.exit(f"the captures ran on {', '.join(other)}, not {eng}, the build of {name}'s runs")
     sha = next(iter(bins))
     provs = {n: json.loads(f.read_text()) for n in (a, b, chunk) for f in [OUT / "kld" / f"{n}.prov.json"] if f.is_file()}
+    setup = band_setup(provs.get(a))
     off = [n for n, x in provs.items() if x.get("bin_sha256") and x["bin_sha256"] != sha]
     if off:
         sys.exit(f"{', '.join(off)} ran on another binary than {name}'s runs ({sha[:12]})")
@@ -3691,7 +3964,10 @@ def instrument_from(args):
                  f"a KLD capture's prefill chunk, and other than {a}'s ({width[a] or 'the default'}); use {BAND_CHUNK}")
     kld = {"aa": {}, "band": {}, "chunk": int(width[chunk]),
            "captures": {arm: {part: f"kld/{n}.{part}.json" for part in ("short", "long")}
-                        for arm, n in (("a", a), ("b", b), ("chunk", chunk))}, "builds_recorded": all(kld_builds(a, b, chunk))}
+                        for arm, n in (("a", a), ("b", b), ("chunk", chunk))},
+           "records": {arm: f"kld/{n}.prov.json" if (OUT / "kld" / f"{n}.prov.json").is_file() else None
+                       for arm, n in (("a", a), ("b", b), ("chunk", chunk))},
+           "builds_recorded": all(kld_builds(a, b, chunk))}
     ppl = {"a": {}, "chunk": {}}
     for (r, n), (_, c), part in zip(kld_pairs(a, b), kld_pairs(a, chunk), ("short", "long")):
         kld["aa"][part] = kld_stats(r, n, f"{b} against {a}, {part}")["mean"]
@@ -3701,7 +3977,7 @@ def instrument_from(args):
         sys.exit(f"{chunk} against {a} reads KLD 0: no band, so no change could pass; check that the chunk width "
                  "reached the capture")
     row = {"engine": eng, "release": row_engine(rows[0]), "bin_sha256": sha, "t": time.strftime("%F %T"),
-           "harness": rows[0]["prov"]["harness"], "harness_repo": rows[0]["prov"].get("harness_repo"),
+           "harness": rows[0]["prov"]["harness"], "harness_repo": rows[0]["prov"].get("harness_repo"), **setup,
            "kld": kld, "ppl": ppl,
            "greedy_repeat": {"config": name, "runs": len(runs), "prompts": len(GREEDY), "identical": len(same),
                              "differ": [i for i in range(len(GREEDY)) if i not in same]}}
@@ -3736,6 +4012,7 @@ def kldref():
     # as an exception, it makes subprocess.run kill its child first.
     old = {sg: signal.signal(sg, lambda n, f: sys.exit(128 + n)) for sg in (signal.SIGTERM, signal.SIGHUP)}
     try:
+        quiet()
         kld_dir = OUT / "kld"
         kld_dir.mkdir(parents=True, exist_ok=True)
         parts = {part: kld_dir / f"release.{part}.json" for part in PARTS}
@@ -3964,19 +4241,23 @@ def step(s):
     if errs:
         sys.exit("\n".join(errs))
     cmd, path, extra = parse_step(resolved)
-    if cmd == "probe":
-        return probe()
-    if cmd == "kldref":
-        return kldref()
+    if cmd in ("probe", "kldref"):
+        out = {"probe": probe, "kldref": kldref}[cmd]()
+        shared_at_end(cmd)
+        return out
     c = load(path)
     if cmd == "grow":
-        return gate_step(c, OUT / f"grow-{c['name']}.jsonl",
-                         lambda: [("grow", lambda: grow(OUT / f"grow-{c['name']}.jsonl", c, parse_target(extra[0]),
-                                                        extra[1:] == ["restart"]))])
+        out = gate_step(c, OUT / f"grow-{c['name']}.jsonl",
+                        lambda: [("grow", lambda: grow(OUT / f"grow-{c['name']}.jsonl", c, parse_target(extra[0]),
+                                                       extra[1:] == ["restart"]))])
+        shared_at_end(c["name"])
+        return out
     if cmd == "odd":
         n = int(extra[0]) if extra else 40
-        return gate_step(c, OUT / f"odd-{c['name']}.jsonl",
-                         lambda: [(f"odd, {n} answers", lambda: odd(OUT / f"odd-{c['name']}.jsonl", n))])
+        out = gate_step(c, OUT / f"odd-{c['name']}.jsonl",
+                        lambda: [(f"odd, {n} answers", lambda: odd(OUT / f"odd-{c['name']}.jsonl", n))])
+        shared_at_end(c["name"])
+        return out
     started = time.time()
     try:
         {"run": run, "warm": lambda c: run(c, scored=False), "gates": gates,
@@ -3987,6 +4268,16 @@ def step(s):
         if faults:
             log(c["name"], f"the GPU faulted during this step: {', '.join(faults)}")
         raise
+    if cmd not in ("run", "warm"):  # a run's row records it, and voids itself
+        shared_at_end(c["name"])
+
+
+def shared_at_end(what):
+    """A step that writes no ledger row says so when another process ran MLX as it ended: its results are suspect,
+    and the next step's quiet() waits for that process to end, or refuses."""
+    shared = gpu_sharers()
+    if shared:
+        log(what, f"GPU_SHARED: {shared_names(shared)} ran MLX as this step ended; its results are suspect")
 
 
 def untargeted(steps):
@@ -4044,8 +4335,8 @@ def judging(row):
     two."""
     outs = [outside_series(row, e["key"]) for e in NOISE_SERIES]
     out = {}
-    for m in NOISE:
-        held = [j for j, e in enumerate(NOISE_SERIES) if m in e["noise"]]
+    for m in HELD:
+        held = [j for j, e in enumerate(NOISE_SERIES) if m in held_by(e)]
         inside = [j for j in held if outs[j] is None]
         if len(inside) == 1 or len(held) == 1:
             e = NOISE_SERIES[(inside or held)[0]]
@@ -4130,7 +4421,7 @@ def manifest_arm(n, of, cmd, cfg, planned_runs, ledger):
                                       for d in DIMS))
     judged = judging(row)
     for entry in NOISE_SERIES:
-        mine = sorted(m for m in entry["noise"] if judged[m][0] is entry)
+        mine = sorted(m for m in held_by(entry) if judged[m][0] is entry)
         if not mine:
             continue
         why = judged[mine[0]][1]
@@ -4140,16 +4431,22 @@ def manifest_arm(n, of, cmd, cfg, planned_runs, ledger):
                   f" {where}: {'; '.join(why)}")
             print(f"            {', '.join(mine)}")
         else:
-            print(f"  noise     {len(mine)} metric{'' if len(mine) == 1 else 's'} judged, measured over"
-                  f" {where}: {', '.join(mine)}")
+            flat = [m for m in mine if m in entry.get("flat", [])]
+            mine = [m for m in mine if m not in flat]
+            if mine:
+                print(f"  noise     {len(mine)} metric{'' if len(mine) == 1 else 's'} judged, measured over"
+                      f" {where}: {', '.join(mine)}")
+            if flat:
+                print(f"  flat      {len(flat)} metric{'' if len(flat) == 1 else 's'} read one value in every run"
+                      f" over {where}, judged against the loss bar with no gain: {', '.join(flat)}")
         inferred = ledger_windows(ledger)
         for i, r, inside, is_void in flagged_in(entry, ledger):
-            held = ("is void, so no noise pooled it" if is_void else
-                    "HOLDS IT, so it may be among the rows the noise was pooled over" if inside else
-                    "leaves it out")
+            held = ("the row is void, so no noise pooled it" if is_void else
+                    "the key HOLDS IT, so it may be among the rows the noise was pooled over" if inside else
+                    "the key leaves it out")
             where = r.get("window") or f"{inferred.get(i)} (inferred)"
             print(f"  FLAGGED   row {i} {r['name']} {r['t']} carries {', '.join(r['flags'])} in window {where},"
-                  f" and the key {held}")
+                  f" and {held}")
     loose = {}
     for m, (entry, why) in sorted(judged.items()):
         if entry is None:

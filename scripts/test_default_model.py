@@ -3,7 +3,7 @@
 
   python3 scripts/test_default_model.py
 """
-import contextlib, importlib.util, io, json, os, subprocess, sys, tempfile, unittest
+import ast, contextlib, importlib.util, io, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -81,9 +81,17 @@ class Check(unittest.TestCase):
                             for f in self.fails(BEST + [CONFIRM[0], {**CONFIRM[1], "window": "w-qwen4", "n": "3",
                                                                      "value": "182.0", "role": "confirm"}])))
 
+    def test_void_flags_are_bench_pys(self):
+        """The check leaves out the rows bench.py voids, so its set is bench.py's VOID_FLAGS, read from the source."""
+        tree = ast.parse((HERE.parent / "bench" / "bench.py").read_text())
+        flags = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                     and any(getattr(t, "id", "") == "VOID_FLAGS" for t in n.targets))
+        self.assertEqual(cdm.VOID, flags)
+
     def test_void_effort_and_prompts(self):
-        led = dict(LEDGERS, inkling=[{**LEDGERS["inkling"][0], "flags": ["IO_BUSY"]}] + LEDGERS["inkling"][1:])
-        self.assertTrue(any("void row" in f for f in self.fails(BEST, led)))
+        for flag in sorted(cdm.VOID):
+            led = dict(LEDGERS, inkling=[{**LEDGERS["inkling"][0], "flags": [flag]}] + LEDGERS["inkling"][1:])
+            self.assertTrue(any("void row" in f for f in self.fails(BEST, led)), flag)
         led = dict(LEDGERS, qwen4=[{**r, "panel_effort": {"thinkdef": "low"}} for r in LEDGERS["qwen4"]])
         self.assertTrue(any("sent effort low" in f for f in self.fails(BEST, led)))
         led = dict(LEDGERS, qwen4=[{**r, "panel_effort": {"thinkdef": None}} for r in LEDGERS["qwen4"]])

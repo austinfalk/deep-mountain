@@ -12,6 +12,7 @@
 #   - every tracked test_*.py
 #   - check-public.sh, the scan for identifying details and tokens
 #   - check-old-paths.sh, the scan for results paths from before the results home
+#   - check-metal.py, that no test loads MLX (the GPU) without DM_METAL_TESTS=1
 #   - check-recipe.py on recipe.json, when the repo has one
 #   - the repo's own scripts/check-*.sh, given BASE (check-rules.sh, ...)
 # With BASE (origin/main for a branch), also the commit messages since BASE.
@@ -34,6 +35,7 @@ for t in $(git ls-files ':(glob)**/test_*.py'); do
 done
 run sh "$D/check-public.sh"
 run sh "$D/check-old-paths.sh"
+run python3 "$D/check-metal.py"
 [ ! -f recipe.json ] || run python3 "$D/check-recipe.py" --repo .
 # The repo's own checks; these four are the shared ones, run above or by CI on the PR body.
 for c in $(git ls-files 'scripts/check-*.sh'); do

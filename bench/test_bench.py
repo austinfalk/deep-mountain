@@ -31,6 +31,9 @@ import corpus  # noqa: E402
 # The model repo bench.py found on import, before any test points it at a fixture: the superproject when this
 # checkout is a model repo's submodule, else None. Only the tests of that repo's own files read it.
 REAL_REPO, REAL_KLD_PY = b.REPO, b.KLD_PY
+# A test's servers are its own stand-ins, so a process running MLX beside it, a window's server included, is not the
+# test's to wait for: quiet() sees none. test_gpu_sharers_are_mlx_processes_outside_the_harness reads the real one.
+REAL_GPU_SHARERS, b.gpu_sharers = b.gpu_sharers, lambda: []
 # The machine's GPU lock and key file, as bench.py names them, and the stand-ins every test uses: a test never takes
 # the real lock or reads the real key. A bench.py these tests start runs with HOME here (bench_cli), so its own
 # ~/.mlx-serve and key file are under this folder too.
@@ -481,6 +484,20 @@ class NoModelRepo(unittest.TestCase):
             "follow_p10k_s", "follow_p30k_s", "depth_0", "depth_1", "drafted_per_round", "copy_per_round",
             "plain_share"})
 
+    def test_run_records_each_field_disturbed_reads_before_it_judges(self):
+        """disturbed() reads a run's void flags from its row, so run() records each field it reads first: one left
+        unrecorded reads as quiet and voids nothing. cpu_other is the sampler's. (run() needs a server, so this reads
+        its source, as the test below does.)"""
+        tree = ast.parse(textwrap.dedent(inspect.getsource(b.run)))
+        sets = {ast.unparse(t.slice): (n.lineno, ast.unparse(n.value)) for n in ast.walk(tree)
+                if isinstance(n, ast.Assign) for t in n.targets
+                if isinstance(t, ast.Subscript) and ast.unparse(t.value) == "res"}
+        call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "disturbed")
+        self.assertEqual(ast.unparse(call), "disturbed(e0, res, cfg)")
+        for field in ("env1", "io_mbs", "gpu_faults", "cpu_other", "gpu_shared"):
+            self.assertLess(sets[repr(field)][0], call.lineno, field)
+        self.assertEqual(sets["'cpu_other'"][1], "mem.cpu_result()")
+
     def test_run_scans_gpu_reports_from_its_wall_clock_start(self):
         tree = ast.parse(textwrap.dedent(inspect.getsource(b.run)))
         call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "gpu_faults")
@@ -777,6 +794,72 @@ class OwnNoise(unittest.TestCase):
         self.assertIsNone(b.mde(noise["greedy_med"], 3, 0))
         self.assertEqual(b.runs_for(noise["greedy_med"], 0.03), b.runs_for([0.01, 0.01], 0.03))
 
+    def test_a_metric_flat_in_its_own_series_is_judged_against_the_loss_bar(self):
+        """A metric that read one value in every run of a series is listed in its flat, and compare judges it on that
+        series' rows against the loss bar, at a figure of 0 for that arm, and counts no gain on it, as the README
+        says. Before, any other series that held the metric made each such row NOISE OUT OF SERIES."""
+        ctrl, cand = self.arms()
+        noise = own_noise()
+        del noise["series"][1]["noise"]["p10k_med"]
+        noise["series"][1]["flat"] = ["p10k_med"]
+        for r in cand:
+            r["p10k_med"] = 55.0
+        use(inkling_settings(), noise, ctrl + cand)
+        self.assertEqual(b.PROBLEMS, [])
+        figures, skip = b.arm_noise((ctrl, cand))
+        self.assertEqual((figures["p10k_med"], skip), ([0.01, 0.0], {}))
+        self.assertEqual(b.judging(cand[0])["p10k_med"], (b.NOISE_SERIES[1], []))
+        line = line_of("\n".join(b.keep_rule(ctrl, cand, ["p10k_med"])[0]), "p10k_med")
+        self.assertRegex(line, r"^p10k_med +LOSS ")
+        self.assertIn("the candidate read one value in every run of its series, so no gain counts; MDE 1.2%", line)
+        instrument_check(b.OUT, "26.12.2-a")
+        out = run_compare("ctl", "vs", "cand")
+        self.assertNotIn("NOISE", out)
+        self.assertRegex(line_of(out, "p10k_med"), r"^p10k_med +LOSS ")
+        for r in cand:
+            r["p10k_med"] = 70.0
+        lines, verdict = b.keep_rule(ctrl, cand, ["p10k_med"])
+        self.assertRegex(line_of("\n".join(lines), "p10k_med"), r"^p10k_med +- ")
+        self.assertEqual(verdict, "NEUTRAL")
+        both = own_noise()
+        for e in both["series"]:
+            del e["noise"]["p10k_med"]
+            e["flat"] = ["p10k_med"]
+        use(inkling_settings(), both, ctrl + cand)
+        lines, verdict = b.keep_rule(ctrl, cand, ["p10k_med"])
+        self.assertIn("the control and the candidate read one value in every run", line_of("\n".join(lines), "p10k_med"))
+        self.assertEqual(verdict, "NEUTRAL")
+        # A mechanism metric too: a target that moved well past its MDE counts no gain where an arm read it flat.
+        noise = own_noise()
+        del noise["series"][1]["noise"]["plain_step_ms"]
+        noise["series"][1]["flat"] = ["plain_step_ms"]
+        use(inkling_settings(), noise, ctrl + cand)
+        for r in cand:
+            r["server"] = {**r["server"], "plain_step_ms": 15.0}
+        lines, _ = b.keep_rule(ctrl, cand, ["plain_step_ms"])
+        self.assertRegex(line_of("\n".join(lines), "plain_step_ms"), r"^plain_step_ms +- ")
+        use(inkling_settings(), own_noise(c=0.0001), ctrl + cand)
+        lines, _ = b.keep_rule(ctrl, cand, ["plain_step_ms"])
+        self.assertRegex(line_of("\n".join(lines), "plain_step_ms"), r"^plain_step_ms +GAIN ")  # held by a noise
+
+    def test_a_flat_metric_is_held_as_a_noise_is(self):
+        """flat lists metrics the harness scores, none of which has a noise in the same entry, and two series that
+        hold one metric, flat or not, still need keys no row can share."""
+        self.assertEqual(b.noise_problems({**own_noise(), "series": [{**own_noise()["series"][0], "flat": []}]}), [])
+        bad = own_noise()
+        bad["series"][0]["flat"] = ["greedy_med", "nope"]
+        errs = b.noise_problems(bad)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("flat[1] must be one of", errs[0])
+        bad["series"][0]["flat"] = ["greedy_med"]
+        self.assertIn("flat.greedy_med: the series holds a noise for it", b.noise_problems(bad)[0])
+        wide = own_noise()
+        del wide["series"][1]["key"]["model"]
+        wide["series"][1]["noise"], wide["series"][1]["flat"] = {}, ["greedy_med"]
+        errs = b.noise_problems(wide)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("series[1]: holds greedy_med as series 0 does, and a row can lie inside both keys", errs[0])
+
     def test_manifest_names_the_series_of_the_arms_own_pack(self):
         ctrl, cand = self.arms()
         use(inkling_settings(), own_noise())
@@ -1026,17 +1109,173 @@ class Logs(unittest.TestCase):
         self.assertIsNone(b.disk_bytes(""))
 
     def test_disturbed(self):
-        """Power, video, a backup, disk traffic over IO_MAX_MBS (50 MB/s) and a GPU fault each void a run."""
+        """Power, video, a backup, disk traffic over IO_MAX_MBS (50 MB/s), other processes' CPU over CPU_MAX_CORES
+        and a GPU fault each void a run, read from what its row records: io_mbs, cpu_other, gpu_faults, env1."""
         quiet = {"ac": True, "video_cpu": 0.0, "backup_cpu": 0.0}
         cfg = {"argv": ["/b/x/mlx-serve"]}
+        row = lambda **k: {"env1": quiet, "io_mbs": 12.0, "gpu_faults": [], "cpu_other": {"peak": 0.4}, **k}
         self.assertEqual(b.IO_MAX_MBS, 50.0)
-        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(12.0, cfg), []), set())
-        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(None, cfg), []), set())
-        self.assertEqual(b.disturbed(quiet, quiet, b.io_busy(50.0, cfg), []), set())
-        self.assertEqual(b.disturbed(quiet, {**quiet, "ac": False}, b.io_busy(51.0, cfg), ["gpuEvent-x.ips"]),
-                         {"ON_BATTERY", "IO_BUSY", "GPU_FAULT"})
-        self.assertEqual(b.disturbed({**quiet, "video_cpu": 6.0}, {**quiet, "backup_cpu": 21.0}, False, []),
+        self.assertEqual(b.disturbed(quiet, row(), cfg), set())
+        self.assertEqual(b.disturbed(quiet, row(io_mbs=None, cpu_other=None), cfg), set())
+        self.assertEqual(b.disturbed(quiet, row(io_mbs=50.0), cfg), set())
+        self.assertEqual(b.disturbed(quiet, row(env1={**quiet, "ac": False}, io_mbs=51.0, gpu_faults=["gpuEvent-x.ips"]),
+                                     cfg), {"ON_BATTERY", "IO_BUSY", "GPU_FAULT"})
+        self.assertEqual(b.disturbed(quiet, row(io_mbs=51.0), {"argv": ["/b/x/mlx-serve", "--prefix-cache-disk", "/d"]}),
+                         set())
+        self.assertEqual(b.disturbed({**quiet, "video_cpu": 6.0}, row(env1={**quiet, "backup_cpu": 21.0}), cfg),
                          {"VIDEO_ENCODING", "BACKUP_RUNNING"})
+        self.assertEqual(b.disturbed(quiet, row(cpu_other={"peak": 1.6, "host_peak": 0.2}), cfg), {"CPU_BUSY"})
+        self.assertEqual(b.disturbed(quiet, row(cpu_other={"peak": 0.4, "host_peak": 9.0}), cfg), set())
+        self.assertEqual(b.disturbed(quiet, row(gpu_shared=[[812, "python3.12"]]), cfg), {"GPU_SHARED"})
+        self.assertEqual(b.disturbed(quiet, row(gpu_shared=[]), cfg), set())
+        self.assertIn("GPU_SHARED", b.VOID_FLAGS)
+
+    def test_cpu_busy_counts_only_what_the_harness_did_not_start(self):
+        """CPU_BUSY sums the CPU time of every process outside the harness between two `ps` reads. The harness is
+        told by pid, its own and the server's and their children's, since a name cannot tell it: ps and top name a
+        window's python `Python`, so matching "bench.py" never fired. A process that started between the reads
+        counts all its time; a pid in both reads counts the difference even when its command reads otherwise, as a
+        process may rewrite the argv[0] that `comm` shows; and one whose time fell is another process."""
+        self.assertEqual([b.cpu_seconds(t) for t in ("0:01.50", "112:01.59", "1:02:03", "2-00:00:01")],
+                         [1.5, 6721.59, 3723.0, 172801.0])
+        before = b.parse_cpu_times("    1     0  44:53.00 /sbin/launchd\n  100     1   1:00.00 /bin/zsh\n"
+                                   "  200   100   0:10.00 /usr/bin/python3\n  300   200   2:00.00 /x/builds/b/mlx-serve\n"
+                                   "  400     1   0:05.00 /Applications/Rex Server.app/Contents/MacOS/rex\n"
+                                   "  500     1   0:01.00 /usr/bin/clang\n  garbage\n")
+        self.assertEqual(before[400], (1, 5.0, "/Applications/Rex Server.app/Contents/MacOS/rex"))
+        after = {**before, 1: (0, 2694.0, "/sbin/launchd"), 100: (1, 61.0, "postgres: checkpointer"),
+                 200: (100, 70.0, "/usr/bin/python3"),
+                 300: (200, 300.0, "/x/builds/b/mlx-serve"), 310: (300, 9.0, "/x/builds/b/helper"),
+                 400: (1, 7.5, "/Applications/Rex Server.app/Contents/MacOS/rex"), 500: (1, 0.5, "/bin/cat"),
+                 600: (1, 30.0, "/usr/bin/clang")}
+        harness = b.process_tree(after, {200})
+        self.assertEqual(harness, {200, 300, 310})
+        self.assertEqual(b.other_cpu(before, after, harness),
+                         {"launchd": 1.0, "postgres: checkpointer": 1.0, "rex": 2.5, "cat": 0.5, "clang": 30.0})
+        self.assertEqual(b.cpu_used({7: (1, 50.0, "a")}, {7: (1, 2.0, "b")}), {7: 2.0})  # a reused pid
+        self.assertEqual(b.process_tree(after, {999}), {999})
+        self.assertEqual(b.busiest([(5, 5.0)] * 12), 1.0)
+        self.assertEqual(b.busiest([(5, 0.0)] * 12 + [(5, 10.0)] * 12 + [(5, 0.0)] * 12), 2.0)
+        self.assertEqual(b.busiest([(5, 1.0), (5, 4.0)]), 0.5)  # under CPU_SPAN: the whole run's mean
+        self.assertIsNone(b.busiest([]))
+        self.assertEqual(b.CPU_MAX_CORES, 1.5)
+        self.assertFalse(b.cpu_busy(None))
+        self.assertFalse(b.cpu_busy({"peak": 1.5}))
+        self.assertTrue(b.cpu_busy({"peak": 1.51}))
+
+    def test_the_sampler_reads_other_processes_cpu_beside_memory(self):
+        """A step's Sampler reads every process's CPU time each CPU_EVERY seconds and once more as it ends; the
+        server PIDFILE names counts as the harness's own when the server is not this process's child (soak.py)."""
+        self.assertIsNone(b.host_busy() if sys.platform != "darwin" else None)  # off macOS, no figure and no error
+        reads = iter([
+            "  10     1   0:00.00 /bin/zsh\n  20     1   0:00.00 /x/mlx-serve\n  30     1   0:00.00 /usr/bin/clang\n",
+            "  10     1   0:00.00 /bin/zsh\n  20     1   9:00.00 /x/mlx-serve\n  30     1   1:30.00 /usr/bin/clang\n",
+            "  10     1   0:00.00 /bin/zsh\n  20     1   9:30.00 /x/mlx-serve\n  30     1   1:30.00 /usr/bin/clang\n"])
+        times, host = iter([100.0, 160.0, 220.0]), iter([1000.0, 1000.0 + 540 + 90 + 30, 1000.0 + 660 + 30 + 120])
+        with tempfile.TemporaryDirectory() as t:
+            patch(self, PIDFILE=Path(t) / "server.pid", sh=lambda *cmd: next(reads), host_busy=lambda: next(host),
+                  time=type("T", (), {"monotonic": staticmethod(lambda: next(times))}))
+            b.PIDFILE.write_text("20\n")
+            s = b.Sampler(on=False)
+            s.read_cpu()
+            s.read_cpu(force=True)
+            # The host spent 30 s more than ps saw outside the server: the kernel's, or a process too short to see.
+            self.assertEqual(s.cpu_result(), {"mean": 1.5, "peak": 1.5, "host_mean": 2.0, "host_peak": 2.0,
+                                              "seconds": 60, "top": [["clang", 90.0]]})
+            self.assertEqual(s.cpu_section(), {"mean": 1.5, "peak": 1.5, "host_mean": 2.0, "host_peak": 2.0,
+                                               "seconds": 60})
+            self.assertIsNone(s.cpu_section())  # no read since
+            s.read_cpu(force=True)
+            self.assertEqual(s.cpu_section(), {"mean": 0.0, "peak": 0.0, "host_mean": 2.0, "host_peak": 2.0,
+                                               "seconds": 60})
+            self.assertEqual(s.cpu_result()["peak"], 1.5)
+        self.assertIsNone(b.Sampler(on=False).cpu_result())
+        self.assertIn("CPU_BUSY", b.VOID_FLAGS)
+
+    def test_gpu_sharers_are_mlx_processes_outside_the_harness(self):
+        """A process that maps MLX's library or kernels, or is an mlx-serve, runs MLX; the harness's own (this
+        process, its server and what they started) and the system's Metal users, which map other .metallib files,
+        do not count."""
+        ps = ("  1     0   1:00.00 /sbin/launchd\n  50     1   0:10.00 /usr/bin/python3\n"
+              "  60    50   9:00.00 /b/26.12.2-a/mlx-serve\n  70     1   0:30.00 /opt/py/bin/python3.12\n"
+              "  80     1   2:00.00 /prod/mlx-serve\n  90     1   0:05.00 /Applications/Rex.app/Contents/MacOS/Rex\n"
+              "  95    60   0:01.00 /b/26.12.2-a/helper\n")
+        lsof = ("p60\nn/b/26.12.2-a/lib/libmlx.dylib\np70\nn/x/site-packages/mlx/lib/libmlx.dylib\n"
+                "n/x/site-packages/mlx/lib/mlx.metallib\np90\nn/System/Library/Frameworks/CoreImage.framework/"
+                "Versions/A/Resources/ci_stdlib.metallib\np95\nn/b/26.12.2-a/lib/mlx.metallib\n")
+        patch(self, sh=lambda *cmd: {"ps": ps, "lsof": lsof}[cmd[0]], harness_roots=lambda: {50})
+        self.assertEqual(REAL_GPU_SHARERS(), [[70, "python3.12"], [80, "mlx-serve"]])
+        self.assertEqual(b.shared_names(REAL_GPU_SHARERS()), "python3.12 (pid 70), mlx-serve (pid 80)")
+        for unread in ("ps", "lsof"):  # either read failing is unknown, not clear: no flag, and no wait
+            patch(self, sh=lambda *cmd: "" if cmd[0] == unread else {"ps": ps, "lsof": lsof}[cmd[0]])
+            self.assertEqual(REAL_GPU_SHARERS(), None if unread == "ps" else [[80, "mlx-serve"]], unread)
+        patch(self, sh=lambda *cmd: "" if cmd[0] == "lsof" else ps.replace("/prod/mlx-serve", "/prod/other"))
+        self.assertIsNone(REAL_GPU_SHARERS())  # ps alone names no server: still unknown
+
+    def test_quiet_waits_for_mlx_beside_it_then_refuses(self):
+        """A step waits while another process runs MLX, as it waits for the load, and refuses after LOAD_WAIT_S."""
+        class Ticks:
+            t, strftime = 0.0, staticmethod(time.strftime)
+            monotonic = classmethod(lambda c: c.t)
+            sleep = classmethod(lambda c, s: setattr(c, "t", c.t + s))
+        seen = iter([[[70, "python3.12"]]] * 2 + [[]])
+        patch(self, time=Ticks, gpu_sharers=lambda: next(seen))
+        patch(self, os=type("O", (), {"getloadavg": staticmethod(lambda: (0.5, 0.5, 0.5)), "environ": os.environ}))
+        out = quiet(self)
+        b.quiet()
+        self.assertEqual(Ticks.t, 20)
+        self.assertEqual(out.getvalue().count("GPU_SHARED: python3.12 (pid 70) runs MLX; waiting"), 1)
+        patch(self, gpu_sharers=lambda: [[70, "python3.12"]])
+        Ticks.t = 0.0
+        with self.assertRaises(SystemExit) as e:
+            b.quiet()
+        self.assertIn("GPU_SHARED: python3.12 (pid 70) still ran MLX after 600 s; refusing", str(e.exception))
+
+    def test_quiet_refuses_at_once_what_no_wait_ends(self):
+        """Outside a window another mlx-serve, production's or a window's, will not end while a step waits, and
+        another job's lock will not be given back: quiet() refuses both at once, as serve() does, rather than after
+        LOAD_WAIT_S. In a window, which waited for every server to end, a new one is waited for."""
+        sleeps = []
+        patch(self, gpu_sharers=lambda: [[80, "mlx-serve"]], time=type("T", (), {
+            "monotonic": staticmethod(lambda: len(sleeps) * 10.0), "strftime": staticmethod(time.strftime),
+            "sleep": staticmethod(lambda s: sleeps.append(s))}))
+        patch(self, os=type("O", (), {"getloadavg": staticmethod(lambda: (0.5, 0.5, 0.5)), "environ": {}}))
+        with self.assertRaises(SystemExit) as e:
+            b.quiet()
+        self.assertEqual(str(e.exception), "mlx-serve already runs as pid 80: one server fits in memory, so this "
+                                           "one does not start. Stop it, or run the step in a window")
+        self.assertEqual(sleeps, [])
+        quiet(self)
+        patch(self, os=type("O", (), {"getloadavg": staticmethod(lambda: (0.5, 0.5, 0.5)),
+                                      "environ": {"BENCH_LOCK_HELD": "1"}}))
+        with self.assertRaises(SystemExit) as e:
+            b.quiet()
+        self.assertIn("GPU_SHARED: mlx-serve (pid 80) still ran MLX after 600 s", str(e.exception))
+        self.assertEqual(len(sleeps), 61)
+        b.LOCK.mkdir(parents=True)  # another job's: no marker of this checkout's
+        self.addCleanup(b.LOCK.rmdir)
+        patch(self, os=type("O", (), {"getloadavg": staticmethod(lambda: (0.5, 0.5, 0.5)), "environ": {}}))
+        sleeps.clear()
+        with self.assertRaises(SystemExit) as e:
+            b.quiet()
+        self.assertEqual(str(e.exception), b.held())
+        self.assertEqual(sleeps, [])
+
+    def test_a_failing_memory_read_does_not_stop_the_cpu_reads(self):
+        s, got = b.Sampler(on=False), []
+
+        def sample():  # vm_stat failing; the second time, the loop ends whatever happened
+            if got.count("mem"):
+                s.done.set()
+            got.append("mem")
+            return 1 / 0
+        s.sample = sample
+        s.read_cpu = lambda: (got.append("cpu"), s.done.set())
+        s.done.wait = lambda t: None
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            s.loop()
+        self.assertEqual(got, ["mem", "cpu"])
+        self.assertIn("division by zero", out.getvalue())
 
     def test_disk_and_gpu_faults(self):
         """IO_BUSY reads every disk's bytes read and written; GPU_FAULT, gpuEvent reports newer than the run's start.
@@ -1463,6 +1702,24 @@ class Steps(unittest.TestCase):
         patch(self, MLX_PY=Path(sys.executable), Tok=None)
         self.assertEqual(bench_check("--from", str(self.d), "probe"), (0, "probe\n", ""))
 
+    def test_a_step_without_a_row_says_when_mlx_ran_beside_it_as_it_ended(self):
+        """probe, kldref and every config step but run and warm write no ledger row to void: step() logs GPU_SHARED
+        when another process runs MLX as one ends. A run's row records it instead (gpu_shared)."""
+        ran = []
+        patch(self, kld=lambda c: ran.append("kld"), probe=lambda: ran.append("probe"),
+              kldref=lambda: ran.append("kldref"), run=lambda c: ran.append("run"), MLX_PY=Path(sys.executable),
+              gpu_sharers=lambda: [[70, "python3.12"]])
+        out = quiet(self)
+        good = self.d / "good.json"
+        for st in ("probe", f"kld:{good}", f"run:{good}"):
+            b.step(st)
+        self.inkling()
+        b.step("kldref")
+        self.assertEqual(ran, ["probe", "kld", "run", "kldref"])
+        said = [line.split("GPU_SHARED")[0].split()[-1] for line in out.getvalue().splitlines()
+                if "GPU_SHARED: python3.12 (pid 70) ran MLX as this step ended; its results are suspect" in line]
+        self.assertEqual(said, ["probe", "good", "kldref"])
+
     def test_step_runs_the_new_steps(self):
         """step() sends kld, kvmem, probe and kldref to their functions, a config's loaded; `bench.py probe` goes
         through step(), and kldcompare wants two names."""
@@ -1767,7 +2024,7 @@ class Kld(unittest.TestCase):
         self.assertEqual(json.loads((self.d / "kld" / "x.prov.json").read_text()),
                          {"engine": "26.12.1-stock", "release": "26.12.1", "prefill_chunk": None,
                           "argv": ["/b/26.12.1-stock/mlx-serve"], "env": None, "env_all": {},
-                          "bin_sha256": "abc"})
+                          "launch": "(no flags)", "bin_sha256": "abc"})
         self.assertEqual(b.kld_builds("x"), ["26.12.1-stock"])  # the build, not provenance()'s release
         self.assertEqual(json.loads((self.d / "kld" / "x.short.json").read_text())["argv"][-2:],
                          ["--out", str(self.d / "kld" / "x.short.json")])
@@ -2054,6 +2311,63 @@ class Kld(unittest.TestCase):
         self.assertIn("2 ledger rows on 2 binaries", refuse())
         self.assertIn("0 ledger rows", refuse("gone", "aa1", "aa2", "c128"))
 
+    def test_instrument_records_each_capture_and_the_band_its_pack_and_launch(self):
+        """Each boot's capture gets a record beside it, as kld's NAME.prov.json and kldref's release.prov.json do:
+        what ran, its pack, its launch and environment, and each part's sha256. BUILD.json names the pack and the
+        launch its band was measured on. Before, a capture held only upstream's {top, docs}, and a band no pack."""
+        out = self.inkling()
+        self.instrument_fakes({"a": [0.5, 0.5], "b": [0.5, 0.5], "chunk": [0.5, 0.52]})
+        ident = {"pack_config_sha256": "c" * 64, "pack_index_sha256": None, "pack_recipe_sha256": None,
+                 "pack_files_sha256": "d" * 64, "pack_files": 7}
+        patch(self, provenance=lambda c: {"bin_sha256": "f" * 64, "engine": "26.12.2", "harness": "abc",
+                                          "harness_repo": "deep-mountain", **ident})
+        argv = ["/b/26.12.2-x/mlx-serve", "--model", "/m/Pack-8bit", "--port", "8001", "--ctx-size", "262144",
+                "--prefill-chunk", "8192"]
+        b.instrument({"name": "ctl", "argv": argv, "env_all": {"A": "1", "MLX_SERVE_API_KEY": "k"}}, 128)
+        r = json.loads((out / "instrument" / "26.12.2-x.json").read_text())
+        self.assertEqual(r["pack"], {"name": "Pack-8bit", **ident})
+        self.assertEqual(r["launch"], {"flags": "--ctx-size 262144 --prefill-chunk 8192", "env": {"A": "1"}})
+        for arm, width in (("a", "8192"), ("b", "8192"), ("chunk", "128")):
+            self.assertEqual(r["kld"]["records"][arm], f"instrument/ctl.26.12.2-x.{arm}.prov.json")
+            rec = json.loads((out / r["kld"]["records"][arm]).read_text())
+            self.assertEqual((rec["pack_files_sha256"], rec["prefill_chunk"], rec["engine"], rec["release"]),
+                             ("d" * 64, width, "26.12.2-x", "26.12.2"))
+            self.assertEqual(rec["sha256"], {p: b.sha256(out / r["kld"]["captures"][arm][p]) for p in b.PARTS})
+            self.assertNotIn("MLX_SERVE_API_KEY", json.dumps(rec))
+        self.assertIsNone(b.instrument_missing(out, "26.12.2-x", ["f" * 64]))
+
+    def test_instrument_from_names_the_pack_and_launch_of_its_a_capture(self):
+        """`bench.py instrument GREEDY A B CHUNK` names the band's pack and launch from A's record (kld's
+        NAME.prov.json), and each capture's record; a capture from before kld kept one names neither."""
+        argv = ["/b/26.12.1-stock/mlx-serve"]
+        led = [{"name": "nomtp", "t": t, "cfg": {"argv": argv}, "prov": {"bin_sha256": "abc", "harness": "h"}}
+               for t in ("t1", "t2")]
+        b.LEDGER.write_text("".join(json.dumps(r) + "\n" for r in led))
+        (self.d / "outputs").mkdir()
+        (self.d / "outputs" / "nomtp.jsonl").write_text("".join(
+            json.dumps({"w": "greedy", "t": t, "text": f"a{i}", "reasoning": ""}) + "\n" for t in ("t1", "t2")
+            for i in range(6)))
+        for n, body in (("aa1", cap()), ("aa2", cap(0.0)), ("c128", cap(0.015, 8.22))):
+            for part in ("short", "long"):
+                (self.d / "kld" / f"{n}.{part}.json").write_text(body)
+        (self.d / "kld" / "c128.prov.json").write_text(json.dumps({"prefill_chunk": "128"}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            b.instrument_from(["nomtp", "aa1", "aa2", "c128"])
+        got = json.loads((self.d / "instrument" / "26.12.1-stock.json").read_text())
+        self.assertEqual((got["pack"], got["launch"]), (None, None))
+        a_argv = [argv[0], "--model", "/m/Pack-8bit", "--ctx-size", "262144"]
+        rec = {"bin_sha256": "abc", "pack_files_sha256": "d" * 64, "env_all": {"A": "1"}}
+        (self.d / "kld" / "aa1.prov.json").write_text(json.dumps({**rec, "argv": a_argv}))
+        (self.d / "kld" / "c128.prov.json").write_text(json.dumps(
+            {**rec, "argv": a_argv + ["--prefill-chunk", "128"], "prefill_chunk": "128"}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            b.instrument_from(["nomtp", "aa1", "aa2", "c128"])
+        got = json.loads((self.d / "instrument" / "26.12.1-stock.json").read_text())
+        self.assertEqual(got["pack"], {"name": "Pack-8bit", "pack_config_sha256": None, "pack_index_sha256": None,
+                                       "pack_recipe_sha256": None, "pack_files_sha256": "d" * 64, "pack_files": None})
+        self.assertEqual(got["launch"], {"flags": "--ctx-size 262144", "env": {"A": "1"}})
+        self.assertEqual(got["kld"]["records"], {"a": "kld/aa1.prov.json", "b": None, "chunk": "kld/c128.prov.json"})
+
     def test_compare_both_parts(self):
         """kldcompare scores NAME against REF, short then long; a missing run or a failed compare exits by name."""
         for n in ("control", "cand", "bad"):
@@ -2107,15 +2421,20 @@ class KvMem(unittest.TestCase):
 
     def test_settled(self):
         """The median of the first five reads in a row within the span; a missing read is skipped; reads that never
-        hold give the last five's median, marked unsettled."""
+        hold give the last five's median, marked unsettled. The clock moves only when settled() sleeps, one read a
+        second, so how many reads fit does not depend on how fast this machine runs (it read 500, the median of four,
+        at background QoS)."""
+        class Ticks:
+            t = 0.0
+            monotonic = classmethod(lambda c: c.t)
+            sleep = classmethod(lambda c, s: setattr(c, "t", c.t + s))
+        patch(self, time=Ticks)
         b.SETTLE_SPAN = 32
         reads = iter([100, 600, 1000, None, 1010, 1005, 1000, 1020, 2000])
-        self.assertEqual(b.settled(lambda: next(reads))[:2], (1005, True))
-        b.SETTLE_MAX_S = 0.2
+        self.assertEqual(b.settled(lambda: next(reads)), (1005, True, 7))
+        b.SETTLE_MAX_S, Ticks.t = 6, 0.0
         flip = iter([0, 1000] * 100)
-        v, ok, _ = b.settled(lambda: next(flip))
-        self.assertFalse(ok)
-        self.assertIn(v, (0, 1000))
+        self.assertEqual(b.settled(lambda: next(flip)), (1000, False, 7))  # the last five: 1000 0 1000 0 1000
 
     def test_cut_to_tokens(self):
         for text in ("ab " * 200000, "abcdefgh " * 100000):
@@ -2472,14 +2791,15 @@ class Lock(unittest.TestCase):
         for f in b.KLD_FILES:
             (self.d / "corpus" / "kld" / f).parent.mkdir(parents=True, exist_ok=True)
             (self.d / "corpus" / "kld" / f).write_text("x")
-        patch(self, REFERENCE=self.d / "ref", MLXLM_PY=Path(sys.executable))
+        patch(self, REFERENCE=self.d / "ref", MLXLM_PY=Path(sys.executable), quiet=lambda: None)
 
     def driver(self, call):
         """A bench.py process on this test's fixture model repo, its lock, pidfile and results in the test's folder
         and its helpers (probe.py, mlxlm_collect.py) the stand-ins there, that runs `call`."""
         code = (f"import sys; sys.path.insert(0, {str(HERE)!r}); import bench as b; from pathlib import Path\n"
                 f"d = Path({str(self.d)!r}); b.LOCK, b.PIDFILE, b.OUT, b.HERE = d / 'window.lock', d / 'server.pid', d, d\n"
-                f"b.REFERENCE, b.MLXLM_PY, b.MLX_PY = d / 'ref', Path(sys.executable), Path(sys.executable)\n{call}\n")
+                f"b.REFERENCE, b.MLXLM_PY, b.MLX_PY = d / 'ref', Path(sys.executable), Path(sys.executable)\n"
+                f"b.gpu_sharers, b.MAX_LOAD1 = (lambda: []), 1e9\n{call}\n")  # the machine's MLX and load are not the test's
         return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 env=child_env(**repo_env()))
 
@@ -2508,7 +2828,8 @@ class Lock(unittest.TestCase):
     def collector(self, seen, fail=None):
         """A stand-in for kldref's subprocess: each mlxlm_collect.py or test_mlxlm_collect.py command and whether
         the lock was held go to seen; the collector writes its JSON and, with --prov, its record, except where its
-        command holds fail, which fails. git answers nothing."""
+        command holds fail, which exits 1 as subprocess.run reports it: CalledProcessError with check=True, else a
+        return code that only a caller who reads it sees. git answers nothing."""
         class Sub:
             @staticmethod
             def run(c, check=False, **kw):
@@ -2516,7 +2837,9 @@ class Lock(unittest.TestCase):
                     return type("R", (), {"stdout": ""})
                 seen.append((c, b.LOCK.is_dir()))
                 if fail and fail in c:
-                    raise RuntimeError(f"{fail} failed")
+                    if check:
+                        raise subprocess.CalledProcessError(1, c)
+                    return subprocess.CompletedProcess(c, 1)
                 if "--gate" in c:
                     return
                 i = c.index(str(b.REFERENCE)) + 1
@@ -2526,6 +2849,25 @@ class Lock(unittest.TestCase):
                 Path(c[i]).write_text(cap())
         patch(self, subprocess=Sub)
 
+    def test_the_stream_test_loads_mlx_only_when_asked(self):
+        """test_mlxlm_collect.py imports mlx only with DM_METAL_TESTS=1 or kldref's --gate: check.sh runs every
+        test_*.py, beside scored windows too, and must load nothing that touches the GPU. A stand-in mlx records each
+        import, and fails it, so the real one never loads here."""
+        fake = Path(tempfile.mkdtemp(dir=TMP.name))
+        (fake / "mlx").mkdir()
+        seen = fake / "imported"
+        (fake / "mlx" / "__init__.py").write_text(
+            f"open({str(seen)!r}, 'a').write('mlx\\n')\nraise ImportError('stand-in')\n")
+        env = {k: v for k, v in os.environ.items() if k != "DM_METAL_TESTS"}
+        run = lambda *args, **extra: subprocess.run([sys.executable, str(b.HERE / "test_mlxlm_collect.py"), *args],
+                                                    env={**env, "PYTHONPATH": str(fake), **extra}, capture_output=True)
+        self.assertEqual(run().returncode, 0)  # every test skips
+        self.assertFalse(seen.exists(), "imported mlx without DM_METAL_TESTS=1")
+        self.assertEqual(run(DM_METAL_TESTS="1").returncode, 0)
+        self.assertEqual(seen.read_text(), "mlx\n")
+        self.assertEqual(run("--gate").returncode, 1)  # the gate fails a skip
+        self.assertEqual(seen.read_text(), "mlx\nmlx\n")
+
     def test_kldref_takes_lock(self):
         """kldref runs the reference weights on the GPU, so it holds the lock while it runs and refuses another
         job's."""
@@ -2533,15 +2875,27 @@ class Lock(unittest.TestCase):
         quiet(self)
         got = []
         self.collector(got)
+        patch(self, quiet=lambda: got.append(("quiet", b.LOCK.is_dir())))  # it waits for the load and MLX, as every step
         b.kldref()
-        seen = [held for _, held in got]
-        self.assertEqual(seen, [True, True])
+        self.assertEqual([c if c == "quiet" else "collect" for c, _ in got], ["quiet", "collect", "collect"])
+        self.assertEqual([held for _, held in got], [True, True, True])
         self.assertFalse(b.LOCK.exists())
         b.LOCK.mkdir()
         with self.assertRaises(SystemExit):
             b.kldref()
-        self.assertEqual(len(got), 2)
+        self.assertEqual(len(got), 3)
         self.assertTrue(b.LOCK.is_dir())
+        b.LOCK.rmdir()
+
+        def refuse():
+            got.append(("quiet", b.LOCK.is_dir()))
+            sys.exit("load average 9.0 stayed over 4.0 for 600 s; refusing")
+        patch(self, quiet=refuse)
+        with self.assertRaises(SystemExit):
+            b.kldref()
+        self.assertEqual(got[-1], ("quiet", True))
+        self.assertEqual(len(got), 4)  # no collector runs
+        self.assertFalse(b.LOCK.exists())  # a refusal gives the lock back
 
     def test_kldref_streams_where_settings_say(self):
         """settings reference_stream runs both of kldref's passes a layer at a time (mlxlm_collect.py --stream),
@@ -2558,7 +2912,7 @@ class Lock(unittest.TestCase):
         self.assertEqual(got[2][0], [str(b.MLXLM_PY), "-I", str(b.HERE / "test_mlxlm_collect.py"), "--gate"])
         got.clear()
         self.collector(got, fail="--gate")
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(subprocess.CalledProcessError):  # a gate run without check=True would return 1
             b.kldref()
         self.assertEqual(len(got), 1)  # no collector runs after a failed gate
         self.assertFalse(b.LOCK.exists())
@@ -2578,9 +2932,13 @@ class Lock(unittest.TestCase):
         self.assertEqual(rec["sha256"], {part: b.sha256(kld / f"release.{part}.json") for part in b.PARTS})
         self.assertFalse((kld / "release.run.json").exists())
         self.collector(got, fail=str(kld / "release.long.json"))
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(subprocess.CalledProcessError):
             b.kldref()
         self.assertEqual(sorted(p.name for p in kld.iterdir()), ["release.short.json"])
+        self.collector(got, fail=str(kld / "release.short.json"))  # each collector call stops kldref when it fails
+        with self.assertRaises(subprocess.CalledProcessError):
+            b.kldref()
+        self.assertEqual(list(kld.iterdir()), [])
 
     def run_probe(self, others=(), ac=True):
         """probe() with stand-ins for its two commands, the probe and git, and for the running servers and the power:
@@ -4278,15 +4636,27 @@ class KeepRuleEdges(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             b.noise(["control"])
         text = out.getvalue()
-        self.assertIn("left out of the entry, the same value in every run: ", text)
+        said = "left out of the entry's noise and listed as flat, the same value in every run: "
+        self.assertIn(said, text)
         self.assertIn("Keep the replaced entry's figure for", text,
                       "the paste instruction must carry its own exception: the model repos' tests want a noise row "
                       "for every metric, and the entry holds none for a metric it left out")
-        self.assertIn("greedy_med", text.split("left out of the entry, the same value in every run: ")[1])
+        self.assertIn("greedy_med", text.split(said)[1])
         entry = json.loads(next(l for l in text.splitlines() if l.startswith("{")))
         self.assertNotIn("greedy_med", entry["noise"])
+        self.assertIn("greedy_med", entry["flat"])  # so compare judges it on these rows against the loss bar
+        self.assertNotIn("depth_1", entry["flat"])
         self.assertIn("depth_1", entry["noise"])
         self.assertTrue(all(cv > 0 for cv in entry["noise"].values()))
+        self.assertEqual(b.noise_problems({"source": "x", "series": [entry]}), [])
+        for r in rows:  # every metric flat: the entry is all flat, which still judges these rows
+            r["depth_1"] = 60.0
+        use(inkling_settings(), inkling_noise(), rows)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            b.noise(["control"])
+        entry = json.loads(next(l for l in out.getvalue().splitlines() if l.startswith("{")))
+        self.assertEqual(entry["noise"], {})
+        self.assertIn("depth_1", entry["flat"])
         self.assertEqual(b.noise_problems({"source": "x", "series": [entry]}), [])
 
 
@@ -4588,10 +4958,11 @@ class GuardGaps(unittest.TestCase):
 
     PROV = dict(Manifest.PROV)
 
-    def repo(self, rows=(), launch=None):
+    def repo(self, rows=(), launch=None, flat=()):
         noise = {"source": "f", "series": [
             {"key": {"model": ["Pack-8bit"], "launch": ["--ctx-size 262144 --warmup-full"]},
-             "noise": {m: 0.02 for m, _ in b.METRICS}, "windows": ["w1", "w2"], "source": "f", "confound": None}]}
+             "noise": {m: 0.02 for m, _ in b.METRICS if m not in flat}, **({"flat": list(flat)} if flat else {}),
+             "windows": ["w1", "w2"], "source": "f", "confound": None}]}
         return use(inkling_settings(), noise, rows=rows, launch=launch)
 
     def historical(self, name, *flags):
@@ -4695,6 +5066,32 @@ class GuardGaps(unittest.TestCase):
             self.assertEqual(len(flagged), 1, out)
             self.assertIn("row 3 control 2026-12-07 10:00:00", flagged[0])
             self.assertIn("in window 2026-12-07T10:00 (inferred)", flagged[0])
+
+    def test_a_flagged_line_says_the_row_is_void_not_the_key(self):
+        """A void row's FLAGGED line said "the key is void". The row is what is void; the key holds it or not
+        whatever it carries, as the line for a row that is not void says."""
+        with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
+            rows = [self.historical("control", "--ctx-size", "262144", "--warmup-full") for _ in range(2)]
+            rows[0]["flags"], rows[1]["flags"] = ["GPU_FAULT"], ["ODD:thinkdef"]
+            rows[1]["t"] = "2026-12-07 10:00:00"
+            repo = self.repo(rows=rows)
+            out = printed(b.manifest, str(repo / "bench" / "configs" / "control.json"))
+            flagged = [l for l in out.splitlines() if "FLAGGED" in l]
+            self.assertEqual(len(flagged), 2, out)
+            self.assertTrue(flagged[0].endswith("carries GPU_FAULT in window 2026-12-05T10:00 (inferred), and the row"
+                                                " is void, so no noise pooled it"), flagged[0])
+            self.assertTrue(flagged[1].endswith("and the key HOLDS IT, so it may be among the rows the noise was"
+                                                " pooled over"), flagged[1])
+            self.assertNotIn("the key is void", out)
+
+    def test_the_manifest_names_the_metrics_its_series_read_flat(self):
+        with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
+            repo = self.repo(flat=("p10k_med", "plain_step_ms"))
+            out = printed(b.manifest, str(repo / "bench" / "configs" / "control.json"))
+        self.assertRegex(out, rf"\n  noise     {len(b.METRICS) - 2} metrics judged, measured over ")
+        self.assertRegex(out, r"\n  flat      2 metrics read one value in every run over .*, judged against the loss bar"
+                              r" with no gain: p10k_med, plain_step_ms\n")
+        self.assertNotIn("p10k_med", next(l for l in out.splitlines() if l.startswith("  noise ")))
 
     def test_a_step_that_writes_no_row_brings_no_metric_closer(self):
         with unittest.mock.patch.object(b, "provenance", lambda cfg: dict(self.PROV)):
