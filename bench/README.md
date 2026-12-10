@@ -145,7 +145,7 @@ The other steps. The times are Inkling 2 Mini's:
 | `refuse:CONFIG` | How many of 12 borderline requests the pack declines | `refuse-NAME.jsonl` | ~5 min |
 | `seedcheck:CONFIG` | One `thinkdef` ask at the default effort and sampling, twice with a fixed `seed` and twice without: `honoured` when the seeded answers match and the others differ, `ignored`, `inconclusive` (all four match) or `rejected` (HTTP 4xx) | `seedcheck-NAME.jsonl` | ~2 min |
 | `kld:CONFIG` | Teacher-forced top-20 logprobs from `/v1/completions` with `echo`, by upstream's `tests/inkling2_kld.py` unmodified, over the frozen `corpus/kld/`: a short pass and a long one | `kld/NAME.short.json`, `kld/NAME.long.json` | ~15 min |
-| `kldref` | The reference weights' own logprobs over the same texts, in-process with mlx-lm (settings' `reference` and `python.mlxlm`) | `kld/` | ~10 min |
+| `kldref` | The reference weights' own logprobs over the same texts, in-process with mlx-lm (settings' `reference` and `python.mlxlm`), a layer at a time with `reference_stream` | `kld/` | ~10 min |
 | `instrument:CONFIG[:CHUNK]` | One build's instrument check ([below](#the-instrument-check)) from three boots | `instrument/BUILD.json` | ~50 min |
 | `kvmem:CONFIG` | KV bytes a token of context: the GPU's in-use memory idle after boot, after a cold unique prompt of up to 64K tokens, and after a follow-up that doubles the session | `kvmem-NAME.jsonl` | - |
 | `probe` | This GPU's FP16 matrix-multiply peak and read bandwidth, with no server, in the python settings' `python.mlx` names (`BENCH_MLX_PY` overrides it) | `probe.jsonl` | - |
@@ -489,6 +489,7 @@ it does not know or a value of the wrong type. Paths may start with `~`.
 | `pack` | Production's pack folder |
 | `src` | The mlx-serve source tree: upstream's `tests/inkling2_kld.py`, the corpora's upstream text, and the tree `build.sh` builds production in |
 | `reference` | The weights `kldref` scores, or `null` for no `kldref` |
+| `reference_stream` | Optional. `true` runs `kldref` a layer at a time (`mlxlm_collect.py --stream`), for a reference larger than memory: each layer's weights are read once and run every chunk of every text, and Qwen4's n-gram tables are cut to the rows the texts read. Same JSON as the whole model; Qwen4 (mlx-lm's `qwen4_exp`) only |
 | `python` | `mlxlm` (mlx-lm's, for `kldref`), `tokenizer` (one with `tokenizers`, for every token count) and `mlx` (one with MLX, for `probe`), each a path or `null` |
 | `panel` | `name`, recorded in each new row; `efforts`, what each speed workload sends, recorded in each new row; `legacy`, frozen, how rows from older harnesses read: `name`, the panel of a row that records none, `panel_effort`, what a row that records none sent (a word or a dict), and `efforts`, what the other workloads sent when a row records a word (its low-effort entries are not read). Never edit `legacy` when the panel changes; `edits`, the edit workload's files (`commit`, or `null` to read them as they stand, and `files`, `[path, old name, new name]` each); `corpus`, what `corpus.py` builds the frozen texts from |
 | `efforts` | The only `reasoning_effort` words the harness may send, or `null` for any |
@@ -748,4 +749,7 @@ Migrate once, when no window runs:
 server, `python3 bench/test_window.py` the shell scripts with stand-ins for
 launchctl, the build tools and the network, and `scripts/check.sh` and CI
 run every test from this repo's top level, with `BENCH_OUT` in a scratch
-folder.
+folder. `bench/test_mlxlm_collect.py` checks that `kldref`'s streamed
+collector writes the bytes the whole model writes, on a tiny random Qwen4
+on the CPU. It needs mlx-lm's Qwen4 port, so run it with settings'
+`python.mlxlm`; under any other python, CI's included, it skips.

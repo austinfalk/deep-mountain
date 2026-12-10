@@ -269,6 +269,8 @@ PARTS = ("short", "long")
 #   bin, pack            str          production's binary and pack: the base every config changes
 #   src                  str          mlx-serve's source tree (tests/inkling2_kld.py; corpus.py reads it)
 #   reference            str|null     the reference weights kldref reads with mlx-lm; null: no kldref
+#   reference_stream     bool         (optional) kldref runs the reference a layer at a time (mlxlm_collect.py
+#                                     --stream), for weights larger than memory; Qwen4 only
 #   python.mlxlm         str|null     a python with mlx-lm (requirements-mlxlm.txt), for kldref
 #   python.tokenizer     str          a python with `tokenizers` (requirements.txt): every run counts tokens with it
 #   python.mlx           str|null     a python with MLX, for probe; BENCH_MLX_PY names another
@@ -307,7 +309,8 @@ WORD_OR_NULL = ("or", None, str)
 EFFORT_MAP = ("map", WORKLOADS, WORD_OR_NULL, True)
 TEXT_BARS = ("map", ("greedy", "t1", "edit", "think", "thinkdef"), ("tuple", float, float), False)
 SETTINGS_SPEC = {
-    "model": str, "port": int, "bin": str, "pack": str, "src": str, "reference": WORD_OR_NULL,
+    "model": str, "port": int, "bin": str, "pack": str, "src": str,
+    "reference": WORD_OR_NULL, "reference_stream": ("opt", bool),
     "python": {"mlxlm": WORD_OR_NULL, "tokenizer": str, "mlx": WORD_OR_NULL},
     "panel": {"name": str, "efforts": EFFORT_MAP,
               "legacy": {"name": str, "panel_effort": ("or", str, EFFORT_MAP), "efforts": EFFORT_MAP},
@@ -415,6 +418,8 @@ def settings_problems(s, where="settings"):
         errs += [f"{where}.{name}.{w}: a bar below 0" for w, bars in (s[name] or {}).items() if min(bars) < 0]
     if g["needle"]["reply"] <= 0 or g["needle"]["tokens_per_target"] <= 0:
         errs.append(f"{where}.gates.needle: reply and tokens_per_target must be over 0")
+    if s.get("reference_stream") and s["reference"] is None:
+        errs.append(f"{where}.reference_stream: no reference to stream")
     return errs
 
 
@@ -525,8 +530,8 @@ def read_model(repo):
 def use(repo):
     """Point the module at a model repo (None: none) and set every model-specific global from its files."""
     global REPO, RECIPE, SETTINGS, PROBLEMS, OUT, LEDGER, PIDFILE, LEGACY_OUT, MODEL, PORT, BASE, SRC, KLD_PY, TOK_PY
-    global MLXLM_PY, MLX_PY, REFERENCE, PANEL, EFFORTS, GATES, DRAFTER, NOISE_SERIES, NOISE, TEXT_BAR
-    global TEXT_BAR_ONE, KV_THEORY
+    global MLXLM_PY, MLX_PY, REFERENCE, REFERENCE_STREAM, PANEL, EFFORTS, GATES, DRAFTER, NOISE_SERIES, NOISE
+    global TEXT_BAR, TEXT_BAR_ONE, KV_THEORY
     REPO = Path(repo) if repo else None
     RECIPE, SETTINGS, noise, PROBLEMS = read_model(REPO) if REPO else ({}, {}, {}, [])
     ok = REPO is not None and not PROBLEMS
@@ -542,7 +547,7 @@ def use(repo):
     py = s.get("python", {})
     TOK_PY, MLXLM_PY = path(py.get("tokenizer")), path(py.get("mlxlm"))
     MLX_PY = path(os.environ.get("BENCH_MLX_PY") or py.get("mlx"))
-    REFERENCE = path(s.get("reference"))
+    REFERENCE, REFERENCE_STREAM = path(s.get("reference")), bool(s.get("reference_stream"))
     PANEL, EFFORTS, GATES = s.get("panel"), s.get("efforts"), s.get("gates")
     DRAFTER = DRAFTERS[s.get("drafter")]
     NOISE_SERIES = noise.get("series", []) if ok else []
@@ -3681,8 +3686,8 @@ def instrument_from(args):
 
 
 def kldref():
-    """The reference weights (settings.reference) in their own format, run by mlx-lm in-process: the capture every
-    pack is scored on, kld/release.short.json and .long.json."""
+    """The reference weights (settings.reference) in their own format, run by mlx-lm in-process, a layer at a time
+    with settings.reference_stream: the capture every pack is scored on, kld/release.short.json and .long.json."""
     errs = kldref_missing()
     if errs:
         sys.exit("\n".join(errs))
@@ -3694,7 +3699,8 @@ def kldref():
     old = {sg: signal.signal(sg, lambda n, f: sys.exit(128 + n)) for sg in (signal.SIGTERM, signal.SIGHUP)}
     try:
         (OUT / "kld").mkdir(parents=True, exist_ok=True)
-        c = [str(MLXLM_PY), "-I", str(HERE / "mlxlm_collect.py"), "--root", str(OUT / "corpus" / "kld"), str(REFERENCE)]
+        c = [str(MLXLM_PY), "-I", str(HERE / "mlxlm_collect.py"), *(["--stream"] if REFERENCE_STREAM else []),
+             "--root", str(OUT / "corpus" / "kld"), str(REFERENCE)]
         subprocess.run(c + [str(OUT / "kld" / "release.short.json")], check=True)
         subprocess.run(c + [str(OUT / "kld" / "release.long.json"), *KLD_LONG], check=True)
     finally:

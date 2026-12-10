@@ -545,6 +545,21 @@ class Settings(unittest.TestCase):
         self.assertIn("commit 'main' is not a hex commit", " | ".join(b.PROBLEMS))
         self.assertIn("watch.match is not a regex", " | ".join(b.PROBLEMS))
 
+    def test_reference_stream_is_optional_and_needs_a_reference(self):
+        """kldref streams the reference a layer at a time only where settings say so, and only a reference it has."""
+        s = qwen4_settings()
+        use(s, qwen4_noise())
+        self.assertEqual((b.PROBLEMS, b.REFERENCE_STREAM), ([], False))
+        s.update(reference="~/ref", reference_stream=True)
+        use(s, qwen4_noise())
+        self.assertEqual((b.PROBLEMS, b.REFERENCE_STREAM), ([], True))
+        s["reference"] = None
+        use(s, qwen4_noise())
+        self.assertEqual(b.PROBLEMS, ["bench/settings.json.reference_stream: no reference to stream"])
+        s["reference_stream"] = "yes"
+        use(s, qwen4_noise())
+        self.assertIn("bench/settings.json.reference_stream must be true or false", " | ".join(b.PROBLEMS))
+
     def test_where_prints_the_results_home(self):
         """`where` prints the results home alone on stdout; a model repo named by DEEP_MOUNTAIN_REPO is named on
         stderr, so a run never reads another repo than it seems to without saying so."""
@@ -2476,6 +2491,22 @@ class Lock(unittest.TestCase):
             b.kldref()
         self.assertEqual(len(seen), 2)
         self.assertTrue(b.LOCK.is_dir())
+
+    def test_kldref_streams_where_settings_say(self):
+        """settings reference_stream runs both of kldref's passes a layer at a time (mlxlm_collect.py --stream)."""
+        self.reference()
+        quiet(self)
+        runs = []
+
+        class Sub:
+            @staticmethod
+            def run(c, check):
+                runs.append("--stream" in c)
+        patch(self, subprocess=Sub)
+        for stream in (False, True):
+            patch(self, REFERENCE_STREAM=stream)
+            b.kldref()
+        self.assertEqual(runs, [False, False, True, True])
 
     def run_probe(self, others=(), ac=True):
         """probe() with stand-ins for its two commands, the probe and git, and for the running servers and the power:
