@@ -858,6 +858,9 @@ class OwnNoise(unittest.TestCase):
                              "request_model": "local/P-8bit"})[0])  # set's --model wins in load()
         self.assertIn("nothing would switch", check({"model": "~/m/P", "request_model": "P", "switch": "P"})[0])
         self.assertIn("workloads lists none", check({"workloads": []})[0])
+        use(inkling_settings(), inkling_noise(), launch={"args": {"--model-dir": "~/m"}, "env": {}})
+        self.assertEqual(check({"model": "~/m/local/P-8bit", "request_model": "local/P-8bit"}), [])  # the recipe's
+        self.assertIn("is not the id mlx-serve lists", check({"model": "~/m/local/P-8bit", "request_model": "P-8bit"})[0])
 
 
 class Qwen4Compare(unittest.TestCase):
@@ -2579,8 +2582,8 @@ n_ctx = int(mode[3:]) if mode.startswith("ctx") and mode[3:] else None
 # multi: a process that lists two models, its --model pack as org/<folder> and org/other, and loads the one each
 # request names (an unlisted name gets the default, the first); org/other logs a [spec-stats] line of its own.
 # multi-one lists only the first; multi-other-first lists org/other first; multi-warm starts an n-gram table read when
-# its pack reloads, done 1.5 s later; multi-drop reloads its pack without its MTP head. Each request's model goes to
-# BOOT.models.
+# its pack reloads, done 1.5 s later; multi-evict starts that read and unloads the pack before it is done, so no
+# `done` line comes; multi-drop reloads its pack without its MTP head. Each request's model goes to BOOT.models.
 pack = args[args.index("--model") + 1] if "--model" in args else "pack"
 ids = ["org/" + os.path.basename(pack), "org/other"][:1 if mode == "multi-one" else 2]
 state = {"loaded": None, "dropped": False}
@@ -2614,6 +2617,9 @@ class H(BaseHTTPRequestHandler):
                 print("[qwen4] ngram table warm: started, 20.3 GB in the background (page cache)", flush=True)
                 threading.Thread(target=lambda: (time.sleep(1.5), print("[qwen4] ngram table warm: done, 20.3 GB in "
                                                                         "1.5 s (page cache)", flush=True))).start()
+            elif was == "org/other" and mode == "multi-evict":
+                print("[qwen4] ngram table warm: started, 20.3 GB in the background (page cache)", flush=True)
+                threading.Thread(target=lambda: (time.sleep(0.3), state.update(loaded=None))).start()
             elif was == "org/other" and mode == "multi-drop":
                 state["dropped"] = True
             with open(boot + ".models", "a") as f:
@@ -2918,7 +2924,8 @@ class Server(unittest.TestCase):
         a reload without its MTP head would time another server."""
         (self.d / "boot.txt").write_text(MTP_BOOT_OK)
         for mode, said in (("multi-other-first", "lists org/other first"),
-                           ("multi-drop", "mtp_loaded True at boot, False after the switch")):
+                           ("multi-drop", "mtp_loaded True at boot, False after the switch"),
+                           ("multi-evict", "was unloaded while it read its n-gram table")):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
                 b.serve(self.shared(mode))
             self.assertIn(said, str(e.exception))

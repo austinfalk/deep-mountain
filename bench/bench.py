@@ -611,10 +611,16 @@ def check_config(path):
                     "unknown name with its default model, so after a switch the panel could time either pack")
     if cfg.get("switch") is not None and cfg.get("switch") == cfg.get("request_model"):
         errs.append(f"{path}: switch names the request_model itself, so nothing would switch")
-    flags = cfg.get("set", {})
-    pack = flags.get("--model") or cfg.get("model") or (SETTINGS or {}).get("pack") or ""
-    want = served_id(pack, flags.get("--model-dir"))
-    if "request_model" in cfg and cfg["request_model"] != want:
+    if "request_model" not in cfg:
+        return errs
+    if SETTINGS and RECIPE.get("launch"):  # as load() resolves them: the recipe's flags, then the config's
+        got = load(path)
+        pack, model_dir = flag(got, "--model") or "", flag(got, "--model-dir")
+    else:
+        pack = cfg.get("set", {}).get("--model") or cfg.get("model") or ""
+        model_dir = cfg.get("set", {}).get("--model-dir")
+    want = served_id(pack, model_dir)
+    if cfg["request_model"] != want:
         errs.append(f"{path}: request_model {cfg['request_model']!r} is not the id mlx-serve lists the pack the"
                     f" config serves as ({want}): a pack in --model-dir lists as its folder, one in an org folder"
                     " there as org/folder, and any other --model as its folder; the panel would time another pack"
@@ -1290,6 +1296,11 @@ def switch(cfg):
                          " switch")
             time.sleep(1)
     waited = round(time.monotonic() - t1, 1) if starts else None
+    if starts:  # an eviction ends a read with no `done` line: the panel's first request would load it again
+        models = listed()
+        if cfg["request_model"] not in loaded(models):
+            sys.exit(f"{cfg['name']}: {cfg['request_model']} was unloaded while it read its n-gram table, so the"
+                     " panel would time another load")
     entry = models[cfg["request_model"]]
     now = served(entry)
     changed = [f"{k} {booted[k]} at boot, {now[k]} after the switch" for k in SERVED_SAME if booted[k] != now[k]]
