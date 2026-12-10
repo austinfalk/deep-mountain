@@ -1,11 +1,11 @@
 # deep-mountain
 
-The shared tooling for a private, fast LLM server on an M1 Max with 64 GB.
-The setup it builds toward is one
+The shared tooling for a private, fast local LLM server on an M1 Max with
+64 GB. The setup it builds toward is one
 [mlx-serve](https://github.com/ddalcu/mlx-serve) process that serves
-Qwen4-35B-A3B and Inkling 2 Mini. Each request names its model, and only
-one model is resident at a time. pi is the primary client. It reaches the
-server's OpenAI-compatible API over Tailscale.
+Qwen4-35B-A3B and Inkling 2 Mini. Each request's `model` field picks the
+model, and one model is resident at a time. pi is the primary client. It
+reaches the server's OpenAI-compatible API over Tailscale with an API key.
 
 ## The goal
 
@@ -16,13 +16,14 @@ meets all four bars:
 |---|---|---|
 | Speed | Decode, prefill and follow-ups, with speculative decoding, as close to each model's bandwidth limit as measured | speed runs, `probe` |
 | Accuracy | KLD, top-1 agreement and perplexity against the original weights, within a measured numerics band | `kldref` and `kld` capture, `kldcompare` scores, `instrument` measures the band |
-| Gates | The full 262,144-token context, needles and vision | `gates`, `longgates`, `grow`. No vision gate yet |
-| Stability | A soak under client-shaped load | Not a bench step yet |
+| Gates | The full 262,144-token context, needles and vision | `gates`, `longgates`, `grow`. The bench has no vision gate yet |
+| Stability | A soak under client-shaped load ends with no failed request, GPU fault or crash | The bench has no soak step yet |
 
-Every decision rests on measurement. The rule is to judge each arm against
-noise measured on its own setup (its pack, build, launch and environment),
-over 5 clean runs in 2 windows or more, and never against another setup's
-noise. `compare` judges a row by the noise series whose key holds it. A key
+Every decision rests on measurement. The rule is that each arm is judged
+against noise measured on its own setup (its pack, build, launch and
+environment) from 5 clean runs over 2 windows, never against another
+setup's noise. The bench judges nothing on noise from fewer than 2 windows.
+`compare` judges a row by the noise series whose key holds it. A key
 holds every value of a dimension it leaves out, so a series key must name
 each dimension the arms differ in.
 
