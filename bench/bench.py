@@ -944,10 +944,10 @@ def lock_marker():
     """(pidfile, holder pid, checkout) from the lock's marker, or None for a lock bench.py did not take. The holder is
     the bench.py process that took it, and the checkout the one it ran in; older markers lack either, as None. Every
     checkout now shares OUT's pidfile, so only the checkout says where the job ran."""
-    mark = LOCK / "bench.py"
-    if not mark.exists():
+    try:
+        lines = (LOCK / "bench.py").read_text().split("\n")
+    except FileNotFoundError:  # none, or its holder freed the lock while this read it
         return None
-    lines = mark.read_text().split("\n")
     return (lines[0], int(lines[1]) if len(lines) > 1 and lines[1].isdigit() else None,
             lines[2] if len(lines) > 2 and lines[2] else None)
 
@@ -979,7 +979,15 @@ def give_back_lock():
 def holder():
     """(what, pid, where) of the lock's holder from the marker it wrote: window.sh, refusal-judge.py, bench.py or
     migrate-home.sh;
-    (None, None, None) for a lock with no marker; None when nothing holds the lock."""
+    (None, None, None) for a lock with no marker; None when nothing holds the lock. A marker removed while this read
+    it (every bench.py start reads it now, through gpu_busy) leaves a lock with no marker, or none."""
+    try:
+        return marked_holder()
+    except FileNotFoundError:
+        return (None, None, None) if LOCK.exists() else None
+
+
+def marked_holder():
     if not LOCK.exists():
         return None
     w = window_marker()
@@ -1035,8 +1043,13 @@ def held_by_another():
         return alive(pid)
     if lock_is_ours():
         return False
-    server = Path(lock_marker()[0])
-    spid = server.read_text().strip() if server.is_file() else ""
+    m = lock_marker()
+    if m is None:  # freed while this read it
+        return False
+    try:
+        spid = Path(m[0]).read_text().strip()
+    except FileNotFoundError:
+        spid = ""
     return (pid is not None and alive(pid)) or (spid.isdigit() and alive(int(spid)))
 
 
@@ -1044,12 +1057,14 @@ def gpu_busy():
     """Why this bench.py may not start now, or None. While another job holds LOCK, a GPU window may be scoring, and a
     second process's CPU work beside a scored row moves it (2026-12-10: a check run and a plan run each hit one). Only
     that window's own children (BENCH_LOCK_HELD=1, which window.sh exports) and a CPU slot's job (BENCH_CPU_SLOT names
-    it; the slot starts a job only in a window's unscored step) may start then. `where`, `stop` and `check held`
-    always may: scripts read `where`, a window's release runs `stop`, and `check held` is how one asks."""
+    it; a slot is machine-local: it starts a job only in a window's unscored step and pauses it across scored ones)
+    may start then. `where`, `stop`, `check held` and bare usage always may: scripts read `where`, a window's release
+    runs `stop`, and `check held` is how one asks. It checks only at start, and only this command line: code that
+    imports bench is not guarded."""
     if os.environ.get("BENCH_LOCK_HELD") == "1" or os.environ.get("BENCH_CPU_SLOT") or not held_by_another():
         return None
     return (f"{held()}. bench.py does not start beside it, since its CPU work would move a scored row: run it through "
-            f"a CPU slot that waits for an unscored step and sets BENCH_CPU_SLOT, or after the window ends")
+            f"a CPU slot (it starts a job only in an unscored step and sets BENCH_CPU_SLOT), or once the lock is gone")
 
 
 def lock_held_elsewhere():
@@ -4770,7 +4785,7 @@ if __name__ == "__main__":
     if cmd == "stop":  # before the settings are checked: a window's release must stop its server even when they broke
         stop()
         sys.exit()
-    why = None if (cmd, args) == ("check", ["held"]) else gpu_busy()
+    why = None if cmd is None or (cmd, args) == ("check", ["held"]) else gpu_busy()
     if why:
         sys.exit(why)
     why = unmigrated(cmd, args)

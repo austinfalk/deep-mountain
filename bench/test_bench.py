@@ -18,6 +18,10 @@ import warnings
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Minutes of CPU: not beside a GPU window's scored rows, run directly or by check.sh (scripts/gpu-free.sh). Before
+# BENCH_LOCK_HELD is popped below, so a window's own run of the suite still starts.
+if __name__ == "__main__" and subprocess.run(["sh", str(HERE.parent / "scripts" / "gpu-free.sh")]).returncode:
+    sys.exit(1)
 sys.path.insert(0, str(HERE))
 # A model repo the caller names: only the evidence tests that need its git history read it.
 CALLER_REPO = os.environ.pop("DEEP_MOUNTAIN_REPO", None)
@@ -2707,9 +2711,24 @@ class Lock(unittest.TestCase):
             (b.LOCK / "window").write_text(f"{gone}\n/some/checkout\n")
             self.assertIsNone(b.gpu_busy())
 
+    def test_a_marker_removed_while_read_is_no_traceback(self):
+        """Every bench.py start reads the lock's markers now. A holder that removes its marker between the check that
+        it exists and its read leaves a lock with no marker, held as any bare lock is, not a traceback."""
+        b.LOCK.mkdir()
+        for marker in ("window", "bench.py"):
+            (b.LOCK / marker).write_text(f"{os.getpid()}\n/another/checkout\n")
+            with unittest.mock.patch.object(Path, "read_text", side_effect=FileNotFoundError):
+                self.assertEqual(b.holder(), (None, None, None), marker)
+                self.assertTrue(b.held_by_another(), marker)
+            (b.LOCK / marker).unlink()
+        with unittest.mock.patch.object(Path, "read_text", side_effect=FileNotFoundError):
+            self.assertIsNone(b.lock_marker())
+        b.LOCK.rmdir()
+        self.assertIsNone(b.holder())
+
     def test_the_command_line_does_not_start_beside_a_window(self):
-        """The real CLI, with a live window's lock in its HOME: every command but `where`, `stop` and `check held`
-        exits before it reads anything, unless it is the window's child or a CPU slot's job."""
+        """The real CLI, with a live window's lock in its HOME: every command but `where`, `stop`, `check held` and
+        bare usage exits at once and prints nothing, unless it is the window's child or a CPU slot's job."""
         repo = model_repo(inkling_settings(), inkling_noise())
         lock = HOME / ".mlx-serve" / "window.lock"
         lock.mkdir(parents=True)
@@ -2725,6 +2744,8 @@ class Lock(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("window.sh pid", r.stdout)
         self.assertEqual(bench_cli("where", env=env).returncode, 0)
+        for args in (["stop"], []):  # stop refuses a live window by its own rule, with its own words
+            self.assertNotIn("does not start beside it", bench_cli(*args, env=env).stderr, args)
         for extra in ({"BENCH_CPU_SLOT": "a-check"}, {"BENCH_LOCK_HELD": "1"}):
             r = bench_cli("check", env=env | extra)
             self.assertEqual(r.returncode, 0, (extra, r.stderr))

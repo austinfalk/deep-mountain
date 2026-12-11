@@ -41,6 +41,22 @@ class GpuFree(unittest.TestCase):
         r = self.run_sh("gpu-free.sh", held=True, BENCH_LOCK_HELD="0", BENCH_CPU_SLOT="")
         self.assertEqual(r.returncode, 1)
 
+    def test_the_refusal_names_the_holder_and_how_to_clear_a_stale_lock(self):
+        """bench.py lets a lock whose holder is gone pass; this guard does not, since such a lock stops every window
+        too, so its message says how to clear it."""
+        lock = self.home / ".mlx-serve" / "window.lock"
+        lock.mkdir(parents=True)
+        (lock / "window").write_text(f"{os.getpid()}\n/some/checkout\n")
+        r = self.run_sh("gpu-free.sh", held=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"window.sh pid {os.getpid()} in /some/checkout; wait for it to end", r.stderr)
+        gone = subprocess.run(["sh", "-c", "echo $$"], capture_output=True, text=True).stdout.strip()
+        (lock / "window").write_text(f"{gone}\n/some/checkout\n")
+        r = self.run_sh("gpu-free.sh", held=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"window.sh pid {gone} in /some/checkout, which no longer runs", r.stderr)
+        self.assertIn(f"rm -r {lock}", r.stderr)
+
     def test_check_sh_refuses_before_it_runs_anything(self):
         """check.sh stops at the guard: no test, scan or git command runs (its working folder is no repo, so any
         of them would print a failure)."""

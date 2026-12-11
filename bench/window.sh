@@ -115,6 +115,12 @@ committed() {
 		exit 1
 	fi
 }
+# Before any work: a window started under another's lock would run its fetches
+# and checks beside that window's scored rows, then fail at the lock anyway.
+if [ -d "$LOCK" ]; then
+	echo "window $name not started: another GPU job holds $LOCK: $(held_by)"
+	exit 1
+fi
 committed "$H" "the harness checkout ($H)"
 committed "$R" "the model repo ($R)"
 cd "$R" || exit 1
