@@ -438,6 +438,7 @@ do it when you plan the window), or *(not yet)*.
 | Rule | State |
 |---|---|
 | Run one GPU job at a time. `window.sh` holds `~/.mlx-serve/window.lock`, one lock for every checkout of every model repo, and writes its pid and model repo into it. Outside a window, `bench.py serve`, `kldref` and `probe` take it themselves, every GPU step (`serve`, `run`, the gates, `kldref`, `probe`) refuses while another mlx-serve runs, `bench.py stop` frees a lock `serve` took and refuses while a window runs, and `build.sh` takes it for a build | done |
+| No CPU work beside another job's lock. While a holder that still runs holds `~/.mlx-serve/window.lock`, `bench.py` (all but `where`, `stop`, `check held` and bare usage) does not start; while any lock is there, `scripts/check.sh`, `bench/test_bench.py` and `bench/test_window.py` do not (`scripts/gpu-free.sh`). Both guards pass the window's own children (`BENCH_LOCK_HELD=1`) and a machine-local CPU slot's job (`BENCH_CPU_SLOT`; see Outside a window). `window.sh` started under any lock stops before its fetches and checks. A second process's CPU work beside a scored row moves it. Checked at start only | done |
 | Kill only a server: `bench.py stop` signals a pidfile's pid only when `ps` names it `mlx-serve` | done |
 | Stop production when it is loaded, wait until no `mlx-serve` runs, and start production again after the window if this window stopped it | done: `window.sh` |
 | Check every step's config, its keys, its binary and its pack before anything stops; the settings and the noise file too | done: `bench.py check` |
@@ -508,9 +509,21 @@ those args unless it drops them.
 A study outside `window.sh` runs without these checks, but still takes the
 lock: any script that times the GPU makes `~/.mlx-serve/window.lock` for its
 whole run, refuses if it is there, and removes it at exit. A study that
-holds the lock and then boots through `bench.py` exports
-`BENCH_LOCK_HELD=1`, as `window.sh` does, or `bench.py` refuses its own
-lock. Three lessons from work on Inkling 2 Mini:
+holds the lock exports `BENCH_LOCK_HELD=1` to every `bench.py` and
+`check.sh` it runs, as `window.sh` does, or they refuse its lock.
+
+CPU work waits too. While another job holds the lock, `bench.py` does
+not start, nor, while any lock is there, even one whose holder is gone,
+do `scripts/check.sh`, `bench/test_bench.py` and `bench/test_window.py`
+(`scripts/gpu-free.sh`), unless the window runs them or a CPU slot does. A CPU slot is machine-local, not part of this repo: a script
+that runs one job at a time, starts it only in a window's unscored step
+(warm-up, gates, KLD) or with no lock, pauses it across scored steps, and
+exports `BENCH_CPU_SLOT` to it. The guard checks only at start, and only
+these entry points: code that imports `bench`, other scripts, and a job
+started in the gap before the next window takes the lock run on beside
+its rows unless a slot runs them.
+
+Three lessons from work on Inkling 2 Mini:
 
 - **A microbenchmark measures the GPU's power state too.** Thirty kernel
   variants timed in one process spread 12.9% across ten copies of one
@@ -842,11 +855,11 @@ collector writes the bytes the whole model writes, on a tiny random Qwen4
 on the CPU, and that it refuses an mlx-lm whose Qwen4 source is not the one
 it was checked on (`FORWARD` in `mlxlm_collect.py`). It needs mlx-lm's Qwen4
 port, so run it with settings' `python.mlxlm`, and it loads mlx only when
-asked, `DM_METAL_TESTS=1`, since `check.sh` runs every test, beside scored
-windows too; otherwise, and under any other python, CI's included, it
-skips. CI therefore does not check the stream itself: `kldref` runs the
-test with `--gate`, which asks, before each streamed run, where a skip
-fails. `scripts/check-metal.py`, which `check.sh` runs, fails a test that
-loads MLX, or a tool that does, without that opt-in: an import, or a tool's
-file named to importlib, runpy or subprocess. Its docstring lists what
-counts as the opt-in.
+asked, `DM_METAL_TESTS=1`, since `check.sh` runs every test, beside a
+window too when a CPU slot runs it; otherwise, and under any other
+python, CI's included, it skips. CI therefore does not check the stream
+itself: `kldref` runs the test with `--gate`, which asks, before each
+streamed run, where a skip fails. `scripts/check-metal.py`, which
+`check.sh` runs, fails a test that loads MLX, or a tool that does, without
+that opt-in: an import, or a tool's file named to importlib, runpy or
+subprocess. Its docstring lists what counts as the opt-in.

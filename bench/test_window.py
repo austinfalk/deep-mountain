@@ -10,6 +10,9 @@ import hashlib, io, json, os, re, shutil, signal, subprocess, sys, tarfile, temp
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Minutes of CPU: not beside a GPU window's scored rows, run directly or by check.sh (scripts/gpu-free.sh).
+if __name__ == "__main__" and subprocess.run(["sh", str(HERE.parent / "scripts" / "gpu-free.sh")]).returncode:
+    sys.exit(1)
 SCRIPTS = ("lib.sh", "window.sh", "migrate-out.sh", "migrate-home.sh", "build.sh", "watch.sh")
 
 
@@ -27,6 +30,8 @@ state, home = Path(os.environ["STATE"]), Path(os.environ["HOME"])
 cmd, args = sys.argv[1], sys.argv[2:]
 with open(os.environ["LOG"], "a") as f:
     f.write(f"bench.py {cmd}\t{'held' if (home / '.mlx-serve' / 'window.lock').is_dir() else 'free'}\n")
+with open(state / "lockheld", "a") as f:  # what the real bench.py's guard reads: a window's own steps carry 1
+    f.write(f"{cmd}\t{os.environ.get('BENCH_LOCK_HELD', '-')}\n")
 with open(state / "repos", "a") as f:
     f.write(os.environ.get("DEEP_MOUNTAIN_REPO", "-") + "\n")
 if cmd == "where":
@@ -97,7 +102,7 @@ class Fixture(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{self.d / 'bin'}:{os.environ['PATH']}", HOME=str(self.d),
                         LOG=str(self.d / "log"), STATE=str(self.d / "state"), GIT_CONFIG_NOSYSTEM="1",
                         GIT_CEILING_DIRECTORIES=str(self.d))
-        for k in ("BENCH_MLX_PY", "BENCH_OUT", "DEEP_MOUNTAIN_REPO", "TMPDIR"):
+        for k in ("BENCH_MLX_PY", "BENCH_OUT", "DEEP_MOUNTAIN_REPO", "TMPDIR", "BENCH_LOCK_HELD", "BENCH_CPU_SLOT"):
             self.env.pop(k, None)
         self.model = self.d / "model"
         self.dm = self.model / "deep-mountain"
@@ -185,6 +190,10 @@ class Window(Fixture):
         self.assertEqual(self.bench_calls(calls), ["bench.py where", "bench.py check", "bench.py step", "bench.py stop"])
         self.assertFalse(self.held("bench.py check"))
         self.assertTrue(self.held("bench.py step"))
+        # bench.py refuses to start beside another job's lock unless BENCH_LOCK_HELD=1: the window's own step and
+        # stop carry it, and its check, run before it takes the lock, does not.
+        lockheld = [l.split("\t") for l in (self.d / "state" / "lockheld").read_text().splitlines()]
+        self.assertEqual(lockheld, [["where", "-"], ["check", "-"], ["step", "1"], ["stop", "1"]])
         self.assertLess(calls.index("bench.py check"), calls.index(self.production("bootout")))
         said = [l for l in r.stdout.splitlines() if "stopped com.llmserver.mlx-serve" in l]
         self.assertEqual(len(said), 1)
@@ -235,11 +244,12 @@ class Window(Fixture):
         self.assertFalse(self.lock.exists())
 
     def test_held_lock_stops_nothing(self):
+        """A held lock refuses the window before any work: no fetch, bench.py or check beside the holder's rows."""
         self.lock.mkdir(parents=True)
         r, calls = self.window()
         self.assertEqual(r.returncode, 1)
-        self.assertIn("another GPU job holds", r.stdout)
-        self.assertEqual(calls, ["bench.py where", "bench.py check"])
+        self.assertIn("window t not started: another GPU job holds", r.stdout)
+        self.assertEqual(calls, [])
         self.assertTrue(self.lock.is_dir())
 
     def test_held_lock_names_what_to_do(self):
