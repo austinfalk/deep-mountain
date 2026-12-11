@@ -1046,9 +1046,9 @@ def held_by_another():
     m = lock_marker()
     if m is None:  # freed while this read it
         return False
-    try:
-        spid = Path(m[0]).read_text().strip()
-    except FileNotFoundError:
+    try:  # an empty marker (take_lock between creating and writing it) names no pidfile
+        spid = Path(m[0]).read_text().strip() if m[0] else ""
+    except OSError:
         spid = ""
     return (pid is not None and alive(pid)) or (spid.isdigit() and alive(int(spid)))
 

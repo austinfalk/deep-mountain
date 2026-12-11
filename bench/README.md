@@ -512,10 +512,10 @@ whole run, refuses if it is there, and removes it at exit. A study that
 holds the lock exports `BENCH_LOCK_HELD=1` to every `bench.py` and
 `check.sh` it runs, as `window.sh` does, or they refuse its lock.
 
-CPU work waits too. While another job holds the lock, `bench.py`,
-`scripts/check.sh`, `bench/test_bench.py` and `bench/test_window.py` do
-not start (`scripts/gpu-free.sh`), unless the window runs them or a CPU
-slot does. A CPU slot is machine-local, not part of this repo: a script
+CPU work waits too. While another job holds the lock, `bench.py` does
+not start, nor, while any lock is there, even one whose holder is gone,
+do `scripts/check.sh`, `bench/test_bench.py` and `bench/test_window.py`
+(`scripts/gpu-free.sh`), unless the window runs them or a CPU slot does. A CPU slot is machine-local, not part of this repo: a script
 that runs one job at a time, starts it only in a window's unscored step
 (warm-up, gates, KLD) or with no lock, pauses it across scored steps, and
 exports `BENCH_CPU_SLOT` to it. The guard checks only at start, and only
@@ -856,10 +856,10 @@ on the CPU, and that it refuses an mlx-lm whose Qwen4 source is not the one
 it was checked on (`FORWARD` in `mlxlm_collect.py`). It needs mlx-lm's Qwen4
 port, so run it with settings' `python.mlxlm`, and it loads mlx only when
 asked, `DM_METAL_TESTS=1`, since `check.sh` runs every test, beside a
-window too when a CPU slot runs it; otherwise, and under any other python, CI's included, it
-skips. CI therefore does not check the stream itself: `kldref` runs the
-test with `--gate`, which asks, before each streamed run, where a skip
-fails. `scripts/check-metal.py`, which `check.sh` runs, fails a test that
-loads MLX, or a tool that does, without that opt-in: an import, or a tool's
-file named to importlib, runpy or subprocess. Its docstring lists what
-counts as the opt-in.
+window too when a CPU slot runs it; otherwise, and under any other
+python, CI's included, it skips. CI therefore does not check the stream
+itself: `kldref` runs the test with `--gate`, which asks, before each
+streamed run, where a skip fails. `scripts/check-metal.py`, which
+`check.sh` runs, fails a test that loads MLX, or a tool that does, without
+that opt-in: an import, or a tool's file named to importlib, runpy or
+subprocess. Its docstring lists what counts as the opt-in.

@@ -2723,6 +2723,11 @@ class Lock(unittest.TestCase):
             (b.LOCK / marker).unlink()
         with unittest.mock.patch.object(Path, "read_text", side_effect=FileNotFoundError):
             self.assertIsNone(b.lock_marker())
+        (b.LOCK / "bench.py").write_text("")  # take_lock between creating its marker and writing it
+        self.assertFalse(b.held_by_another())
+        (b.LOCK / "bench.py").write_text(f"{b.LOCK}\n\n/another/checkout\n")  # a pidfile path that is a folder
+        self.assertFalse(b.held_by_another())
+        (b.LOCK / "bench.py").unlink()
         b.LOCK.rmdir()
         self.assertIsNone(b.holder())
 
@@ -2744,8 +2749,12 @@ class Lock(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("window.sh pid", r.stdout)
         self.assertEqual(bench_cli("where", env=env).returncode, 0)
-        for args in (["stop"], []):  # stop refuses a live window by its own rule, with its own words
-            self.assertNotIn("does not start beside it", bench_cli(*args, env=env).stderr, args)
+        r = bench_cli("stop", env=env)  # stop refuses a live window by its own rule, with its own words
+        self.assertNotIn("does not start beside it", r.stderr)
+        self.assertIn("Stop the window instead", r.stderr)
+        r = bench_cli(env=env)  # bare: the usage
+        self.assertNotIn("does not start beside it", r.stderr)
+        self.assertIn("Measure a model's setup on mlx-serve", r.stderr)
         for extra in ({"BENCH_CPU_SLOT": "a-check"}, {"BENCH_LOCK_HELD": "1"}):
             r = bench_cli("check", env=env | extra)
             self.assertEqual(r.returncode, 0, (extra, r.stderr))
