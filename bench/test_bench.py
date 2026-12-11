@@ -204,7 +204,8 @@ def line_of(text, metric):
 def child_env(**env):
     """The environment of a bench.py these tests start: no model repo or results home of the caller's, and HOME in
     the test's folder, so the lock and the key file it names are this run's."""
-    e = {k: v for k, v in os.environ.items() if k not in ("DEEP_MOUNTAIN_REPO", "BENCH_OUT", "BENCH_LOCK_HELD")}
+    e = {k: v for k, v in os.environ.items()
+         if k not in ("DEEP_MOUNTAIN_REPO", "BENCH_OUT", "BENCH_LOCK_HELD", "BENCH_CPU_SLOT")}
     return {**e, "HOME": str(HOME), **env}
 
 
@@ -2684,6 +2685,50 @@ class Lock(unittest.TestCase):
         (b.LOCK / "window").write_text(f"{os.getpid()}\n/some/checkout\n")
         self.assertTrue(b.held_by_another())
         self.assertIn("window.sh pid", b.held())
+
+    def test_no_start_beside_another_jobs_lock(self):
+        """While another job holds the lock, bench.py starts only as that window's child (BENCH_LOCK_HELD=1) or as a
+        CPU slot's job (BENCH_CPU_SLOT); a lock whose window no longer runs does not stop it."""
+        with unittest.mock.patch.dict(os.environ):
+            for k in ("BENCH_LOCK_HELD", "BENCH_CPU_SLOT"):
+                os.environ.pop(k, None)
+            self.assertIsNone(b.gpu_busy())
+            b.LOCK.mkdir()
+            (b.LOCK / "window").write_text(f"{os.getpid()}\n/some/checkout\n")
+            self.assertIn("does not start beside it", b.gpu_busy())
+            self.assertIn("window.sh pid", b.gpu_busy())
+            for k, v in (("BENCH_CPU_SLOT", "a-check"), ("BENCH_LOCK_HELD", "1")):
+                with unittest.mock.patch.dict(os.environ, {k: v}):
+                    self.assertIsNone(b.gpu_busy(), k)
+            with unittest.mock.patch.dict(os.environ, {"BENCH_CPU_SLOT": "", "BENCH_LOCK_HELD": "0"}):
+                self.assertIn("does not start beside it", b.gpu_busy())
+            gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True,
+                                  text=True).stdout.strip()
+            (b.LOCK / "window").write_text(f"{gone}\n/some/checkout\n")
+            self.assertIsNone(b.gpu_busy())
+
+    def test_the_command_line_does_not_start_beside_a_window(self):
+        """The real CLI, with a live window's lock in its HOME: every command but `where`, `stop` and `check held`
+        exits before it reads anything, unless it is the window's child or a CPU slot's job."""
+        repo = model_repo(inkling_settings(), inkling_noise())
+        lock = HOME / ".mlx-serve" / "window.lock"
+        lock.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, lock)
+        (lock / "window").write_text(f"{os.getpid()}\n/some/checkout\n")
+        env = repo_env(repo)
+        for args in (["check"], ["noise", "1", "2", "3"], ["plan", "3%"], ["show"]):
+            r = bench_cli(*args, env=env)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("does not start beside it", r.stderr, args)
+            self.assertEqual(r.stdout, "", args)
+        r = bench_cli("check", "held", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("window.sh pid", r.stdout)
+        self.assertEqual(bench_cli("where", env=env).returncode, 0)
+        for extra in ({"BENCH_CPU_SLOT": "a-check"}, {"BENCH_LOCK_HELD": "1"}):
+            r = bench_cli("check", env=env | extra)
+            self.assertEqual(r.returncode, 0, (extra, r.stderr))
+            self.assertNotIn("does not start beside it", r.stderr, extra)
 
     def test_lock_held_elsewhere(self):
         b.LOCK.mkdir()

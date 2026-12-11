@@ -438,6 +438,7 @@ do it when you plan the window), or *(not yet)*.
 | Rule | State |
 |---|---|
 | Run one GPU job at a time. `window.sh` holds `~/.mlx-serve/window.lock`, one lock for every checkout of every model repo, and writes its pid and model repo into it. Outside a window, `bench.py serve`, `kldref` and `probe` take it themselves, every GPU step (`serve`, `run`, the gates, `kldref`, `probe`) refuses while another mlx-serve runs, `bench.py stop` frees a lock `serve` took and refuses while a window runs, and `build.sh` takes it for a build | done |
+| No CPU work beside another job's lock. While another job holds `~/.mlx-serve/window.lock`, `bench.py` (all but `where`, `stop` and `check held`) and `scripts/check.sh` (through `scripts/gpu-free.sh`) do not start, unless the window runs them (`BENCH_LOCK_HELD=1`) or a CPU slot does (`BENCH_CPU_SLOT` names the job; the slot starts a job only in a window's unscored step). A second process's CPU work beside a scored row moves it | done |
 | Kill only a server: `bench.py stop` signals a pidfile's pid only when `ps` names it `mlx-serve` | done |
 | Stop production when it is loaded, wait until no `mlx-serve` runs, and start production again after the window if this window stopped it | done: `window.sh` |
 | Check every step's config, its keys, its binary and its pack before anything stops; the settings and the noise file too | done: `bench.py check` |
@@ -510,7 +511,9 @@ lock: any script that times the GPU makes `~/.mlx-serve/window.lock` for its
 whole run, refuses if it is there, and removes it at exit. A study that
 holds the lock and then boots through `bench.py` exports
 `BENCH_LOCK_HELD=1`, as `window.sh` does, or `bench.py` refuses its own
-lock. Three lessons from work on Inkling 2 Mini:
+lock. CPU work waits too: while another job holds the lock, `bench.py` and
+`scripts/check.sh` do not start, so work beside a window goes through a CPU
+slot that starts it only in an unscored step and sets `BENCH_CPU_SLOT`. Three lessons from work on Inkling 2 Mini:
 
 - **A microbenchmark measures the GPU's power state too.** Thirty kernel
   variants timed in one process spread 12.9% across ten copies of one

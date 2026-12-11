@@ -7,6 +7,8 @@
 #     sh scripts/check.sh [BASE]                 # in deep-mountain
 #     sh deep-mountain/scripts/check.sh [BASE]    # in a model repo
 #
+# It refuses while a GPU job holds ~/.mlx-serve/window.lock (gpu-free.sh), unless a
+# CPU slot runs it (BENCH_CPU_SLOT) or the window itself does (BENCH_LOCK_HELD=1).
 # It runs, on the repo the working directory is in:
 #   - shellcheck on the tracked shell scripts
 #   - every tracked test_*.py
@@ -18,6 +20,8 @@
 # With BASE (origin/main for a branch), also the commit messages since BASE.
 set -u
 D=$(cd "$(dirname "$0")" && pwd) || exit 1
+# Not beside a GPU window's scored rows: these checks are seconds to minutes of CPU.
+sh "$D/gpu-free.sh" || exit 1
 cd "$(git rev-parse --show-toplevel)" || exit 1
 rc=0
 run() { "$@" || { printf 'FAIL: %s\n' "$*"; rc=1; }; }

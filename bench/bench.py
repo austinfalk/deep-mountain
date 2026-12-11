@@ -1040,6 +1040,18 @@ def held_by_another():
     return (pid is not None and alive(pid)) or (spid.isdigit() and alive(int(spid)))
 
 
+def gpu_busy():
+    """Why this bench.py may not start now, or None. While another job holds LOCK, a GPU window may be scoring, and a
+    second process's CPU work beside a scored row moves it (2026-12-10: a check run and a plan run each hit one). Only
+    that window's own children (BENCH_LOCK_HELD=1, which window.sh exports) and a CPU slot's job (BENCH_CPU_SLOT names
+    it; the slot starts a job only in a window's unscored step) may start then. `where`, `stop` and `check held`
+    always may: scripts read `where`, a window's release runs `stop`, and `check held` is how one asks."""
+    if os.environ.get("BENCH_LOCK_HELD") == "1" or os.environ.get("BENCH_CPU_SLOT") or not held_by_another():
+        return None
+    return (f"{held()}. bench.py does not start beside it, since its CPU work would move a scored row: run it through "
+            f"a CPU slot that waits for an unscored step and sets BENCH_CPU_SLOT, or after the window ends")
+
+
 def lock_held_elsewhere():
     """The lock exists, window.sh (BENCH_LOCK_HELD) does not hold it for us, and it is not ours."""
     if os.environ.get("BENCH_LOCK_HELD") == "1" or not LOCK.exists():
@@ -4758,6 +4770,9 @@ if __name__ == "__main__":
     if cmd == "stop":  # before the settings are checked: a window's release must stop its server even when they broke
         stop()
         sys.exit()
+    why = None if (cmd, args) == ("check", ["held"]) else gpu_busy()
+    if why:
+        sys.exit(why)
     why = unmigrated(cmd, args)
     if why:
         sys.exit(why)
