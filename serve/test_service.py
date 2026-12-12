@@ -116,8 +116,8 @@ class Base(unittest.TestCase):
     def plan(self, serve=None):
         return svc.plan(serve or serve_json(), self.registry, self.home)
 
-    def installed(self):
-        return svc.installed(self.home, self.registry)
+    def installed(self, serve=None):
+        return svc.installed(self.home, serve or serve_json(), self.registry)
 
     def render(self, serve=None, endpoint="https://llm.example.com"):
         return svc.render(self.plan(serve), self.home, endpoint)
@@ -287,15 +287,45 @@ class Plan(Base):
         self.assertEqual({n: r["pinned"] for n, r in pl["recipes"].items()}, {A: False, B: True})
 
     def test_it_refuses_a_pin_the_fetch_answers_with_another_commit(self):
-        """A pin is read at that commit or not at all. An annotated tag's own object is the case a remote serves
-        that way: the fetch succeeds, and FETCH_HEAD peels to the commit the tag names, not to the sha asked for."""
+        """A pin is read at that commit or not at all, however often the install is re-run.
+
+        An annotated tag's own object is the case a remote serves that way: the fetch succeeds, and FETCH_HEAD
+        peels to the commit the tag names, not to the sha asked for. `git rev-parse r5` prints such a sha, it is
+        40 lower-case hex so the registry lint accepts it, and install.sh runs no lint. The refused fetch leaves
+        the tag in the cache, so the refusal has to hold on the second run too: it is the cache shortcut, not
+        only the fetch, that has to prove the pin is a commit of its own."""
         self.publish(B, recipe(B, dict(BASE_ARGS)), tag="v1")
         self.registry["recipes"][B]["commit"] = self.rev(B, "v1")
         self.assertNotEqual(self.rev(B, "v1"), self.rev(B))
-        self.assertIn("a recipe is read at the commit recipes.json pins", self.problems())
+        for attempt in (1, 2, 3):
+            with self.subTest(attempt=attempt):
+                self.assertIn("a recipe is read at the commit recipes.json pins", self.problems())
         self.registry["recipes"][B]["commit"] = "c" * 40  # no such commit in the repo: the fetch itself fails
         self.assertIn(f"could not read recipe.json from {self.git_base.as_uri()}/o/{B}.git at {'c' * 40}",
                       self.problems())
+
+    def test_a_pin_that_is_a_name_rather_than_a_commit_is_never_read_from_the_cache(self):
+        """A pin is an object name. recipes.json takes 40 hex and nothing else, but install.sh runs no lint, so a
+        hand-edited `FETCH_HEAD` must not resolve against a cache the last fetch wrote."""
+        for n in (A, B):
+            self.registry["recipes"][n]["commit"] = self.rev(n)
+        self.plan()  # the cache now holds both pins, and FETCH_HEAD names one of them
+        self.registry["recipes"][B]["commit"] = "FETCH_HEAD"
+        self.assertIn("could not read recipe.json", self.problems())
+
+    def test_an_interrupted_fetch_heals_on_the_next_run(self):
+        """A cache holding the pinned commit without the recipe at it is a fetch that did not finish. The
+        shortcut needs recipe.json readable, so the next run fetches again rather than failing for good."""
+        for n in (A, B):
+            self.registry["recipes"][n]["commit"] = self.rev(n)
+        pin = self.registry["recipes"][B]["commit"]
+        cache = self.p["recipes"] / f"{B}.git"
+        self.plan()
+        blob = subprocess.run(["git", "-C", str(cache), "rev-parse", f"{pin}:recipe.json"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+        (cache / "objects" / blob[:2] / blob[2:]).unlink()  # the commit stays, its recipe.json does not
+        subprocess.run(["git", "-C", str(cache), "cat-file", "-e", f"{pin}:recipe.json"], capture_output=True)
+        self.assertEqual(self.plan()["recipes"][B]["commit"], pin)
 
     def test_a_pinned_recipe_the_cache_holds_is_read_without_the_remote(self):
         """A pinned commit is immutable, so a second install reads the cache: it is idempotent and needs no
@@ -508,8 +538,17 @@ class Pins(Base):
         self.assertIn(f"FAIL  {B} runs {commit[:12]}, not the pinned {'c' * 12}: "
                       "run sh deep-mountain/serve/install.sh", self.installed())
         del self.registry["recipes"][B]
-        self.assertIn(f"FAIL  {B} is in the recorded plan and no longer in recipes.json: "
+        self.assertIn(f"FAIL  {B} is in the recorded plan and no longer a recipe in recipes.json: "
                       "run sh deep-mountain/serve/install.sh", self.installed())
+
+    def test_a_recipe_serve_json_serves_that_the_record_never_read_fails(self):
+        """Every other line in installed() compares the record with what it rendered, so a machine a whole model
+        behind would report all-ok if these lines walked the record alone."""
+        self.render()
+        serve = serve_json()
+        serve["models"]["gamma"] = {**serve["models"]["beta"], "recipe": "gamma", "pack": "local/Gamma-8bit"}
+        self.assertIn("FAIL  gamma is a recipe serve.json serves and the recorded plan never read: "
+                      "run sh deep-mountain/serve/install.sh", self.installed(serve))
 
     def test_a_record_that_names_no_recipes_fails(self):
         self.render()

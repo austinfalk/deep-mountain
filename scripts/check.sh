@@ -44,8 +44,9 @@ run python3 "$D/check-metal.py"
 [ ! -f recipe.json ] || run python3 "$D/check-recipe.py" --repo .
 # deep-mountain's own data, from beside this script whichever repo the working directory is in: the model
 # repos and the commits they are pinned at, and every release manifest against serve.json and recipes.json.
+# Both are gated on recipes.json, so deleting releases/ fails the run instead of skipping the gate.
 [ ! -f "$D/../recipes.json" ] || run python3 "$D/check-recipe.py" --registry
-[ ! -d "$D/../releases" ] || run python3 "$D/check-release.py"
+[ ! -f "$D/../recipes.json" ] || run python3 "$D/check-release.py"
 # The repo's own checks; these four are the shared ones, run above or by CI on the PR body.
 for c in $(git ls-files 'scripts/check-*.sh'); do
 	case $c in scripts/check.sh | scripts/check-public.sh | scripts/check-old-paths.sh | scripts/check-tradeoffs.sh) continue ;; esac

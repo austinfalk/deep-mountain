@@ -147,6 +147,19 @@ def recipe_check():
     return mod
 
 
+def cached(git, pin):
+    """Whether the bare cache already holds the recipe at pin, so it can be read without the remote.
+
+    The shortcut has to prove as much as the fetch does, or a pin the fetch refuses would be read on the next run
+    from the objects the refused fetch left behind. So: pin is a commit of its own, not merely an object that peels
+    to one (an annotated tag's own sha peels to a commit, and `git rev-parse r5` prints one), and recipe.json is
+    readable at it, which an interrupted fetch leaves it not. A pin that is a name rather than an object, such as
+    `main` or `FETCH_HEAD`, fails the first test, since it is not what the name resolves to."""
+    at = subprocess.run(git + ["rev-parse", "--verify", "-q", f"{pin}^{{commit}}"], capture_output=True, text=True)
+    return at.stdout.strip() == pin and not subprocess.run(git + ["cat-file", "-e", f"{pin}:recipe.json"],
+                                                           capture_output=True).returncode
+
+
 def fetch_recipe(name, entry, cache):
     """recipe.json of the model repo recipes.json names, at the commit it pins, or at the default branch's HEAD
     while it pins none, read through a bare cache. Returns the recipe and the commit it was read at."""
@@ -157,9 +170,9 @@ def fetch_recipe(name, entry, cache):
         if not (cache / "HEAD").is_file():
             cache.mkdir(parents=True, exist_ok=True)
             subprocess.run(["git", "init", "-q", "--bare", str(cache)], check=True, capture_output=True)
-        # A pinned commit is immutable, so a cache that holds it holds the recipe: the install is then idempotent,
-        # and works without the network. HEAD moves, so it is always fetched.
-        if pin and not subprocess.run(git + ["cat-file", "-e", f"{pin}^{{commit}}"], capture_output=True).returncode:
+        # A pinned commit is immutable, so a cache that holds the recipe at it holds the release's recipe: the
+        # install is then idempotent and needs no network. HEAD moves, so it never takes the shortcut.
+        if pin and cached(git, pin):
             commit = pin
         else:
             subprocess.run(git + ["fetch", "-q", "--depth", "1", url, pin or "HEAD"], check=True,
@@ -531,34 +544,45 @@ def render(pl, home, endpoint):
     return changed
 
 
-def pin_lines(pl, registry):
+def pin_lines(pl, serve, registry):
     """ok/FAIL lines for the recipes the recorded plan read, against the commits recipes.json pins now: the one
     reading of whether this machine runs the recipes this checkout names. A recipe recipes.json leaves unpinned is
-    the development setting, so it is an ok line that says which HEAD the plan read."""
-    # recipes.json is this checkout's own file, which check-recipe.py --registry holds to its shape; the record was
-    # written by an earlier install, perhaps an older one, so it is read for whatever it turns out to hold.
-    listed = registry.get("recipes") or {}
+    the development setting, so it is an ok line that says which HEAD the plan read.
+
+    serve.json says which recipes have to be there. Walking the record alone would report all-ok on a machine that
+    is behind by a whole model, since every other line in installed() compares the record with what it rendered."""
+    # recipes.json and serve.json are this checkout's own files, which check-recipe.py --registry and check_serve
+    # hold to their shape; the record was written by an earlier install, so it is read for whatever it holds.
+    listed = registry.get("recipes") if isinstance(registry, dict) else None
+    listed = listed if isinstance(listed, dict) else {}
+    wanted = {m["recipe"] for m in (serve.get("models") or {}).values()
+              if isinstance(m, dict) and isinstance(m.get("recipe"), str)}
     read = pl.get("recipes")
     if not isinstance(read, dict) or not read:
         return ["FAIL  the recorded plan read no recipes: run sh deep-mountain/serve/install.sh"]
     out = []
-    for n, r in read.items():
+    for n in sorted(set(read) | wanted):
+        r, e = read.get(n), listed.get(n)
         got = r.get("commit") if isinstance(r, dict) else None
         at = got[:12] if isinstance(got, str) else "no recipe"
-        if n not in listed:
-            out.append(f"FAIL  {n} is in the recorded plan and no longer in recipes.json: "
+        pin = e.get("commit") if isinstance(e, dict) else None
+        if n not in read:
+            out.append(f"FAIL  {n} is a recipe serve.json serves and the recorded plan never read: "
                        "run sh deep-mountain/serve/install.sh")
-        elif listed[n].get("commit") is None:
+        elif not isinstance(e, dict):
+            out.append(f"FAIL  {n} is in the recorded plan and no longer a recipe in recipes.json: "
+                       "run sh deep-mountain/serve/install.sh")
+        elif pin is None:
             out.append(f"ok    {n} is not pinned (development): read HEAD at {at}")
-        elif got == listed[n]["commit"]:
+        elif got == pin:
             out.append(f"ok    {n} runs the pinned {at}")
         else:
-            out.append(f"FAIL  {n} runs {at}, not the pinned {str(listed[n]['commit'])[:12]}: "
+            out.append(f"FAIL  {n} runs {at}, not the pinned {str(pin)[:12]}: "
                        "run sh deep-mountain/serve/install.sh")
     return out
 
 
-def installed(home, registry):
+def installed(home, serve, registry):
     """FAIL lines for each installed file that is not what launch.json's plan renders, and for each recipe the plan
     read at another commit than recipes.json pins, or an ok line for each."""
     p = paths(home)
@@ -568,7 +592,7 @@ def installed(home, registry):
         return [f"FAIL  no plan recorded at {p['launch']} ({type(e).__name__}): run sh deep-mountain/serve/install.sh"]
     out = []
     expect = lambda ok, good, bad: out.append(f"ok    {good}" if ok else f"FAIL  {bad}")
-    out += pin_lines(pl, registry)
+    out += pin_lines(pl, serve, registry)
     plist = p["plist"].read_bytes() if p["plist"].is_file() else None
     expect(plist == server_plist(pl, p), f"{p['plist']} runs the recorded plan",
            f"{p['plist']} is not the recorded plan's: run sh deep-mountain/serve/install.sh")
@@ -693,7 +717,7 @@ def main(argv_=None):
             for line in render(plan(serve, registry, a.home), a.home, a.endpoint):
                 print(line)
         elif a.cmd == "installed":
-            lines = installed(a.home, registry)
+            lines = installed(a.home, serve, registry)
             print("\n".join(lines))
             return sum(line.startswith("FAIL") for line in lines)
         elif a.cmd == "facts":

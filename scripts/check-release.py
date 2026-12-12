@@ -12,7 +12,7 @@ release reproduces what this machine serves, as ok/FAIL lines, and exits with th
 release shares with the service (the build, the packs, the env modes, the flags serve/ owns) are imported from
 serve/service.py, so the two cannot drift. Exits 1 with a FAIL line for each problem. Standard library only.
 """
-import argparse, datetime, hashlib, importlib.util, json, re, sys
+import argparse, datetime, hashlib, importlib.util, json, re, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,8 +36,10 @@ DIMENSIONS = ("speed", "numerics", "gates", "soak", "sandbox")
 # What a qualified dimension can say. `fail` is not among them: a release records no failing dimension.
 VERDICTS = ("pass", "gain", "neutral", "trade")
 # vYY.MM.DD, the release date, and .N from 1 for a second release the same day. Not an engine version: mlx-serve's
-# own are YY.MM.N (26.12.2), with no v and a release counter where a release name holds the day.
-NAME = re.compile(r"^v(\d{2})\.(\d{2})\.(\d{2})(?:\.([1-9]\d*))?$")
+# tags are vYY.MM.N (v26.12.2), a counter of that month's releases where this holds a zero-padded day. The v does
+# not separate them and nor does the shape once that counter reaches 10, so what tells them apart is where each is
+# written: a release name is a file in releases/ and a tag on this repo, an engine version is a recipe's engine.tag.
+NAME = re.compile(r"v([0-9]{2})\.([0-9]{2})\.([0-9]{2})(?:\.([1-9][0-9]*))?")
 PATCH = re.compile(r"patches/[A-Za-z0-9][A-Za-z0-9._-]*")
 FLAG = re.compile(r"--[a-z0-9][a-z0-9-]*")
 REPO = re.compile(r"[\w.-]+/[\w.-]+")
@@ -46,7 +48,7 @@ REPO = re.compile(r"[\w.-]+/[\w.-]+")
 def version(name):
     """A release name as the key it sorts by, (YY, MM, DD, N), or None when it is no release name. N is 0 for the
     day's first release. The key is the order: v26.12.12.10 follows v26.12.12.2, and a string sort reverses them."""
-    m = NAME.match(name) if isinstance(name, str) else None
+    m = NAME.fullmatch(name) if isinstance(name, str) else None
     if not m:
         return None
     yy, mm, dd = (int(x) for x in m.group(1, 2, 3))
@@ -119,35 +121,14 @@ def check_args(where, args):
 
 
 def check_serve(s, recipes):
-    """Messages for the serve block: serve.json's choices, as the release froze them."""
-    errs = fields("serve", s, ("build", "env", "default", "args", "models"))
-    if not isinstance(s, dict):
-        return errs
-    if not (isinstance(s.get("build"), str) and SVC.BUILD.fullmatch(s["build"])):
-        errs.append(f"serve build {s.get('build')!r} is no folder name under ~/.mlx-serve/builds")
-    if s.get("env") not in SVC.ENV_MODES:
-        errs.append(f"serve env {s.get('env')!r} is one of {', '.join(SVC.ENV_MODES)}")
-    errs += check_args("serve args", s.get("args"))
-    models = s.get("models")
-    if not isinstance(models, dict) or not models:
-        return errs + ["serve models: a release serves at least one model"]
-    known = recipes if isinstance(recipes, dict) else {}
-    for i, m in sorted(models.items()):
-        where = f"serve models {i}"
-        errs += fields(where, m, ("recipe", "pack"))
-        if not isinstance(m, dict):
-            continue
-        if m.get("recipe") not in known:
-            errs.append(f"{where}: recipe {m.get('recipe')!r} is not one this release records "
-                        f"({', '.join(sorted(known)) or 'none'})")
-        if not (isinstance(m.get("pack"), str) and SVC.PACK.fullmatch(m["pack"])):
-            errs.append(f"{where}: pack {m.get('pack')!r} is no folder under ~/.mlx-serve/models")
-    packs = [m.get("pack") for m in models.values() if isinstance(m, dict)]
-    errs += [f"serve models: two models record pack {x}, which mlx-serve would list once"
-             for x in sorted({x for x in packs if isinstance(x, str) and packs.count(x) > 1})]
-    if s.get("default") not in models:
-        errs.append(f"serve default {s.get('default')!r} is not one of models")
-    return errs
+    """Messages for the serve block, which is serve.json frozen whole, schema included.
+
+    The service's own checker reads it, with the release's recipes standing in for recipes.json, so the block and
+    the file it freezes are held to one shape and a field added to serve.json cannot quietly stay out of a release.
+    That is what keeps the per-model client facts in the record: `name`, `input` and the `thinking` map from a
+    client's effort levels to the model's own effort words, which decide what the server is asked for."""
+    return [m.replace("serve.json:", "serve", 1)
+            for m in SVC.check_serve(s, {"recipes": recipes if isinstance(recipes, dict) else {}})]
 
 
 def check_launch(launch, s):
@@ -284,24 +265,31 @@ def check_tree(rel, serve, registry):
     """Messages for the newest release against serve.json and recipes.json. This is the rule that keeps main
     describing a combination that is recorded, and so what makes recipes.json pin commits there."""
     errs, s = [], rel.get("serve")
-    pins = registry.get("recipes") if isinstance(registry.get("recipes"), dict) else {}
+    serve = serve if isinstance(serve, dict) else {}
+    pins = (registry if isinstance(registry, dict) else {}).get("recipes")
+    pins = pins if isinstance(pins, dict) else {}
     mine = rel.get("recipes") if isinstance(rel.get("recipes"), dict) else {}
     if isinstance(s, dict):
-        for k in ("build", "env", "default"):
-            if s.get(k) != serve.get(k):
+        # The block is serve.json frozen whole, so it is compared whole: any field of it that moves is drift,
+        # including the per-model client facts, and a field nobody here has thought of yet.
+        for k in sorted(set(s) | set(serve)):
+            if k != "models" and s.get(k) != serve.get(k):
                 errs.append(f"serve {k} is {s.get(k)!r}, and serve.json's is {serve.get(k)!r}")
-        if s.get("args") != serve.get("args"):
-            errs.append(f"serve args are {s.get('args')}, and serve.json's are {serve.get('args')}")
         models = s.get("models") if isinstance(s.get("models"), dict) else {}
         tracked = serve.get("models") if isinstance(serve.get("models"), dict) else {}
         for i in sorted(set(models) | set(tracked)):
+            froze, now = models.get(i), tracked.get(i)
             if i not in tracked:
                 errs.append(f"serve models record {i}, which serve.json no longer serves")
             elif i not in models:
                 errs.append(f"serve.json serves {i}, which this release does not record")
-            elif isinstance(models[i], dict):
-                errs += [f"serve models {i}: {k} is {models[i].get(k)!r}, and serve.json's is {tracked[i].get(k)!r}"
-                         for k in ("recipe", "pack") if models[i].get(k) != tracked[i].get(k)]
+            elif froze == now:
+                continue
+            elif isinstance(froze, dict) and isinstance(now, dict):
+                errs += [f"serve models {i}: {k} is {froze.get(k)!r}, and serve.json's is {now.get(k)!r}"
+                         for k in sorted(set(froze) | set(now)) if froze.get(k) != now.get(k)]
+            else:
+                errs.append(f"serve models {i} is {froze!r}, and serve.json's is {now!r}")
     head = []
     for n in sorted(set(mine) | set(pins)):
         if n not in pins:
@@ -310,8 +298,10 @@ def check_tree(rel, serve, registry):
         if n not in mine:
             errs.append(f"recipes.json lists {n}, which this release does not record")
             continue
-        e = pins[n] if isinstance(pins[n], dict) else {}
-        r = mine[n] if isinstance(mine[n], dict) else {}
+        e, r = pins[n], mine[n] if isinstance(mine[n], dict) else {}
+        if not isinstance(e, dict):
+            errs.append(f"recipes.json's {n} is {e!r}, not an entry with a repo and a commit")
+            continue
         if e.get("repo") != r.get("repo"):
             errs.append(f"recipes {n}: repo is {r.get('repo')!r}, and recipes.json's is {e.get('repo')!r}")
         if e.get("commit") is None:
@@ -363,9 +353,10 @@ def sha256_of(path):
     return h.hexdigest()
 
 
-def check_installed(rel, record):
+def check_installed(rel, record, cache=None):
     """ok/FAIL lines for a release against a rendered launch.json: whether this machine runs that release, recipe
-    commits, build, launch flags, packs and the engine binary's own hash included."""
+    commits, build, launch flags, packs and the engine binary's own hash included. With cache, the folder of bare
+    recipe caches beside the record, also the release's engine block against the recipe at the pinned commit."""
     out = []
     expect = lambda ok, good, bad: out.append(f"ok    {good}" if ok else f"FAIL  {bad}")
     install = "run sh deep-mountain/serve/install.sh"
@@ -382,10 +373,14 @@ def check_installed(rel, record):
         bad = [f"repo {got.get('repo')}, not {want.get('repo')}"] if got.get("repo") != want.get("repo") else []
         bad += [f"{k} {short(got.get(k))}, not {short(want.get(k))}" for k in ("commit", "launch_sha256")
                 if got.get(k) != want.get(k)]
-        if got.get("pinned") is not True:
-            bad.append("read at HEAD, not at the pin")
-        expect(not bad, f"{n} is the release's recipe, pinned at {short(want.get('commit'))}",
+        expect(not bad, f"{n} is the release's recipe at {short(want.get('commit'))}",
                f"{n}: " + "; ".join(bad) + f": {install}")
+        # Whether the install resolved that commit from the pin or from HEAD is how it was told, not what it
+        # serves: a recipe's bytes are a function of its commit, and recipes.json pinning it is check_tree's rule.
+        # So it is said, not failed on, and a record from before the field carried it says nothing either way.
+        if not bad and got.get("pinned") is not True:
+            was = "resolved HEAD to it" if "pinned" in got else "was written before the record carried the pin"
+            out.append(f"info  {n}'s install {was}, so re-installing is what reads the pin itself")
     s = rel.get("serve") if isinstance(rel.get("serve"), dict) else {}
     launch = rel.get("launch") if isinstance(rel.get("launch"), dict) else {}
     build = Path(record["build"]).parent.name if isinstance(record.get("build"), str) else None
@@ -421,8 +416,40 @@ def check_installed(rel, record):
             out.append(f"info  {record['build']} is not readable here, so its sha256 was not compared")
         else:
             expect(got == want, "the engine binary hashes to the release's binary_sha256",
-                   f"the engine binary hashes to {short(got)}, not the release's {short(want)}: the build was made "
-                   "again, so rebuild it from the release's engine pin or record the new release")
+                   f"the engine binary hashes to {short(got)}, not the release's {short(want)}: restore the build "
+                   "this release qualified, or qualify this one and record the next release")
+    out += engine_lines(rel, read, cache)
+    return out
+
+
+def engine_lines(rel, read, cache):
+    """ok/FAIL lines for the release's engine block against each pinned recipe's own, read out of the bare cache
+    the install fetched it into. The offline check cannot do this: it reads nothing outside the repo, so a
+    mistyped commit, patch hash or dep ships green. The cache holds the recipe at the pinned commit already, so
+    this costs no network."""
+    want = rel.get("engine") if isinstance(rel.get("engine"), dict) else {}
+    if cache is None or not want:
+        return []
+    out = []
+    for n in sorted(read):
+        at = (read.get(n) or {}).get("commit")
+        if not isinstance(at, str):
+            continue
+        git = ["git", "-C", str(Path(cache) / f"{n}.git")]
+        r = subprocess.run(git + ["show", f"{at}:recipe.json"], capture_output=True, text=True)
+        if r.returncode:
+            out.append(f"info  {n}'s recipe at {short(at)} is not in {cache}, so the engine block was not compared")
+            continue
+        try:
+            theirs = (json.loads(r.stdout) or {}).get("engine")
+        except ValueError:
+            out.append(f"info  {n}'s recipe at {short(at)} is not JSON, so the engine block was not compared")
+            continue
+        # patches_sha256 and binary_sha256 are the release's own; a recipe pins neither.
+        bad = [k for k in sorted(set(want) - {"patches_sha256", "binary_sha256"})
+               if (theirs or {}).get(k) != want[k]]
+        out.append(f"ok    the engine block is {n}'s recipe's at {short(at)}" if not bad else
+                   f"FAIL  the engine block is not {n}'s recipe's at {short(at)}: {', '.join(bad)} differ")
     return out
 
 
@@ -431,12 +458,12 @@ def main(argv=None):
     p.add_argument("--installed", nargs="?", metavar="FILE", const=str(SVC.paths(Path.home())["launch"]),
                    help="compare the newest release with a rendered launch.json (default: the installed one)")
     a = p.parse_args(argv)
-    if not a.installed:
+    if a.installed is None:
         fails = check()
         for f in fails:
             print(f)
         if not fails:
-            print(f"ok   releases: {len(sorted(RELEASES.glob('*.json')))} manifest(s), and the newest, "
+            print(f"ok   releases: {len(list(RELEASES.glob('*.json')))} manifest(s), and the newest, "
                   f"{newest(RELEASES)['name']}, is what serve.json and recipes.json hold")
         return 1 if fails else 0
     rel = newest(RELEASES)
@@ -448,7 +475,13 @@ def main(argv=None):
     except (OSError, ValueError) as e:
         print(f"FAIL  no plan recorded at {a.installed} ({type(e).__name__}): run sh deep-mountain/serve/install.sh")
         return 1
-    lines = [f"info  {rel['name']} against {a.installed}"] + check_installed(rel, record)
+    if not isinstance(record, dict):
+        print(f"FAIL  the plan at {a.installed} is {type(record).__name__}, not an object that render wrote: "
+              "run sh deep-mountain/serve/install.sh")
+        return 1
+    # The bare caches live beside the record, so the pinned recipes are there to compare the engine block with.
+    lines = [f"info  {rel['name']} against {a.installed}"] \
+        + check_installed(rel, record, Path(a.installed).parent / "recipes")
     print("\n".join(lines))
     return sum(line.startswith("FAIL") for line in lines)
 

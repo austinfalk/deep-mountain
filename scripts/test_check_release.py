@@ -5,7 +5,7 @@ real release self-checking. Nothing here reads ~/.deep-mountain or the network.
 
   python3 scripts/test_check_release.py
 """
-import copy, importlib.util, io, json, tempfile, unittest
+import copy, importlib.util, io, json, subprocess, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -24,9 +24,10 @@ def manifest(**over):
     """A whole release manifest: two recipes, three served packs, five qualified dimensions."""
     rel = {
         "schema": "deep-mountain/release/v1", "name": NAME, "date": "2026-12-12",
-        "serve": {"build": "main-abc1234-test", "env": "per-model", "default": "beta",
-                  "args": {"--prefill-chunk": "4096"},
-                  "models": {i: {"recipe": "alpha" if i.startswith("alpha") else "beta", "pack": p}
+        "serve": {"schema": "deep-mountain/serve/v1", "build": "main-abc1234-test", "env": "per-model",
+                  "args": {"--prefill-chunk": "4096"}, "default": "beta",
+                  "models": {i: {"recipe": "alpha" if i.startswith("alpha") else "beta", "pack": p,
+                                 "name": i, "input": ["text"], "thinking": {"high": "high"}}
                              for i, p in PACKS.items()}},
         "launch": {"ctx": 262144,
                    "args": {"--ctx-size": "262144", "--kv-quant": "8", "--prefill-chunk": "4096",
@@ -45,12 +46,8 @@ def manifest(**over):
 
 
 def serve_json(rel=None):
-    """A serve.json that the manifest describes: the tracked one holds more per model, which the lint ignores."""
-    s = copy.deepcopy((rel or manifest())["serve"])
-    return {"schema": "deep-mountain/serve/v1", "build": s["build"], "env": s["env"], "args": s["args"],
-            "default": s["default"],
-            "models": {i: {**m, "name": i, "input": ["text"], "thinking": {"high": "high"}}
-                       for i, m in s["models"].items()}}
+    """The serve.json the manifest froze. The block is the whole file, so this is a copy of it."""
+    return copy.deepcopy((rel or manifest())["serve"])
 
 
 def registry(rel=None, commit=True):
@@ -124,18 +121,26 @@ class Offline(unittest.TestCase):
         self.assertTrue(any(f"releases/{NAME}.md" in f for f in self.fails()))
 
     def test_the_serve_block_is_a_served_machine(self):
+        """The service's own checker reads the block, so serve.json's shape is the release's shape, the per-model
+        client facts included."""
         self.assertFails(lambda r: r["serve"].update(build="../elsewhere"), "serve build")
         self.assertFails(lambda r: r["serve"].update(env="both"), "serve env")
         self.assertFails(lambda r: r["serve"].update(default="gamma"), "serve default 'gamma' is not one of models")
-        self.assertFails(lambda r: r["serve"]["models"]["beta"].update(recipe="gamma"), "recipe 'gamma' is not one")
+        self.assertFails(lambda r: r["serve"].pop("schema"), "serve schema must be deep-mountain/serve/v1")
+        self.assertFails(lambda r: r["serve"]["models"]["beta"].update(recipe="gamma"),
+                         "recipe 'gamma' is not in recipes.json")
         self.assertFails(lambda r: r["serve"]["models"]["beta"].update(pack="/abs/path"), "serve models beta: pack")
-        self.assertFails(lambda r: r["serve"]["models"]["beta"].update(name="Beta"), "unknown field name")
-        self.assertFails(lambda r: r["serve"]["models"]["beta"].pop("pack"), "serve models beta: lacks pack")
+        self.assertFails(lambda r: r["serve"]["models"]["beta"].update(effort="high"), "unknown field effort")
+        self.assertFails(lambda r: r["serve"]["models"]["beta"].pop("pack"), "serve models beta: pack is a folder")
+        self.assertFails(lambda r: r["serve"]["models"]["beta"].pop("thinking"), "serve models beta: thinking maps")
+        self.assertFails(lambda r: r["serve"]["models"]["beta"].update(input=["audio"]),
+                         "serve models beta: input lists text")
+        self.assertFails(lambda r: r["serve"]["models"]["beta"].update(name=""), "serve models beta: name is what")
         self.assertFails(lambda r: r["serve"]["models"]["alpha-sb"].update(pack=PACKS["alpha"]),
-                         "two models record pack")
-        self.assertFails(lambda r: r["serve"].update(models={}), "a release serves at least one model")
+                         "two models serve pack")
+        self.assertFails(lambda r: r["serve"].update(models={}), "models lists at least one model")
         self.assertFails(lambda r: r["serve"]["args"].update({"--api-key": "x"}),
-                         "--api-key is a flag serve/ sets itself")
+                         "--api-key, which is no flag a recipe can hold")
 
     def test_the_launch_block_is_the_process_s_flags(self):
         self.assertFails(lambda r: r["launch"].update(ctx=0), "launch ctx 0")
@@ -196,10 +201,20 @@ class Offline(unittest.TestCase):
         self.assertEqual(fails, [])
         (self.dir / "v26.12.13.json").write_text("{not json")
         fails = crel.check(self.dir, serve_json(), registry())
+        self.assertTrue(fails, "a manifest that is not JSON is named, not skipped")
         self.assertTrue(all(f.startswith("FAIL v26.12.13.json:") for f in fails), fails)
         for f in self.dir.glob("*"):
             f.unlink()
         self.assertTrue(crel.check(self.dir, serve_json(), registry())[0].endswith("holds no release manifest"))
+
+    def test_check_holds_the_newest_manifest_to_the_tree(self):
+        """check() is what check.sh and CI run, so the drift rule has to be inside it and not only in
+        check_tree: a serve.json that moved comes back as a FAIL line naming the newest manifest."""
+        moved = serve_json()
+        moved["models"]["beta"]["thinking"]["high"] = "minimal"
+        fails = crel.check(self.dir, moved, registry())
+        self.assertTrue(any(f.startswith(f"FAIL {NAME}.json: serve models beta: thinking") for f in fails), fails)
+        self.assertTrue(any("moved past releases/v26.12.12.json" in f for f in fails), fails)
 
 
 class Newest(unittest.TestCase):
@@ -251,6 +266,12 @@ class Tree(unittest.TestCase):
                            (lambda s: s["args"].update({"--prefill-chunk": "2048"}), "serve args"),
                            (lambda s: s["models"]["beta"].update(pack="org/Beta-4bit"), "serve models beta: pack"),
                            (lambda s: s["models"]["beta"].update(recipe="alpha"), "serve models beta: recipe"),
+                           (lambda s: s["models"]["beta"]["thinking"].update(high="minimal"),
+                            "serve models beta: thinking"),
+                           (lambda s: s["models"]["beta"].update(input=["text", "image"]),
+                            "serve models beta: input"),
+                           (lambda s: s["models"]["beta"].update(name="Beta 2"), "serve models beta: name"),
+                           (lambda s: s.update(schema="deep-mountain/serve/v2"), "serve schema"),
                            (lambda s: s["models"].pop("alpha-sb"), "record alpha-sb, which serve.json no longer"),
                            (lambda s: s["models"].update(gamma=s["models"]["beta"]),
                             "serve.json serves gamma, which this release does not record")):
@@ -290,7 +311,7 @@ class Installed(unittest.TestCase):
         self.assertEqual([l for l in lines if l.startswith("info")],
                          ["info  /h/.mlx-serve/builds/main-abc1234-test/mlx-serve is not readable here, "
                           "so its sha256 was not compared"])
-        self.assertIn("ok    beta is the release's recipe, pinned at " + "a" * 12, lines)
+        self.assertIn("ok    beta is the release's recipe at " + "a" * 12, lines)
 
     def test_it_compares_the_binary_it_can_read(self):
         tmp = tempfile.TemporaryDirectory()
@@ -309,8 +330,6 @@ class Installed(unittest.TestCase):
     def test_it_names_each_way_the_install_is_not_the_release(self):
         for edit, want in (
                 (lambda r: r["recipes"]["beta"].update(commit="c" * 40), f"beta: commit {'c' * 12}, not {'a' * 12}"),
-                (lambda r: r["recipes"]["beta"].update(pinned=False), "beta: read at HEAD, not at the pin"),
-                (lambda r: r["recipes"]["beta"].pop("pinned"), "beta: read at HEAD, not at the pin"),
                 (lambda r: r["recipes"]["beta"].update(launch_sha256=H64[:-1] + "c"), "beta: launch_sha256"),
                 (lambda r: r["recipes"]["beta"].update(repo="o/other"), "beta: repo o/other, not o/beta-m1-max"),
                 (lambda r: r["recipes"].pop("beta"), "beta is in the release and not installed"),
@@ -336,6 +355,59 @@ class Installed(unittest.TestCase):
         rec["models"]["alpha"]["pack"] = "/h/.mlx-serve/models/Other-Alpha-8bit"
         self.assertTrue(any("alpha: pack" in l for l in crel.check_installed(rel, rec)))
 
+    def test_how_the_install_was_told_the_commit_is_said_and_not_failed_on(self):
+        """A recipe's bytes are a function of its commit, so an install that resolved HEAD to the release's commit
+        serves the release. Whether it read the pin is provenance: an info line, which does not fail the run. That
+        is also what a record written before the field existed looks like, and the first release's record is one."""
+        for edit, want in ((lambda r: r["recipes"]["beta"].update(pinned=False), "resolved HEAD to it"),
+                           (lambda r: r["recipes"]["beta"].pop("pinned"), "written before the record carried")):
+            lines = self.lines(edit)
+            with self.subTest(want=want):
+                self.assertEqual([l for l in lines if l.startswith("FAIL")], [])
+                self.assertTrue(any(l.startswith("info  beta's install") and want in l for l in lines), lines)
+        # A commit that is not the release's is a failure, and then the provenance is not reported at all.
+        lines = self.lines(lambda r: r["recipes"]["beta"].update(commit="c" * 40, pinned=False))
+        self.assertTrue(any(l.startswith("FAIL  beta: commit") for l in lines), lines)
+        self.assertEqual([l for l in lines if "beta's install" in l], [])
+
+    def test_the_engine_block_is_read_from_the_pinned_recipe_beside_the_record(self):
+        """The offline check reads nothing outside the repo, so a mistyped engine commit, patch hash or dep only
+        ever meets the recipe here, out of the bare cache the install fetched it into."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cache, rel = Path(tmp.name) / "recipes", manifest()
+        work = Path(tmp.name) / "work"
+        work.mkdir()
+        run = lambda *a, **k: subprocess.run(a, check=True, capture_output=True, cwd=k.get("cwd", work))
+        run("git", "init", "-q", "-b", "main")
+        (work / "recipe.json").write_text(json.dumps({"engine": copy.deepcopy(rel["engine"])}))
+        run("git", "add", "recipe.json")
+        run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "r")
+        at = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+                            cwd=work).stdout.strip()
+        for n in ("alpha", "beta"):
+            run("git", "clone", "-q", "--bare", str(work), str(cache / f"{n}.git"), cwd=Path(tmp.name))
+        rec = record(rel)
+        for e in rec["recipes"].values():
+            e["commit"] = at
+        for n in rel["recipes"].values():
+            n["commit"] = at
+        lines = crel.check_installed(rel, rec, cache)
+        self.assertIn(f"ok    the engine block is beta's recipe's at {at[:12]}", lines)
+        rel["engine"]["commit"] = "c" * 40
+        rel["engine"]["deps"]["zig"]["version"] = "0.17.2"
+        bad = [l for l in crel.check_installed(rel, rec, cache) if l.startswith("FAIL")]
+        self.assertTrue(any("the engine block is not beta's recipe's" in l and "commit, deps differ" in l
+                            for l in bad), bad)
+        # patches_sha256 and binary_sha256 are the release's own, so they are not held against a recipe.
+        rel["engine"].update(commit=H40, patches_sha256="c" * 64, binary_sha256="c" * 64,
+                             deps={**rel["engine"]["deps"], "zig": {"version": "0.17.1", "sha256": H64}})
+        self.assertIn(f"ok    the engine block is beta's recipe's at {at[:12]}",
+                      crel.check_installed(rel, rec, cache))
+        # A cache that does not hold the recipe is an info line, not a failure.
+        self.assertTrue(any(l.startswith("info  beta's recipe at") for l in
+                            crel.check_installed(rel, rec, Path(tmp.name) / "nowhere")))
+
     def test_the_cli_takes_the_record_to_compare(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -346,10 +418,20 @@ class Installed(unittest.TestCase):
             rc = crel.main(["--installed", str(f)])
         self.assertEqual(rc, 0, out.getvalue())
         self.assertIn(f"info  {tracked()['name']} against {f}", out.getvalue())
+        # The exit status is the number of failures, so a record of another release is counted, not swallowed.
+        f.write_text(json.dumps({**record(tracked()), "ctx": 4096, "env_mode": "none"}))
+        with redirect_stdout(out):
+            rc = crel.main(["--installed", str(f)])
+        self.assertEqual(rc, 2, out.getvalue())
         f.write_text("{not json")
         with redirect_stdout(out):
             self.assertEqual(crel.main(["--installed", str(f)]), 1)
         self.assertIn("no plan recorded", out.getvalue())
+        # Valid JSON that is not an object is a FAIL line, not a traceback.
+        f.write_text("[]")
+        with redirect_stdout(out):
+            self.assertEqual(crel.main(["--installed", str(f)]), 1)
+        self.assertIn("not an object that render wrote", out.getvalue())
 
 
 def tracked():

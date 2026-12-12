@@ -3,19 +3,86 @@
   "name": "v26.12.12",
   "date": "2026-12-12",
   "serve": {
+    "schema": "deep-mountain/serve/v1",
     "build": "main-b0e52437-r7-pmenvladpin",
     "env": "per-model",
-    "default": "qwen4-35b-a3b",
     "args": {
       "--max-resident-models": "3",
       "--prefill-chunk": "4096",
       "--prefix-cache-mem": "8GB"
     },
+    "default": "qwen4-35b-a3b",
     "models": {
-      "qwen4-35b-a3b": {"recipe": "qwen4-35b-a3b", "pack": "Qwen4-35B-A3B-8bit"},
-      "qwen4-35b-a3b-spellbreaker": {"recipe": "qwen4-35b-a3b", "pack": "Qwen4-35B-A3B-Spellbreaker-8bit"},
-      "inkling-2-mini": {"recipe": "inkling-2-mini", "pack": "Inkling-2-Mini-8bit"},
-      "inkling-2-mini-spellbreaker": {"recipe": "inkling-2-mini", "pack": "Inkling-2-Mini-Spellbreaker-8bit"}
+      "qwen4-35b-a3b": {
+        "recipe": "qwen4-35b-a3b",
+        "pack": "Qwen4-35B-A3B-8bit",
+        "name": "Qwen4 35B A3B",
+        "input": [
+          "text",
+          "image"
+        ],
+        "thinking": {
+          "off": "off",
+          "minimal": "low",
+          "low": "low",
+          "medium": "high",
+          "high": "high",
+          "xhigh": "xhigh"
+        }
+      },
+      "qwen4-35b-a3b-spellbreaker": {
+        "recipe": "qwen4-35b-a3b",
+        "pack": "Qwen4-35B-A3B-Spellbreaker-8bit",
+        "name": "Qwen4 35B A3B Spellbreaker",
+        "input": [
+          "text",
+          "image"
+        ],
+        "thinking": {
+          "off": "off",
+          "minimal": "low",
+          "low": "low",
+          "medium": "high",
+          "high": "high",
+          "xhigh": "xhigh"
+        }
+      },
+      "inkling-2-mini": {
+        "recipe": "inkling-2-mini",
+        "pack": "Inkling-2-Mini-8bit",
+        "name": "Inkling 2 Mini",
+        "input": [
+          "text",
+          "image"
+        ],
+        "thinking": {
+          "off": "none",
+          "minimal": "minimal",
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": "xhigh",
+          "max": "max"
+        }
+      },
+      "inkling-2-mini-spellbreaker": {
+        "recipe": "inkling-2-mini",
+        "pack": "Inkling-2-Mini-Spellbreaker-8bit",
+        "name": "Inkling 2 Mini Spellbreaker",
+        "input": [
+          "text",
+          "image"
+        ],
+        "thinking": {
+          "off": "none",
+          "minimal": "minimal",
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": "xhigh",
+          "max": "max"
+        }
+      }
     }
   },
   "launch": {
@@ -35,16 +102,37 @@
     "tag": "main",
     "commit": "b0e52437536096902a49df6864194af9d32dd31f",
     "patches": [
-      {"path": "patches/inkling2-m1.patch", "sha256": "c23f2972cfab004ea87feb39cf466a24eb35318680bb2e22600b45bf5762ea09"},
-      {"path": "patches/inkling2-m1-speed.patch", "sha256": "e8aae731c9a33a6e505e692e5737985d03152e111a115bbf105fa5cc4d411bd1"},
-      {"path": "patches/per-model-buffer-limits.patch", "sha256": "cffebc9684619b6f453a17c0eabf3f2d89ff8ecca6f439f333a0f766971be569"},
-      {"path": "patches/prefill-chunk-ceiling.patch", "sha256": "0ac0a86120e1e21168b12a8c70ce616a72401d73f88d75ec455f7acd0dc0a2ee"},
-      {"path": "patches/restore-lien.patch", "sha256": "971cc9d9d2a86a839aebc73b08abd51b78ee436af015563e6389f645ced8d189"}
+      {
+        "path": "patches/inkling2-m1.patch",
+        "sha256": "c23f2972cfab004ea87feb39cf466a24eb35318680bb2e22600b45bf5762ea09"
+      },
+      {
+        "path": "patches/inkling2-m1-speed.patch",
+        "sha256": "e8aae731c9a33a6e505e692e5737985d03152e111a115bbf105fa5cc4d411bd1"
+      },
+      {
+        "path": "patches/per-model-buffer-limits.patch",
+        "sha256": "cffebc9684619b6f453a17c0eabf3f2d89ff8ecca6f439f333a0f766971be569"
+      },
+      {
+        "path": "patches/prefill-chunk-ceiling.patch",
+        "sha256": "0ac0a86120e1e21168b12a8c70ce616a72401d73f88d75ec455f7acd0dc0a2ee"
+      },
+      {
+        "path": "patches/restore-lien.patch",
+        "sha256": "971cc9d9d2a86a839aebc73b08abd51b78ee436af015563e6389f645ced8d189"
+      }
     ],
     "patches_sha256": "98b110a9a7d0ac3665c18bc9e23c7743ba33ebdb0137a1661211e2f73db40905",
     "deps": {
-      "zig": {"version": "0.17.1", "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"},
-      "libllama": {"version": "b12774", "sha256": "d9b1148e6b3bd1443353ed735110fca1eb66e0b0bbbabb9fac679f47a7cd24cf"}
+      "zig": {
+        "version": "0.17.1",
+        "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"
+      },
+      "libllama": {
+        "version": "b12774",
+        "sha256": "d9b1148e6b3bd1443353ed735110fca1eb66e0b0bbbabb9fac679f47a7cd24cf"
+      }
     },
     "binary_sha256": "d720eb3c6ce3866a0f43020fed1a73380b8fec72f0151f86a84ad9cac7ec8f79"
   },
@@ -64,27 +152,46 @@
     "speed": {
       "verdict": "gain",
       "note": "Pooled noise, 7 control runs against 2: Qwen4 greedy +15.4% (95% 1.114-1.156, paired by prompt) and thinking-default +19.8% (1.179-1.211); c4 +19.0%, decode at 61K depth +15.0%, 30K prefill +4.2%. Inkling neutral pooled. Two flagged losses stay unconfirmed and were not rerun: Qwen4 follow_p3k_s -15.6% resting on one run, Inkling p30k. The prefill-chunk ladder costs about 2% on long prefill, carried as a trade.",
-      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "~/.deep-mountain/preserved-2026-12-12/r2-2026-12-11/board.md", "windows r2q-s and r2i-s, ledger rows 119-122, pooled by gpool.py"]
+      "evidence": [
+        "~/.deep-mountain/bench/CARDS-2026-12-11-R2.md",
+        "~/.deep-mountain/preserved-2026-12-12/r2-2026-12-11/board.md",
+        "windows r2q-s and r2i-s, ledger rows 119-122, pooled by gpool.py"
+      ]
     },
     "numerics": {
       "verdict": "trade",
       "note": "KLD against each build's own numerics-only band, reference R2: Qwen4 PASS-band on both packs (long movement 1.28e-02 inside a 2.18e-02 band, perplexity 10.0497 against 10.0506, +0.009%); Inkling TRADE on both packs, accepted by the user 2026-12-11. Against the original weights Qwen4 reads KLD 2.57e-02 short and 2.84e-02 long, top-1 92.6% and 91.3%, unchanged from the build before.",
-      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "windows r2q-k and r2i-k, kldcompare with REF=R2"]
+      "evidence": [
+        "~/.deep-mountain/bench/CARDS-2026-12-11-R2.md",
+        "windows r2q-k and r2i-k, kldcompare with REF=R2"
+      ]
     },
     "gates": {
       "verdict": "trade",
-      "note": "graded, followtools, odd, the 110K, 206K and 255K needles, mem and gpu all PASS on both models, all three needle follow-ups included. One longctx row fails per pack: ARC eviction, new in the upstream base, evicts a one-shot long document before reused prefixes. Accepted as a trade by the user 2026-12-11 with that cause stated; no patch. One sampled graded miss on Inkling (1 of 32 on this build, 287 of 288 overall).",
-      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "~/.deep-mountain/preserved-2026-12-12/r2-2026-12-11/board.md", "windows r2q-lg, r2q-g, r2i-g, r2q-sg, r2i-sg"]
+      "note": "followtools, odd, mem, gpu and every needle PASS on all four packs, with their follow-ups: 110K/206K/255K on Qwen4, 130K/243K/255K on Inkling. One longctx row fails on three of the four packs, Qwen4 Spellbreaker passing 4 of 4: ARC eviction, new in the upstream base, evicts a one-shot long document before reused prefixes. Accepted as a trade by the user 2026-12-11 with that cause stated; no patch. graded is 16 of 16 on three packs and 15 of 16 on Inkling plain, one sampled miss (1 of 32 on this build, 287 of 288 over every Inkling gates file). The long-context window r2q-lg, on this build, recorded a 110K needle follow-up miss, two codes of three out of order; r2q-g's own 110K, 206K and 255K follow-ups were all ok, and the full count of Qwen4 three-code follow-ups is 2 of 17.",
+      "evidence": [
+        "~/.deep-mountain/bench/CARDS-2026-12-11-R2.md",
+        "~/.deep-mountain/preserved-2026-12-12/r2-2026-12-11/board.md",
+        "windows r2q-lg, r2q-g, r2i-g, r2q-sg, r2i-sg"
+      ]
     },
     "soak": {
       "verdict": "pass",
-      "note": "872 pi and OpenCode requests over two phases, 0 errors, 0 wrong-model answers, 0 malformed tool calls, 0 loops; cached first-token median 0.70 s with one client and 1.08 s with two. 0 GPU faults in 360,658 sampled tokens, a floor count: the soak's 197,276 completion tokens plus a 163,382-token fault probe. No window log reports a fault and every gpu gate passed.",
-      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "soak/r2-soak-p1-part1.jsonl and soak/r2-soak-p2-part1.jsonl", "window r7ndrv-1, the fault probe"]
+      "note": "872 pi and OpenCode requests over two phases, 0 errors, 0 wrong-model answers, 0 malformed tool calls, 0 loops. Cached first-token median 0.70 s with pi alone, 1.08 s for pi and 2.39 s for OpenCode with both at once. 8 follow-ups re-read their session, all in phase 2 (pi 2 of 185, OpenCode 6 of 68), costing up to 129 s; phase 1 re-read 0 of 543. 0 GPU faults in 360,658 sampled tokens, a floor count and not one build's: 197,276 completion tokens on this build plus a 163,382-token probe on r7n, the same base and compiler without the pin fix. No window log on this build reports a fault and every gpu gate passed.",
+      "evidence": [
+        "~/.deep-mountain/bench/CARDS-2026-12-11-R2.md",
+        "soak/r2-soak-p1-part1.jsonl and soak/r2-soak-p2-part1.jsonl",
+        "window r7ndrv-1, the fault probe"
+      ]
     },
     "sandbox": {
       "verdict": "pass",
       "note": "The server boots and serves under the strict no-network profile: ready in 13.3 s, Metal on, 62-65 tok/s decode, a vision request answered. Egress from a child under the same profile is refused (DNS rc 6, TCP rc 7); loopback stays allowed and the key is still enforced there (401 without it). 0 kernel Sandbox deny lines from the server's pid, so no startup step tried the network. The profile limits network egress only: files and IPC stay allowed.",
-      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "window r2-sbx", "serve/config/mlx-serve.sb"]
+      "evidence": [
+        "~/.deep-mountain/bench/CARDS-2026-12-11-R2.md",
+        "window r2-sbx",
+        "serve/config/mlx-serve.sb"
+      ]
     }
   }
 }
