@@ -23,13 +23,25 @@ read out of source), or **inferred** (arithmetic or judgment from the other
 two). The go/no-go gates in [the roadmap](#the-roadmap) are the only place
 this plan commits to anything.
 
+**Where this lands, in five sentences.** One model is resident at a time, so
+the memory test is per model and never a sum of the two. Nothing we serve
+fits a stock Omarchy install, and a Linux install therefore needs
+`aurora.client_mem_limit_pct` on the kernel command line and `HK_SYSMEM` set
+in bytes before anything loads. With those set, Inkling fits and clears the
+one ceiling no knob raises, by 1.5 GiB, while Qwen4 8-bit is 8.3 GiB over
+that ceiling at the launch we serve and needs PLE offload or a smaller
+expert format. On speed, Inkling's published Linux parity came from patched
+`mlx-lm` rather than from mlx-serve, so our engine's Linux decode is
+unmeasured for both models. Long context is open rather than lost, but the
+published arms span three times: at full depth Linux lands somewhere between
+13% and 3.5 times slower than this machine already is, and only Stage 1's
+30K gate narrows that.
+
 If you read two sections, read [the memory ceiling](#the-gpu-memory-ceiling),
-which holds the figures that could stop the whole plan, and
+which holds the figures that could stop the plan, and
 [Stage 0](#stage-0-needs-no-machine-change), which is the work that can
-start today. One model is resident at a time, so the memory test is per
-model rather than a sum, and the open risk is whether an unload on Linux
-gives its memory back. If you are about to quote a number from somewhere
-else about Apple Silicon on Linux, read
+start today. If you are about to quote a number from somewhere else about
+Apple Silicon on Linux, read
 [the two contradictions](#the-two-contradictions-and-what-to-do-about-them)
 first.
 
@@ -127,9 +139,15 @@ performance picture:
 
 - **Cooperative matrix is the one thing Linux has that macOS's MLX does not
   reach this way, and it is floating-point only.** Prefill on a quantized
-  pack has to dequantize into f16 or bf16 to use it. That is a real cost,
-  but it is also why Vulkan prefill numbers on this hardware can beat Metal
-  ones rather than merely approach them.
+  pack has to dequantize into f16 or bf16 to use it. That cost is paid
+  inside the tile load rather than ahead of it, and it has been measured as
+  a win: `QmmPrefillCoopmatF16` dequantizes into 2 KiB of shared memory, and
+  a paired A/B moved a 4-bit model's prefill by **1.17, 1.81 and 1.89
+  times** at 30, 262 and 1,053 prompt tokens, with identical generated token
+  ids and decode unchanged. The route covers affine 4-bit and affine
+  **8-bit** at groups 32, 64 and 128, so our 8-bit dense and attention
+  layers reach it. Read the figures with their caveat: a 0.5B model on a
+  base M1 under a development ICD, not an M1 Max on the shipped driver.
 - **Compute preemption is off, and there is one queue.** A long prefill
   holds the GPU. With a compositor running, that is a frozen desktop. The
   code says nothing about compositors, so "run headless and the problem goes
@@ -263,6 +281,15 @@ upstream Mesa's generic heap heuristic
 Mesa replaces that path. There is also no 32 GiB constant anywhere in the
 driver. The "32 GiB soft cap" is half of RAM, rounded.
 
+Getting that right does not make the ceiling generous, and it is easy to
+over-read this paragraph. The knob beside it, `aurora.client_mem_limit_pct`,
+**does** refuse, and the driver's source says so in the same breath:
+`mem_limit_pct` "sets only where idle reclaim and eviction start: it never
+refuses an allocation", while the per-client limit "is the opt-in per-client
+limit, which does". So the right correction to the 47.08 GiB figure is not
+that nothing refuses. It is that the refusal comes from a different knob, at
+a lower number.
+
 What the code actually does, all of it stated in source read on 2026-12-11.
 Every percentage is taken of Linux `MemTotal`, never of the 64 GB nameplate.
 
@@ -276,36 +303,86 @@ Every percentage is taken of Linux `MemTotal`, never of the 64 GB nameplate.
 | `BRL_SYSMEM` (legacy `HK_SYSMEM`) | Mesa environment variable, bytes | unset | sets the advertised heap and the allocation limit |
 | `aurora.oom_attribution` | module parameter | `1` | no. Charges held GPU bytes to the creating process's `RssShmem` |
 
-At the defaults, the advertised Vulkan heap is all of `MemTotal`, Mesa's
-advisory allocation limit is half of it, and nothing enforces either:
-`VK_EXT_memory_budget` is off on this chip, because it is gated on
-`agx_chip_has_memory_budget`, which excludes `AGX_CHIP_G13X`
-(`hk_pd_aurora.c:345`, `agx_chip.h:1792-1797`). So the first hard failure at
-the defaults is `ENOMEM` from the page allocator, or an `oomd` kill, not a
-clean refusal from the driver.
+**Two of those do enforce, and an earlier draft of this section said nothing
+did.** Mesa's heap is not advisory. Honeykrisp sizes it at 50% of `MemTotal`
+and fails every allocation past it, which omarchy-mlx records directly: on a
+62 GB M1 Max the stock 31.18 GiB heap "rejects Qwen3-32B-8bit's 34.8 GB of
+weights outright" (`docs/install-omarchy.md:221-225`). An MLX process raises
+its own heap to `max(50% of MemTotal, MemTotal - 16 GiB)`, rounds down to
+1 MiB, then clamps the result twice. Once to 62 GiB, for the per-process GPU
+virtual-address window. Once to the kernel's per-client limit, which it reads
+from `/sys/class/drm/renderD*/device/gpu_memory` before Vulkan loads
+(`install-omarchy.md:226-229` and `:244-251`). `VK_EXT_memory_budget` is off
+on this chip, gated on `agx_chip_has_memory_budget`, which excludes
+`AGX_CHIP_G13X` (`hk_pd_aurora.c:345`, `agx_chip.h:1792-1797`), so nothing
+reports a budget to the allocator. The refusal comes from the heap and from
+the per-client limit instead.
 
-Taking `MemTotal` as about 62.8 GiB on this machine, which is an inference
-from the figure others quote and has to be measured on the box, the hard
-ceilings that are always on come out at about 31.4 GiB per client and about
-42.1 GiB device-wide, both only for memory that idle reclaim never releases.
+`MemTotal` on this machine class is **62.4 GiB**, published twice. A 16-inch
+M1 Max at 62.4 GiB in
+[omacom/omarchy-local-ai#239](https://github.com/omacom/omarchy-local-ai/pull/239),
+and `MemTotal 65397232 kB`, which is 62.36 GiB, in omarchy-mlx's
+`receipts/2026-10-06-hk-sysmem-default`. Stage 1 still reads it on the box.
+So the hard ceilings that are always on come out at about **31.2 GiB per
+client** (50%) and about **41.8 GiB device-wide** (67%), both only for memory
+that idle reclaim never releases. The driver's own module doc names the
+condition that decides whether that qualifier bites. Where user VMs have no
+idle reclaim, every user object counts as unreclaimable (`memacct.rs`). Two
+published field reports show the per-client limit refusing with `ENOMEM`
+while RAM is still free, so plan on it binding.
 
-Measured peaks on this machine, from the two ledgers under the results home.
-Each figure is the maximum over every row that records a GPU peak, a full
-scan of both ledgers and of the gate files, not a sample.
+Measured peaks on this machine, from the two ledgers and the gate files
+under the results home, as of 18:00 on 2026-12-11. Every speed-panel row
+carries `--ctx-size 262144` and `--kv-quant 8`; the older gate rows record
+neither, so for those the launch is read off the config rather than the row.
+Each figure is the maximum over every row that records a GPU peak,
+**grouped by the prefix cache the server actually built** rather than mixed:
+`server.hot_cache_mb` on the row, not the flag, because a launch that passes
+no `--prefix-cache-mem` gets a size the server picks. The row counts move
+while the benchmark queue runs, so regenerate them rather than quoting them.
 
 | Launch | Step | Rows | Peak GPU in use | Peak wired plus compressed |
 |---|---|---|---|---|
-| Inkling 2 Mini 8-bit, 262,144 ctx, 8-bit KV, 8 GB prefix cache | speed panel | 24 | 40.1 GiB | 45.8 GiB |
-| Inkling 2 Mini 8-bit, 262,144 ctx, 8-bit KV, 16 GB prefix cache | speed panel | 166 | 42.8 GiB | 46.8 GiB |
-| Inkling 2 Mini 8-bit, 262,144 ctx, 8-bit KV, 16 GB prefix cache | `gates` | 14 | 49.5 GiB | 55.9 GiB |
-| Qwen4-35B-A3B 8-bit, 262,144 ctx, 8-bit KV, 8 GB prefix cache | `gates` | 4 | 48.8 GiB | 53.2 GiB |
-| Qwen4-35B-A3B 8-bit, as served | ledger peak, any step | 118 | 51.8 GiB | 56.9 GiB |
+| Inkling 8-bit packs, 8 GB prefix cache | speed panel | 27 | 40.1 GiB | 45.8 GiB |
+| Inkling 8-bit packs, 8 GB prefix cache | `gates` | 2 | 40.3 GiB | 45.3 GiB |
+| Inkling 8-bit packs, 16 GB prefix cache | speed panel | 122 | 42.8 GiB | 52.6 GiB |
+| Inkling 8-bit packs, 16 GB prefix cache | `gates` | 11 | 49.5 GiB | 55.9 GiB |
+| Qwen4-35B-A3B 8-bit, 8 GB prefix cache | speed panel | 58 | 49.2 GiB | 56.1 GiB |
+| Qwen4-35B-A3B 8-bit, 8 GB prefix cache | `gates` | 6 | 50.8 GiB | 57.3 GiB |
+| Qwen4-35B-A3B 8-bit, auto prefix cache | speed panel | 35 | 51.8 GiB | 56.9 GiB |
 
-The Qwen4 gate figure is the one its recipe records in `needs.measured`.
-The packs themselves are **17.5 GiB** (Inkling 2 Mini 8-bit) and **56.7
-GiB** (Qwen4 8-bit) on disk, measured on this machine on 2026-12-11 with the
-command below. Qwen4's recipe carries the same pack size in
-`needs.disk_gb`.
+Four readings of that table need a label, and the labels matter more than
+the figures. **"Inkling 8-bit packs" is plural on purpose:** 92 of the 122
+rows at the 16 GB cache ran the uncensored pack, and the 40.3 GiB gate
+maximum is the alternate pack rather than the one `serve.json` serves, whose
+gate row reads 39.98. Taking the row label literally would give a 1.8 GiB
+margin where the worst case over the packs we bench is 1.5. **The two
+highest Qwen4 gate rows and the highest Qwen4 8 GB ledger rows are the r7
+candidate build**, still in windows and not adopted; over the four gate runs
+that are not r7 the maxima are **50.1 GiB and 55.6 GiB**, and that is the
+figure the rest of this document plans against. Those four runs span three
+server binaries, so it is "not the candidate" rather than "one build"; the
+binary serving today has one Qwen4 gate run, at 49.0 and 54.3. **The 51.8
+GiB row ran the auto prefix cache**, so read it as the envelope over
+anything in the ledger rather than as production's worst case. And the 8 GB
+Inkling rows are the launch served today, which is why their gate peaks sit
+9.2 GiB below the 16 GB gate rows.
+
+Every figure in that table is **GPU in use**, and the thresholds below are
+compared against it rather than against wired plus compressed. That is
+deliberate: `UNRECLAIMABLE_PCT` bounds allocations the GPU driver tracks,
+which is what `gpu_memory` reports, while wired plus compressed is a macOS
+reading that also counts non-GPU wired pages and compressed anonymous
+memory. If Stage 1 finds the kernel accounting closer to the wider figure,
+every margin below shrinks by about 5 GiB and Inkling's clearance goes with
+it.
+
+The packs themselves are **17.5 GiB** (Inkling 2 Mini 8-bit, 18.8 GB over 13
+files) and **56.7 GiB** (Qwen4 8-bit, 60.8 GB) on disk, measured on this
+machine on 2026-12-11 with the command below. Qwen4's recipe carries the
+same pack size in `needs.disk_gb`. The resident weight total is a different
+and smaller quantity: the server reports 18.09 GB for Inkling's shards and
+39.06 GB for Qwen4's, which is what a Linux process would have to map.
 
 ```sh
 du -sk ~/.mlx-serve/models/local/Inkling-2-Mini-8bit \
@@ -313,24 +390,40 @@ du -sk ~/.mlx-serve/models/local/Inkling-2-Mini-8bit \
 	| awk '{printf "%.1f GiB\t%s\n", $1/1048576, $2}'
 ```
 
-So for Inkling most of the peak is the KV cache and the prefix cache. For
-Qwen4 the arithmetic runs the other way and the gap is worth naming. The
-51.8 GiB ledger peak is 4.9 GiB **under** the pack on disk, so either part
-of the pack is never resident or the `ioreg` reading does not count all of
-it. Part of it is accounted for. The pack carries a 0.9 GiB MTP head, and no
-launch of ours passes `--mtp`, so that head may never be resident. The rest
-is unexplained and it is on
-[the unmeasured list](#open-questions-and-the-unmeasured-list).
+For Inkling the pack is the smaller half of the peak and the KV cache and
+prefix cache make up the rest: 16.85 GiB resident against a 40.3 GiB peak.
+For Qwen4 the arithmetic runs the other way, and the gap is large enough
+that sizing anything off the pack would be wrong. **Only 36.4 GiB of the
+pack's 56.64 GiB of tensors is ever resident**, the remaining 0.02 GiB on
+disk being the tokenizer and the config files. Reading each shard's
+`safetensors` header and grouping the 2,674 tensors by name gives 54.96 GiB
+of language model, 0.85 GiB of MTP head and 0.83 GiB of vision tower,
+because the pack is a multimodal checkpoint
+(`Qwen4MoeForConditionalGeneration`, a 27-layer `vision_tower`, and
+`language_model_only: false` in its config).
 
-That gap matters in one direction. On macOS the system can drop clean
+Inkling pins down what the resident figure counts. Its four model shards sum
+to 18,094,487,957 bytes, and `switch.served.bytes_resident` is that number
+exactly, so the figure is every shard tensor the server mapped, Inkling's
+own vision tensors included, with only the separate MTP file left out. Apply
+that accounting to Qwen4 and its twelve non-MTP shards, 55.79 GiB, should be
+resident where 36.37 is: **19.4 GiB unexplained**. Nor is the MTP head the
+missing piece, as an earlier reading of this gap supposed, because Qwen4's
+gate rows record `switch.served.mtp_loaded: true` where Inkling's record
+false. The residue is on
+[the unmeasured list](#open-questions-and-the-unmeasured-list). Until it is
+explained, size the Linux process from the resident figure, 36.4 GiB, and
+treat the 56.7 GiB pack as a disk requirement only.
+
+The macOS peaks matter in one direction. On macOS the system can drop clean
 file-backed pages, and on the Asahi stack the GPU's backing is pinned and
 cannot be dropped. So read every macOS peak in this document as a **floor**
 for the Linux figure rather than an estimate of it (inferred).
 
 Put those peaks against the ceilings and the picture is sharp. Each model
 wants more GPU memory than the per-client unreclaimable ceiling of about
-31.4 GiB. Inkling at production's 8 GB prefix cache, 40.1 GiB, sits under
-the device-wide 42.1 GiB and over the per-client 31.4 GiB. Qwen4's 48.8 GiB
+31.2 GiB. Inkling at production's 8 GB prefix cache, 40.3 GiB, sits under
+the device-wide 41.8 GiB and over the per-client 31.2 GiB. Qwen4's 50.1 GiB
 is over both.
 
 So whether Inkling serves at all on Linux turns on one unmeasured fact,
@@ -340,33 +433,49 @@ nothing at the defaults), and the call sites that choose between them are
 not in the sources read for this plan. Answering that is the first Stage 0
 item, because it decides everything after it.
 
-### Three measured facts move the ceiling, and one of them is a lever
+### What one process actually gets, and what lifts it
 
-The driver's percentages are not the whole story, and three published
-numbers from this machine class change the arithmetic in our favour:
+The driver's percentages are not the whole story. Three published numbers
+from this machine class set the arithmetic, and an earlier draft of this
+document misread two of them.
 
 | Fact | Consequence |
 |---|---|
-| One Vulkan process on these laptops maps only about **60 GB** | a hard per-process ceiling well below the 64 GB of installed memory, and it binds on the **sum** of everything that process holds at one instant: the loaded pack, its KV cache and its prefix cache |
-| The Omarchy graphics driver defaults a program to **90% of memory**, and `HK_SYSMEM` set to a byte size lifts that | so about **57 GB** is what one process gets without asking, which is more than the 42.1 GiB device-wide figure the kernel percentages imply, and the author's own fit calculations are done on that basis |
+| Honeykrisp's default Vulkan heap is **50% of `MemTotal`**, and it fails every allocation past it | about **31.2 GiB** here. That is what a stock install gives a process, and it is below both of our packs' measured peaks |
+| An MLX process raises its own heap to `max(50% of MemTotal, MemTotal - 16 GiB)`, clamped to 62 GiB for the GPU virtual-address window and clamped again to the kernel's per-client limit | about **46.4 GiB** from the formula, but **31.2 GiB** in practice, because the per-client default is 50% of RAM and the driver refuses past it |
 | Host-RAM PLE offload cut GPU memory for Qwen4-35B-A3B on this exact machine class from **over 33 GB to 21.7 GB** | a real lever that does not exist on our macOS side, and the single largest memory saving available on Linux |
 
-**The 57 GB default and the 60 GB map are one pair, and they need converting
-before anything is compared against them.** 57 GB is the default budget,
-which `HK_SYSMEM` or `BRL_SYSMEM` raises. 60 GB is the map ceiling, which
-nothing raises. Both reach us in decimal GB, and every peak measured on this
-machine is in GiB, so the comparison takes one conversion. The default budget
-is about **53.1 GiB** and the map ceiling about **55.9 GiB**. Read the two
-published figures as binary instead and they become 57 GiB and 60 GiB, which
-is 3 to 4 GiB more room. That difference is larger than Qwen4's headroom, so
-the reading decides the answer. Stage 1 measures the real numbers on the box.
-Until it does, this document uses the conservative decimal reading, and it
-names the two figures the same way everywhere.
+**Two figures an earlier draft treated as ceilings are not ceilings.** The
+"90% of memory, so roughly 57 GB" pair comes from a published method page,
+and the backend's own documentation contradicts it. The default is 50%, not
+90%, and `HK_SYSMEM` is one of two things needed to lift it rather than a
+convenience. The "about 60 GB that one Vulkan process maps" is not a measured
+map at all. It is
+[omacom/omarchy-local-ai#230](https://github.com/omacom/omarchy-local-ai/pull/230)'s
+fallback constant for older kernels that have no `gpu_memory` sysfs node,
+"capped at 60 GiB to stay inside AGX VA limits when injecting `HK_SYSMEM`",
+and it was used on a 96 GB machine. The real figure is the per-process GPU
+virtual-address window of about **64 GiB**, measured at 63 GiB committed
+before a mapping failed, which is why the heap clamps to 62 GiB.
 
-The author's own fit page carries the clinching datapoint for the format
-question: a **27B dense model at 8-bit fits on Omarchy to about 190,000
-tokens**, and in MXFP8 to about 207,000. So an 8-bit pack holding a large
-context on Omarchy is a measured fact, not a hope.
+**Raising the budget takes two separate changes, and either one alone does
+nothing.** `aurora.client_mem_limit_pct` on the kernel command line, because
+the per-client limit is a boot parameter. And `HK_SYSMEM` in bytes, or a
+`drirc` `heap_memory_percent`, for the Mesa heap. A tester on
+[#49](https://github.com/omacom/omarchy-local-ai/pull/49) hit exactly that on
+a 32 GB machine: `aurora.mem_limit_pct=75` alone left each process at 50%,
+and only adding `aurora.client_mem_limit_pct` and `HK_SYSMEM` let the model
+run. With both set the practical ceiling is about **62 GiB**.
+
+The author's fit page is weaker evidence than an earlier draft made it. A 27B
+dense model at 8-bit is listed as fitting to about 190,000 tokens and in
+MXFP8 to about 207,000, but the page defines those as budget-calculator
+output, "weights + KV cache + workspace, from the same budget code the serve
+CLI uses", on models tagged untested, which it defines as "a memory fit but
+no qualified generation run yet". Its M1 Max section reads "No published
+numbers for this chip yet". The directly comparable row runs the other way:
+an 8-bit 35B-A3B reads **"Too big"** on MLX and Omarchy Linux on this machine
+class, against "Fits, full 262k context" on macOS.
 
 ### One model is resident at a time, and that is what has to fit
 
@@ -386,37 +495,58 @@ and memory allows one, so a request for the other model unloads the loaded
 one and loads the one it asked for. The two models share a budget by taking
 turns in it, not by occupying it together.
 
-So the Linux question is not whether two packs fit. It is whether one pack
-fits, with its KV cache and its prefix cache, inside the per-process
-ceiling. Against the conservative 53.1 GiB default budget, using the peaks
-measured on this machine:
+So the Linux question is not whether two packs fit. It is whether **one** pack
+fits, with its KV cache and its prefix cache, inside the per-process budget.
+Four thresholds matter, and which one applies is a configuration choice
+rather than a property of the machine. Every row below is at 262,144 tokens
+with 8-bit KV.
 
-| Loaded model, as served | Peak GPU in use | Under the 53.1 GiB default budget by |
-|---|---|---|
-| Inkling 2 Mini 8-bit, 8 GB prefix cache, speed panel | 40.1 GiB | 13.0 GiB |
-| Inkling 2 Mini 8-bit, 16 GB prefix cache, `gates` | 49.5 GiB | 3.6 GiB |
-| Qwen4-35B-A3B 8-bit, 8 GB prefix cache, `gates` | 48.8 GiB | 4.3 GiB |
-| Qwen4-35B-A3B 8-bit, as served, ledger peak over any step | 51.8 GiB | 1.3 GiB |
+| Loaded model, as served | Peak GPU in use | Stock, 31.2 GiB | Device-wide 67%, 41.8 GiB | Per-client raised, 46.4 GiB | Both knobs set, 62 GiB |
+|---|---|---|---|---|---|
+| Inkling 2 Mini 8-bit, 8 GB prefix cache, speed panel | 40.1 GiB | over by 8.9 | **1.7 under** | 6.3 under | 21.9 under |
+| Inkling 2 Mini 8-bit, 8 GB prefix cache, `gates` | 40.3 GiB | over by 9.1 | **1.5 under** | 6.1 under | 21.7 under |
+| Inkling 2 Mini 8-bit, 16 GB prefix cache, speed panel | 42.8 GiB | over by 11.6 | over by 1.0 | 3.6 under | 19.2 under |
+| Inkling 2 Mini 8-bit, 16 GB prefix cache, `gates` | 49.5 GiB | over by 18.3 | over by 7.7 | over by 3.1 | 12.5 under |
+| Qwen4-35B-A3B 8-bit, 8 GB prefix cache, `gates`, not the r7 candidate | 50.1 GiB | over by 18.9 | over by 8.3 | over by 3.7 | 11.9 under |
+| Qwen4-35B-A3B 8-bit, envelope over any launch in the ledger | 51.8 GiB | over by 20.6 | over by 10.0 | over by 5.4 | 10.2 under |
 
-Every row is at 262,144 tokens with 8-bit KV. So both models fit, one at a
-time, at the full served context. Inkling fits with room. Qwen4's worst
-recorded step leaves 1.3 GiB, which is 2.4% of the budget, and that is the
-real memory finding of this plan. Qwen4 has a headroom problem rather than a
-fit problem.
+Read down the columns and the finding is sharp.
 
-Three things make that headroom tighter than it reads. The macOS peak is a
-floor for the Linux figure, because Linux cannot drop the pages macOS can.
-Inkling's `gates` peak at production's 8 GB prefix cache is still
-unmeasured, and the one gate figure we have is at 16 GB. And the budget
-itself is an inference until `MemTotal` and the ceilings are read on the box.
+**Nothing we serve runs on a stock Omarchy install.** Not one launch, not
+even Inkling at production's prefix cache, fits the 31.2 GiB a default heap
+gives. That is the most important memory fact in this plan, and it replaces
+both the old "both models cannot fit" claim and the interim reading that said
+both fit with room to spare.
 
-Two of the three levers need no new pack. `HK_SYSMEM` or `BRL_SYSMEM` lifts
-the 90% default toward the map ceiling, which is worth about 2.8 GiB.
-Host-RAM PLE offload cut Qwen4's GPU memory from over 33 GB to 21.7 GB on
-this machine class, which is far more than the gap and is the largest memory
-lever on Linux. The third lever is a smaller pack, and
-[the format strategy](#model-format-strategy) says what it costs in work and
-in accuracy.
+**With both knobs set, every launch fits, one model at a time, with 10 GiB or
+more spare.** So the memory problem is configuration, not capacity. A Linux
+install needs `aurora.client_mem_limit_pct` on the kernel command line and
+`HK_SYSMEM` in bytes, and with those the 62 GiB practical ceiling clears our
+worst recorded step by 10.2 GiB.
+
+**The threshold in between is the one to watch, because it is not a knob.**
+The device-wide 67% unreclaimable ceiling, 41.8 GiB, binds wherever user VMs
+have no idle reclaim, and in that case only Inkling at production's 8 GB
+prefix cache clears it, by 1.7 GiB on the speed panel and 1.5 GiB on the
+gates. That margin is thin enough to be a design constraint rather than a
+comfort: the same model at the 16 GB prefix cache we used to serve is over
+the line by 1.0 GiB, so production's move to 8 GB is what puts Inkling
+inside this ceiling at all. So Stage 1 reads whether `IDLE_VM_RECLAIM` is
+present before anything above is safe to rely on. If it is absent, Qwen4
+does not serve on this machine at 8-bit whatever else is set.
+
+Two caveats on the peaks themselves. They are macOS figures, and macOS can
+drop clean file-backed pages where Linux pins its GPU backing, so each is a
+floor for the Linux number rather than an estimate of it. And the author's own
+fit page puts an 8-bit 35B-A3B at "Too big" on this machine class. That is
+budget-calculator output rather than a run, but it points the same way as the
+41.8 GiB column.
+
+PLE offload is the largest lever and it now matters more rather than less. It
+cut Qwen4's GPU memory from over 33 GB to 21.7 GB on this machine class,
+which would bring Qwen4 under the device-wide ceiling with room to spare, and
+[the format strategy](#model-format-strategy) says what a smaller pack costs
+in work and in accuracy.
 
 ### What a switch costs, and what Linux has to prove about it
 
@@ -440,9 +570,10 @@ without the server being killed for memory. On the Asahi stack the GPU's
 backing is pinned shmem, Vulkan allocators commonly keep freed device memory
 in a pool of their own, and a process's map does not have to shrink when the
 driver's accounting does. If a freed pool is retained, the second switch has
-to find another 50 GiB inside a map that still holds the first model's, and a
-60 GB map has room for exactly one of our packs. Fragmentation inside the map
-can fail a switch even when the totals look fine. A retained pool is also
+to find another 50 GiB inside a map that still holds the first model's, and
+the 62 GiB practical ceiling has room for exactly one of our packs.
+Fragmentation inside the map can fail a switch even when the totals look
+fine. A retained pool is also
 charged to `RssShmem`, which is what makes it the memory-accounting problem
 the next paragraph describes.
 
@@ -451,7 +582,7 @@ unloads a pack only when a request names a different one. So the test needs
 two packs, and Stage 1 has one model. Run it in Stage 1 on two Inkling packs,
 which measures whether an unload returns memory at all. Repeat it in Stage 2
 with Qwen4 in the loop, which is the case that has to free 50 GiB and then
-allocate 50 GiB inside a 60 GB map.
+allocate 50 GiB inside a 62 GiB ceiling.
 
 The procedure is the same both times. Load one pack, switch to the other,
 switch back, and repeat for 10 cycles. After each step read the driver's
@@ -481,25 +612,37 @@ refuses before the kernel starts killing.
 ### The macOS baseline
 
 What this machine does today, from the two ledgers under the results home.
-Each figure is the median over every unflagged row that records the metric,
-across builds, so it describes the machine rather than one launch. The
-counts say how many rows each median is over, which is a full scan of both
-ledgers, not a sample.
+Every figure is the median over the unflagged rows **at the launch served
+today**: 262,144 context, 8-bit KV, an 8 GB prefix cache, every pack served
+at that launch, as of 2026-12-11. One stated method for both models, because
+an earlier draft of this table mixed two: Inkling's figures came from 22
+rows named `control`, which all ran a different pack at a 16 GB prefix cache
+on builds back to 2026-11-28, while Qwen4's came from its whole ledger. That
+understated Inkling's prefill by 16%.
 
 | Model | Metric | Rows | Median | Best row |
 |---|---|---|---|---|
-| Inkling 2 Mini 8-bit | `greedy` decode, tok/s | 22 | 53.5 | 55.9 |
-| Inkling 2 Mini 8-bit | `thinkdef` decode, tok/s | 11 | 57.7 | 60.2 |
-| Inkling 2 Mini 8-bit | `p3k` prefill, tok/s | 22 | 473 | 554 |
-| Inkling 2 Mini 8-bit | `p30k` prefill, tok/s | 22 | 415 | 482 |
-| Qwen4-35B-A3B 8-bit | `greedy` decode, tok/s | 62 | 60.0 | 70.4 |
-| Qwen4-35B-A3B 8-bit | `thinkdef` decode, tok/s | 72 | 57.1 | 68.8 |
-| Qwen4-35B-A3B 8-bit | `p3k` prefill, tok/s | 77 | 719 | 783 |
-| Qwen4-35B-A3B 8-bit | `p30k` prefill, tok/s | 77 | 564 | 603 |
+| Inkling 2 Mini 8-bit | `greedy` decode, tok/s | 27 | 54.9 | 58.5 |
+| Inkling 2 Mini 8-bit | `thinkdef` decode, tok/s | 27 | 57.4 | 59.2 |
+| Inkling 2 Mini 8-bit | `p3k` prefill, tok/s | 27 | 552 | 563 |
+| Inkling 2 Mini 8-bit | `p30k` prefill, tok/s | 27 | 481 | 490 |
+| Qwen4-35B-A3B 8-bit | `greedy` decode, tok/s | 29 | 60.4 | 70.4 |
+| Qwen4-35B-A3B 8-bit | `thinkdef` decode, tok/s | 31 | 57.4 | 68.8 |
+| Qwen4-35B-A3B 8-bit | `p3k` prefill, tok/s | 33 | 718 | 727 |
+| Qwen4-35B-A3B 8-bit | `p30k` prefill, tok/s | 33 | 555 | 571 |
 
-Inkling's rows are control rows at the full 262,144 context only, so there
-are fewer of them. Both models serve 262,144 tokens with 8-bit KV and an
-8 GB prefix cache.
+Three readings of that table need a label. **The best rows are mostly not
+the launch we serve.** Qwen4's 70.4 greedy and 68.8 thinkdef and Inkling's
+59.2 thinkdef are all the r7 candidate build, which is still in windows; over
+the rows on the binary `serve.json` pins, Qwen4's best greedy is 61.7 over 15
+rows. Inkling's 58.5 greedy best is the alternate pack, and the best on the
+pack `serve.json` serves is 58.2. **"Every pack" pools four packs where
+`serve.json` lists two**, which is the direction production is moving rather
+than what it serves today; over the served packs alone the Inkling medians
+read 54.8 / 57.4 / 552 / 481 over 22 rows and Qwen4's 60.5 / 57.4 / 720 /
+558. And Inkling's prefill medians put its first token at 38,473 tokens after
+**80 s**, not the 93 s the old 415 median implied. The counts move while the
+benchmark queue runs; these are as of 18:00 on 2026-12-11.
 
 ### What has been measured on Linux
 
@@ -515,31 +658,35 @@ single runs.
 | Qwen3.5-9B-4bit, ctx 2048 | M1 Max 16-inch | the same | 57.74 against 57.05, so 101.2% | 378.80 against 388.44, so 97.5% | 2026-11-27 | strong, same method. The one prefill cell where Linux loses |
 | the same four cells, with the `apple_pmp` kernel | M1 Max 16-inch | the same | 102.5% to 110.9% of macOS | | 2026-12-01 | strong. A three-boot A-B-A reversal on one build |
 | Qwen3-4B-4bit, ctx 512 | M1 Max 16-inch | the decode leaderboard's row | 74.15 against 105.16, so 70.5% | | 2026-11-24 | measured, and the file itself says the drift receipts supersede it |
-| Inkling-2-Mini-4bit, plain greedy | M1 Max 16-inch | omarchy-mlx | 53.9 to 54.7 (18.274 to 18.542 ms a token) | | 2026-12-10 | strong. 4 processes, 3 prompts, 3 rounds of 64 tokens each, medians with ranges, after cooling to 80 C |
+| Inkling-2-Mini-4bit, plain greedy | M1 Max 16-inch | omarchy-mlx plus patched mlx-lm | candidate arm 54.3 to 54.9 (18.200 to 18.428 ms a token), the other arm 52.7 to 54.5 | | 2026-12-10 | strong. 14 processes a prompt, the first six in the order d, e, m, m, e, d, 3 prompts, 3 rounds of 64 tokens each, medians with ranges, after cooling to 80 C. **966 dispatches a token on the candidate arm and 1,006 on the control**, which is why a single figure from this receipt is always one arm |
 | Inkling-2-Mini-4bit, plain greedy | M1 Max 16-inch | omarchy-mlx, before the kernel work | 5.35 | 47.8 | 2026-12-01 | strong. Decode step median held within 1.7% over three prompts |
 | Qwen4-35B-A3B-oQ4e, 4-bit group 64 | M1 Max 16-inch | omarchy-mlx | 21.12 then 22.63 | | 2026-12-06 | strong. Medians of interleaved arms, token-identical output, no faults |
-| Qwen4-35B-A3B oQ4e-mtp, 4-bit | M1 Max 16-inch, 64 GB | omarchy-mlx on Borealis | **24.41** | | 2026-12-04 | measured, no repeat count or variance given. The newest published figure for this model on this chip, and the one to plan against. Host-RAM PLE offload on the same run cut GPU memory from over 33 GB to 21.7 GB |
+| Qwen4-35B-A3B oQ4e-mtp, 4-bit | M1 Max 16-inch, 64 GB | omarchy-mlx plus mlx-lm on Borealis | **24.41** | | 2026-12-04 | measured, no repeat count or variance given. The **highest** published figure for this model on this chip, not the newest: the 2026-12-06 receipt above is newer and better controlled. Host-RAM PLE offload on the same run cut GPU memory from over 33 GB to 21.7 GB |
 | Qwen4-35B-A3B-oQ4e, 4-bit | M1 Ultra | omarchy-mlx | 13.30 then 14.14 plain, 30.61 with unmerged patches | | 2026-12-05 | measured, different chip |
 | Qwen3.6-35B-A3B, 4-bit MoE, 3B active | M1 Max | omarchy-mlx | 13.62 | 116.37 | 2026-10-10 | weak. The mean of two runs, started at load averages of 1.11 and 0.98 against a target below 0.5, and before the December kernel work |
 | Qwen3-4B-Instruct-2507-4bit | M1 Max | mlx-serve on Vulkan against mlx-lm | 57.4 against 68.4, so 83.9% | 96.9 against 102.9 | 2026-10-07 | weak. One prompt, 64 tokens, no repeats. The control is good, the sampling is not |
 | 7B 4-bit | M1 Max | mlx-serve at the Linux port | about 5.7 | | 2026-09-19 | the port's own baseline, before any kernel work. The oldest figure here and the most likely to be stale |
 | Qwen4-35B-A3B UD-Q3_K_XL | M1 Max 64 GB | llama.cpp Vulkan | about 30 | 179 at 31.7K, first token after 177 s | 2026-12-09 | the fallback's floor, measured for this plan's purposes |
-| Qwen4-35B-A3B | M2 Max 96 GB | ds4 Vulkan | 47.9 | 680 at 31.7K, first token after 46.6 s | | measured, different chip |
-| 2B to 9B, 4-bit, 17 matched pairs | M1 Max 16-inch | omarchy-mlx against macOS | geomean **53%** of macOS, range 48 to 57 | geomean **76%**, range 68 to 80 | 2026-11-06 | strong for its date. Medians of 3, same machines both sides. **Omarchy won 0 of the 17 decode pairs.** Nothing above 9B was measured, and see the two epochs below |
-| the same four 4-bit cells, with the PMP bit | M1 Max 16-inch | omarchy-mlx v0.7.36 | **+25 to +29%** over plain Linux | +7.5 to +11.5% | 2026-11-03 | strong. 3 control and 2 treatment processes alternated, spread under 1%. Lifts the read roof from 241.2 to 368.2 GB/s against macOS Metal's 361. **Proposed, not merged** |
+| Qwen4-35B-A3B-DS4 Q4K-Q8-PLE4 | M2 Max 96 GB | ds4 on Vulkan | 47.9 short, **44.5 at 31.7K** | 680 at 31.7K, first token after 46.6 s | 2026-12-08 | measured, different chip. ctx 65,536, peak GPU 25 GiB, vision on, taken inside a hardened container. The fastest published non-MLX Qwen4 path on Apple Silicon Linux |
+| 2B to 9B, 4-bit, 17 matched pairs | M1 Max 16-inch | omarchy-mlx against macOS | geomean **53%** of macOS, range 48 to 57 | geomean **76%**, range 68 to 80 | 2026-11-06 | strong for its date. Medians of 3, same machines both sides. **Omarchy won 0 of the 17 decode pairs.** Nothing above 9B was measured, and see the two epochs below. **Source not located on 2026-12-11**, so do not build an argument on it until someone re-sources it |
+| the same four 4-bit cells, with the PMP memory vote | M1 Max 16-inch | omarchy-mlx v0.7.36 | **+25 to +29%** over plain Linux | +7.5 to +11.5% | 2026-11-03 | strong for its date. 3 control and 2 treatment processes alternated, spread under 1%. Read roof 241.2 to 368.2 GB/s against macOS Metal's 361. **Superseded:** the project's own later A-B-A on `apple_pmp` reads +9.4 to +10.6% |
+| the `apple_pmp` vote, on against off | M1 Max 16-inch | omarchy-mlx, Mesa `53ad9af196f5` | **+9.4 to +10.6%** | | December | strong, and the figure to plan against. 5 pairs, 25 runs, identical greedy SHA-256, verified in a three-boot A-B-A reversal. **Merged**, so December figures may already include it |
 | Qwen3.8-35B-A3B-Distill Q4_K_M | M1 Max 16-inch, 64 GB | llama.cpp Vulkan | 31 at 8K, 24 at 32,768 | 231 at 8K, 196 at 32,768 | 2026-10-27 page | measured, and the page says most of its rows are over 30 days stale. This is the fallback's published figure, close to the 30 measured for this plan |
 | Qwen3.6-35B-A3B, 4-bit | M2 Max 96 GB | omarchy-mlx | 21 at both 512 and 2048 | 222 and 229 | 2026-11-06 | measured, median of 3, different chip. The closest same-class 35B MoE datapoint |
 | Qwen3.5-9B-4bit, long context | M1 Max 16-inch | omarchy-mlx | | first token after **223.95 s** at 16,383 tokens, 54.26 s at 4,095, 13.82 s at 1,023 | 2026-12-08 | measured, median of 3 rotated. The most important row in this table for us, and the worst |
 
-**The two epochs, and why no single ratio is the answer.** Two of those rows
-disagree by a factor of two on the same chip. In November a 4-bit 4B model at
-512 tokens of context measured 54 against macOS's 105, and three weeks later
-the same model on the same machine measured 100.69 against 104.53. Nothing
-about the hardware changed. Targeted kernel work happened.
+**The two epochs, and why no single ratio is the answer.** The same chip
+reads very differently three weeks apart. In early November a 2B 4-bit model
+at 512 tokens measured **96 tok/s on Linux against 184 on macOS**, which is
+52%. Three weeks later a 4B 4-bit model at the same context measured **98.51
+against 104.53**, which is 94%, in the matched parity card. Nothing about the
+hardware changed. Targeted kernel work happened. An earlier draft of this
+section wrote those as "54 against 105" and "100.69 against 104.53"; the
+first figure is not in any source I could find, and 100.69 is the candidate
+arm of a Linux-only kernel A/B with no macOS arm at all.
 
-So neither number is the prediction. The 53% geomean is what an
-**un-optimised** model gets, and it is a broad, carefully matched result
-across 17 pairs. Parity is what a model gets **after** someone has cut its
+So neither number is the prediction. The low end is what an **un-optimised**
+model gets. Parity is what a model gets **after** someone has cut its
 dispatch count, and so far that has happened for a handful of small dense
 models and for Inkling. The author says plainly not to average the two, and
 this plan does not. What decides which end of that range our models land at
@@ -555,18 +702,31 @@ last 288 submissions of a run. Decode time per token is the dispatch count
 times about 18 microseconds of GPU time per dispatch.
 
 The dispatch count is a property of the build, and the December work was
-spent cutting it. Dated counts for Inkling: 1,181 on 2026-12-07, 1,014 to
-1,110 on 2026-12-09, and 1,094 to 1,142 on 2026-12-10. At 18 microseconds
-each, 1,142 dispatches is 20.6 ms a token, or 48.6 tok/s, against the 18.27
-to 18.54 ms a token measured on 2026-12-10. The model and the measurement
-agree inside about 12%, which is as good as this kind of arithmetic gets,
-and it explains the trajectory from 5.35 tok/s to about 54 in nine days. The
-work removed dispatches, not bandwidth.
+spent cutting it. Dated counts for Inkling: 1,181 on 2026-12-07 and 1,014 to
+1,110 on 2026-12-09, neither of which I could trace to a receipt, then
+**966 and 1,006 across the two arms of the 2026-12-10 receipt** and **966 on
+both arms on 2026-12-11**. At 18 microseconds each, 966 dispatches is 17.4
+ms a token, or 57 tok/s. The 966-dispatch arm's own 18 process medians run
+18.200 to 18.428 ms, median 18.343, so the model is **about 5% low** against
+the arm whose dispatches it counts. Two earlier drafts put the count at 1,094
+to 1,142 with a 12% agreement, then at 1,006 with 2%, against a "18.27 to
+18.54 ms" range that is in no receipt I could find; both were reading one arm
+of a two-arm measurement.
 
-That matters for predicting a model we have not run. Linux decode improves
-by cutting kernel launches per token, so it scales with a model's kernel
-count rather than with how many bytes it reads. A model whose kernels have
-not been fused yet gets the un-optimised number, whatever its size.
+**The constant does not hold across the trajectory, and that is the part
+this plan has to be careful with.** At 1,418 dispatches a token on
+2026-12-01 the same arithmetic predicts 25.5 ms and about 39 tok/s, and 19
+to 20 was measured. So per-dispatch cost fell as well as dispatch count, and
+dispatch count alone predicts decode **within one build's kernel generation,
+not across them**.
+
+That bounds what this says about a model we have not run. Linux decode
+improves by cutting kernel launches per token, so it scales with a model's
+kernel count rather than with how many bytes it reads, and a model whose
+kernels have not been fused yet gets the un-optimised number whatever its
+size. But the 2x miss in the middle of the trajectory means the ratio cannot
+be carried to an unmeasured model as an estimate. It is a direction, not a
+number.
 
 The same arithmetic explains why the September port figure should not be
 quoted today. A 7B 4-bit pack is about 4 GB, so at this machine's 400 GB/s
@@ -585,7 +745,7 @@ wants to use them, they need their own citation first.
 
 ### Inkling 2 Mini: parity is plausible and unproven
 
-Our macOS 8-bit greedy decode is 53.5 tok/s median and 55.9 at best.
+Our macOS 8-bit greedy decode is 54.9 tok/s median and 58.5 at best.
 omarchy-mlx's Inkling 4-bit on Linux is 53.9 to 54.7. Those numbers are the
 same size, and that is all that can be said, because they are not a
 comparison: different quantization, different serving code, different
@@ -606,64 +766,85 @@ records mlx-serve serving `Inkling-2-Mini-4bit` on **Metal** at 43.0 tok/s
 about 54 beats macOS 4-bit on mlx-serve at 43. Four setups, four numbers, no
 controlled pair among them.
 
-There is also a reason our own pack cannot simply be dropped onto Linux and
-timed. Inkling's 8-bit affine experts miss the fast gather path, which is
-4-bit only, so our pack would run its MoE layers on the scalar kernel. The
-comparison that matters is therefore between two different packs, and
-[the format strategy](#the-accuracy-rule-and-the-fast-path-pull-against-each-other)
-says what that costs.
+Our own Inkling pack, by contrast, can be dropped onto Linux as it is. Its
+routed experts are not affine 8-bit: they keep the release's own bytes,
+NVFP4 in layers 0-19 and MXFP8 in layers 20-23, and only the dense and
+attention weights are 8-bit affine
+(`README.md:51` of the Inkling model repo). omarchy-mlx has dedicated gather
+shaders for both formats and already dispatches them for Inkling decode, so
+the scalar-kernel problem is Qwen4's, not Inkling's. That removes the pack
+mismatch this section used to describe.
 
-Expect Inkling decode on Linux somewhere between 45 and 55 tok/s on a 4-bit
-or native-format pack, which is 0.85 to 1.0 times our macOS 8-bit figure.
-Treat any tighter claim as unmeasured until our own A/B runs. Note that this
-is the optimistic end of the platform's range precisely because Inkling is
-the one model whose kernels got attention. The broad 2026-11-06 result across
-17 matched pairs, geomean 53% of macOS with Omarchy winning none of them, is
-what a model looks like before that work.
+**Inkling decode for mlx-serve on Linux is unmeasured, and that is the
+sentence this section used to get wrong.** Every strong Linux figure above
+came from `mlx-lm` carrying omarchy-mlx's patch series, not from mlx-serve.
+The 53.9 to 54.7 tok/s receipt names "mlx-lm 0.32.0 with the fix tree's patch
+series", the 21.12 to 22.63 Qwen4 receipt names unpatched `mlx_lm`, and the
+parity card runs mlx-lm on both sides. The Inkling dispatch cutting itself
+lives in paired kernels and `patches/mlx-lm-inkling2-*.patch`. Meanwhile
+mlx-serve on Vulkan runs generic MLX ops with no custom kernels
+([ddalcu/mlx-serve#820](https://github.com/ddalcu/mlx-serve/pull/820)), and
+the only two mlx-serve-on-Vulkan datapoints anywhere are 83.9% of mlx-lm on a
+4B from one prompt, and 5.7 tok/s at the port. So the engine and the backend
+have never been separated in published evidence. Stage 1 adds an arm that
+runs patched mlx-lm on omarchy-mlx on the same pack, so our A/B measures the
+backend rather than the engine.
 
-Prefill is the more interesting half:
-every strong parity cell has Linux prefill ahead of macOS, by 11% to 33% on
-the three cells it wins, because cooperative matrix exists on Vulkan here
-and not in MLX's Metal path.
+One caveat on the figure this section used to lean on. The broad 2026-11-06
+result, 17 matched pairs at a geomean 53% of macOS with Omarchy winning none,
+is in the table above but **its source was not located on 2026-12-11**. Do
+not build an argument on it until someone re-sources it.
+
+Prefill is the more interesting half. Three of the four strong parity cells
+have Linux prefill ahead of macOS, by 11% to 33%, and the fourth loses by
+2.5%. Cooperative matrix is the likely reason, and omarchy-mlx measures its
+quantized coopmat prefill kernels at 1.17 to 1.89 times on a base M1, but no
+source attributes these particular cells to it (inferred).
 
 ### Qwen4-35B-A3B: a real number, and it is not close
 
 Qwen4 at 4-bit has been measured on this exact chip, three times in a
-fortnight: 21.12 then 22.63 tok/s on 2026-12-06 from interleaved arms with
-token-identical output, and **24.41 tok/s** on 2026-12-04 in the model's
-day-zero write-up, which is the newest published figure and the one to plan
-against. Against our macOS 8-bit median of 60.0 tok/s that is 0.41 times,
-and against the 70.4 best row it is 0.35. The llama.cpp Vulkan fallback, at
-about 30 tok/s measured for this plan and 31 published at 8K context, is
-still faster than the MLX path today.
+fortnight. The figure to plan against is **22.63 tok/s**, from the
+2026-12-06 receipt's interleaved ABBA arms with token-identical output, which
+is both the newest reading and the best controlled. The 24.41 tok/s in the
+model's 2026-12-04 day-zero write-up is higher but older, with no repeat
+count or variance given, and an earlier draft of this document called it the
+newest. Against our macOS 8-bit median of 60.4 tok/s, 22.63 is 0.37 times,
+and against the 61.7 best row on the build we serve it is 0.37. The
+llama.cpp Vulkan fallback, at about 30 tok/s measured for this plan and 31
+published at 8K context, is still faster than the MLX path today.
 
 For scale, the same author's closest same-class datapoint is a 35B-A3B at
 4-bit on an M2 Max reaching 21 tok/s at both 512 and 2048 tokens of context,
 so 24 on an M1 Max is in line with the family rather than an outlier either
 way.
 
-Our 8-bit pack is not the Linux pack, and the reason is the kernel rather
-than the memory. Affine 8-bit misses the fast gather path, so the MoE experts
-fall to the scalar kernel. On memory the pack is tight rather than excluded.
-It is 56.7 GiB on disk, its worst measured step on this machine peaks at
-51.8 GiB, and only one model is resident at a time, so it fits the 53.1 GiB
-default budget with 1.3 GiB to spare and the Linux figure can only be
-higher. A 27B at 8-bit is published as fitting to about 190,000 tokens of
-context. The 4-bit pack that was measured is 35.22 GB on disk, which is 32.8
-GiB, and nobody has published what it needs resident, so what a 4-bit pack
-leaves for a 262,144-token KV cache is unmeasured too. Headroom is the open
-question at both widths, and
+Our 8-bit pack is not the Linux pack, and it fails on both counts rather than
+one. Its affine 8-bit experts miss the fast gather path, so they would run on
+the scalar kernel. On memory it is 56.7 GiB on disk, only 36.4 GiB of
+which is ever resident, and its gates peak at the launch we serve is 50.1
+GiB. That clears the 62 GiB ceiling two configuration changes buy, and
+clears nothing below it: it is over the 41.8 GiB device-wide unreclaimable
+ceiling by **8.3 GiB**, 10.0 GiB at its worst recorded step, and that
+ceiling is not a knob. The 4-bit pack that was measured is 35.22 GB on disk, which is
+32.8 GiB, and nobody has published what it needs resident, so what a 4-bit
+pack leaves for a 262,144-token KV cache is unmeasured. Qwen4's memory
+question is therefore live at both widths, and
 [the memory section](#one-model-is-resident-at-a-time-and-that-is-what-has-to-fit)
 says which levers close it.
 
 The llama.cpp fallback is also worse than it looks on Linux, and this is
-easy to get wrong. mlx-serve's Linux graph links llama.cpp's **CUDA**
-release, and the Linux build serves "MLX safetensors only". So GGUF cannot
-be served through mlx-serve on Apple Silicon Linux at all. Falling back to
-llama.cpp there means a **second server process** with its own weights and
-its own memory, on a machine that is already at its memory ceiling, and it
-gives up the single-process design where one request's `model` field picks
-the model. The fallback is not a flag. It is a different architecture.
+easy to get wrong. The Linux graph does embed both engines: in the pinned
+tree `build/linux.zig` sets `llama_engine = true` and `ds4_engine =
+!windows`. What it links them against is the point. The link step expects
+`lib/ds4-linux/libds4.so` and `lib/llama/lib/libllama.so`, built by
+`scripts/build-ds4-linux.sh` and `scripts/fetch-llama.sh`, which are the
+**CUDA** backends. There is no Vulkan llama.cpp inside mlx-serve, so neither
+embedded engine runs on Apple Silicon Linux. Falling back to llama.cpp there
+means a **second server process** with its own weights and its own memory,
+on a machine that is already at its memory ceiling, and it gives up the
+single-process design where one request's `model` field picks the model. The
+fallback is not a flag. It is a different architecture.
 
 So Qwen4 on Linux is a project, not a port. The honest expectation is 20 to
 25 tok/s on the measured 4-bit path today, against 60 on macOS, with the
@@ -676,33 +857,52 @@ most, because pi sends long prompts.
 
 | Reading | macOS, measured here | Linux, published |
 |---|---|---|
-| Qwen4 prefill at about 33K tokens | 564 tok/s median, so a first token after about 59 s | llama.cpp Vulkan 179 tok/s, so 177 s. ds4 on an M2 Max 680 tok/s, so 46.6 s. No omarchy-mlx figure at any length |
-| Inkling prefill at about 38K tokens | 415 tok/s median | none |
-| Anything above 100K tokens | the gates run the full 262,144 | nothing. The deepest published omarchy-mlx context is 32,768, and that is a pass-or-fail qualification, not a throughput figure |
+| Qwen4 prefill at 33,418 tokens | 555 tok/s median over 33 rows at the served launch, so a first token after about 60 s | llama.cpp Vulkan 179 tok/s, so 177 s. ds4 on an M2 Max 680 tok/s, so 46.6 s. No omarchy-mlx figure at any length |
+| Inkling prefill at 38,473 tokens | 481 tok/s median over 26 rows at the served launch, so about 80 s | none |
+| Qwen4 first token at full depth | **503.9 s at 257,025 tokens**, 510 tok/s, all three needles found | none |
+| Inkling first token at full depth | **977.2 s at 253,822 tokens**, 260 tok/s, all three needles found | none |
+| Anything above 100K tokens | the gates run the full 262,144 | nothing. The deepest published omarchy-mlx context is 32,768 |
 
 omarchy-mlx says so itself: long-context admission "still needs measured
 workspace and latency curves for each chip/runtime". So 262,144 tokens on
 Linux is not slow or fast. It is untested.
 
-**One published figure makes this the plan's sharpest risk.** On this
-machine class, a 4-bit 9B model's first token arrived after **223.95
-seconds at 16,383 tokens**, median of three rotated runs, against 54.26
-seconds at 4,095 and 13.82 at 1,023. A 4B dense model at 16,382 tokens took
-71.16 seconds, an effective prefill of 230 tok/s. Our macOS medians at
-roughly the same depth are 415 and 564 tok/s.
+**One published figure sets the scale.** On this machine class, a 4-bit 9B
+model's first token arrived after **223.95 seconds at 16,383 tokens**,
+median of three rotated runs, against 54.26 seconds at 4,095 and 13.82 at
+1,023. A 4B dense model at 16,382 tokens took 71.16 seconds, an effective
+prefill of 230 tok/s.
 
 Read the shape of that curve rather than the single number. From 4,095 to
 16,383 tokens the wait grew by 4.1 times for a 4 times longer prompt, which
-is roughly linear and therefore survivable. The problem is the constant: at
-230 tok/s, a 262,144-token prompt is about 19 minutes, and we serve a client
-that sends long prompts.
+is roughly linear and therefore survivable.
 
-So the long-context question is not whether it works. It is whether prefill
-is fast enough to be used at all, and the honest expectation is that it is
-not, at today's kernels, for the deep contexts we serve. That is why Stage 1
-gates on time to first token at 30K rather than on decode alone, and why a
-Linux deployment may have to serve a smaller context than macOS does even
-when the memory fits.
+**The honest answer is a wide bound, and both of its ends have to be
+stated**, because the two published arms disagree by three times. Extrapolate
+the **4B dense** arm's 230 tok/s flat and a 262,144-token prompt is about 19
+minutes. Extrapolate the **9B** arm, which is the row this document elsewhere
+calls the worst and the most relevant to us, and 16,383 tokens in 223.95 s is
+73 tok/s, so the same prompt is about **60 minutes**. Our own macOS production
+takes **16.3 minutes** to first token for Inkling at 253,822 tokens and **8.4
+minutes** for Qwen4 at 257,025 tokens, and scaling Inkling's measured 260
+tok/s to 262,144 tokens gives 16.8 minutes. So Linux at full depth is
+somewhere between **13% slower and 3.5 times slower** than this machine
+already is.
+
+That bound is what the evidence supports, and it is why neither verdict
+belongs here. An earlier draft said long context "is not fast enough to be
+used at all", which took the pessimistic end as settled and then compared it
+against our 30K medians rather than depth for depth. The optimistic end is
+not settled either: 19 minutes would be about 13% slower than macOS, which
+would be usable, but it comes from a 3 GB 4-bit dense pack against our 18 and
+39 GB resident, so it is comparing minutes rather than work. A newer receipt
+on this exact chip class, 2026-12-10, times a 31,134-token prompt at 107.19 s
+and a 14,999-token one at 36.22 s, about 290 and 414 tok/s including 64
+decoded tokens, which sits at the fast end.
+
+So the long-context question stays open on measurement. Stage 1 gates on time
+to first token at 30K rather than on decode alone, and that gate is the only
+thing that collapses a three-times bound into a number.
 
 ### The two contradictions, and what to do about them
 
@@ -732,12 +932,16 @@ plan should act on is the A/B in [Stage 1](#stage-1-one-disk-one-model-one-ab).
 
 mlx-serve's Linux port
 ([ddalcu/mlx-serve#473](https://github.com/ddalcu/mlx-serve/pull/473),
-merged 2026-09-19) compiles out ds4, the embedded llama.cpp and the ANE
-offload behind a `macos_engines` build flag. They become compile-time stubs
-that fail on open rather than build errors, and the pull request says Linux
-"serves MLX safetensors only", the same set as the iOS build. It also
-records the port's own baseline, about 5.7 tok/s on a 7B 4-bit model over
-128 greedy tokens and 8 interleaved rounds.
+merged 2026-09-19) describes Linux as serving "MLX safetensors only", the
+same set as the iOS build, and records the port's own baseline, about 5.7
+tok/s on a 7B 4-bit model over 128 greedy tokens and 8 interleaved rounds.
+Read that as history: there is no `macos_engines` build option in
+`build.zig` or `build/` in the pinned tree, where the name survives only in a
+comment describing the host project's own switch, and the current Linux graph
+compiles both embedded engines against CUDA, as the previous section says.
+Only the ANE offload really
+becomes a stub (`src/ane_stub.c`). What follows is the change that matters
+for drafting.
 
 [ddalcu/mlx-serve#820](https://github.com/ddalcu/mlx-serve/pull/820)
 (merged 2026-10-14) then made the custom Metal kernels Metal-only, because
@@ -752,11 +956,24 @@ than plain decode on 7 of 8 prompts, and its own gate exists to stop using it,
 which brings MTP mode from 1.23 times plain down to 1.04. So the gate works
 by mostly not drafting.
 
-The consequence for this plan is specific. Any part of our macOS decode
-figures that comes from speculative decoding does not transfer, and a Linux
-A/B is a comparison of macOS with drafting against Linux without it. Stage 1
-has to measure a macOS arm with drafting off as well, or the comparison
-quietly credits Linux with a loss it did not cause.
+Name what we would actually lose, because the two models draft differently
+and neither uses ds4. Inkling drafts through the MLX engine's DFlash and
+DSpark path: the recipe pins `weights.draft` to
+`incoai/Inkling-2-Mini-DFlash2`, the weights ship inside the pack as a 636
+MB `mtp.safetensors`, the engine selects the path on the drafter's
+`projector_type == "dspark"`, and 195 ledger rows report
+`server.spec.modes ["dspark"]` with an acceptance mean around 0.80 and about
+4.0 accepted tokens a round. Qwen4 drafts with its built-in MTP head plus
+n-gram copy. The DFlash path arrives through `patches/inkling2-m1.patch`, so
+for Inkling the open Linux question is not "is MTP on" but whether that path
+exists in the build at all.
+
+The consequence for this plan is bounded now that the macOS side is
+measured. Drafting is worth about 1% of Qwen4's greedy figure and 1.86 times
+its edit figure, and roughly nothing on Inkling's greedy, so a naive Linux
+A/B overstates the loss only on the edit workload. Stage 1 still runs the
+drafting-off arm at the served launch, because that is the one arm measured
+on an older build and pack.
 
 ## Architecture
 
@@ -826,10 +1043,12 @@ The split that needs no new abstraction:
   `serve/test_serve.py:81` already asserts that only `lib.sh` calls
   `launchctl bootout` or `bootstrap`, so this rule is enforced today and
   the Linux verbs inherit it.
-- The Linux unit is a `systemd` user service with `Restart=always` and
-  `RestartSec=30`, matching launchd's throttle, plus a `.timer` unit every
-  60 s for the health check that `serve/config/mlx-serve-health.sh` does
-  today.
+- The Linux unit is a `systemd` user service with `Restart=on-failure` and
+  `RestartSec=30`, matching launchd's `KeepAlive: SuccessfulExit false` and
+  `ThrottleInterval 30`: a crash restarts it, a clean stop does not.
+  `Restart=always` would not match, because it also restarts a clean exit.
+  Plus a `.timer` unit every 60 s for the health check that
+  `serve/config/mlx-serve-health.sh` does today.
 - `loginctl enable-linger` for the serving account. This is a real gain
   over macOS. A LaunchAgent needs a login session, which is why the macOS
   setup documents Screen Sharing as the way back in after a restart.
@@ -942,11 +1161,23 @@ package rather than hard-coding either.
 Two more things the Linux build changes about a recipe, and both are the
 kind of detail that breaks a build quietly:
 
-- **The engine patches may not apply.** `engine.patches` pins each patch by
-  SHA-256 and `build.sh` fails when one does not apply. A patch against
-  Metal kernels has nothing to apply to in a Linux tree, so the Linux
-  `target` needs its own patch list rather than the macOS one. This is a
-  second reason `target` belongs in the recipe and not in `serve.json`.
+- **The engine patches apply, and then do nothing.** `engine.patches` pins
+  each patch by SHA-256 against one commit, and a checkout of that commit is
+  the same tree on both platforms, Metal sources included, so the patches
+  apply on Linux exactly as on macOS. What they patch is the point.
+  `patches/inkling2-m1.patch` touches 26 files, of which **16 are `.metal`
+  kernels** (`qkv_ink2` and its verify and merge variants, `relattn`,
+  `relsplit`, `nvfp4_prefill`, `nvfp4_plan`, `gate`, `router`, the `downs`
+  and `ups` family), plus the DFlash 2 drafting path in `dflash2.zig`,
+  `draft.zig` and `dspark.zig`.
+  `patches/inkling2-m1-speed.patch` adds one more kernel header and re-tunes
+  one of the sixteen. Since
+  [#820](https://github.com/ddalcu/mlx-serve/pull/820) made the custom Metal
+  kernels Metal-only, the Linux arm would run Inkling **without the kernels
+  every macOS Inkling figure in this document depends on**. So the Linux
+  `target` needs its own patch list for that reason, not because a hunk would
+  fail, and that is a second reason `target` belongs in the recipe and not in
+  `serve.json`.
 - **`MLX_SERVE_F16_NARROW_1D` defaults off on Linux**, because the Vulkan
   backend capability-gates bf16 operations and throws on a shape miss. A
   recipe that sets it in `launch.env` on macOS must not carry that value
@@ -1041,13 +1272,24 @@ The bar for getting Apple support merged is stated, by DHH, on
 mapping, no bloated custom images but "a slim container image that actually
 accelerates on `vulkan-aurora` without silent CPU fallback", and "strong,
 measured recommendations" paired with agent-grade `best.toml` recipes, "not
-2B/4B/8B". Earlier, on #49 (2026-11-19), he set the model size: "Need to get
-at least to qwen36 35B style model, if we're going with a general model."
-He has not asked for Inkling by name. That framing comes from other
-contributors. Read against our situation, those three asks are a measured
-35B-class recipe, a driver that is provably not falling back to software,
-and detection that names the driver correctly. All three are things this
-plan has to produce for its own sake.
+2B/4B/8B". On #49 he also named the model, which an earlier draft of this
+document denied: "we'd like to target current strong recipes (e.g., Inkling 2
+Mini / 35B-class MoE like Qwen3.6 / Gemma 4, sized cleanly for 32/64/96+ GB
+Apple Silicon) with warm measurements".
+
+Read against our situation, three of those asks are things this plan has to
+produce anyway: a measured 35B-class recipe, a driver that is provably not
+falling back to software, and detection that names the driver correctly.
+
+**The fourth ask runs against us, and it is the one to plan around.** In the
+same #115 comment he asked contributors to "drop the unslimmed
+`images/omarchy-mlx/Containerfile` (as noted on #49, MLX has no Vulkan
+backend on Linux anyway)". The author then closed #115 in favour of a slim
+llama.cpp image, writing that the MLX one "had no Vulkan backend on Linux
+anyway". omarchy-mlx disproves that premise, but nobody has shown it upstream
+with a GPU-verified measurement. So an MLX runtime is the one thing upstream
+has explicitly turned away, and contributing one means overturning that
+objection first.
 
 ### What to take from Sybil's registry
 
@@ -1087,8 +1329,8 @@ mlx-serve recipe fails it.
 Both platforms should meet Omarchy 4.6's local-AI security bar, adapted to
 mlx-serve. This section is longer than it looks like it should be, because
 the comparison turns up one thing we cannot copy, five things we should, and
-two places where we are already ahead and should not regress while fixing
-the rest.
+three places where we are already ahead and should not regress while
+fixing the rest.
 
 ### The one structural fact
 
@@ -1134,13 +1376,13 @@ The gaps are specific and short.
 | Egress from the serving process | an internal network with no route out, plus `--offline` on the engine itself | the full user network | **large gap** |
 | Listen address | loopback publish only | `--host 127.0.0.1`, pinned by the service and not settable by a recipe | parity. Note mlx-serve's own default is every interface |
 | Key enforced, and verified after start | the start is refused if the server answers without the key | `--api-key-strict`, and `verify.sh` checks 200 with the key, 401 without, 401 with a wrong key, 401 on `/metrics` | **parity.** Ours checks more cases |
-| Key at rest | mode 600 in a 700 directory, re-applied on every run so a loosened mode heals | mode 600 in a 700 directory, asserted by `verify.sh` | parity. The self-heal is missing |
+| Key at rest | mode 600 in a 700 directory, re-applied on every run so a loosened mode heals | file mode 600, re-applied by `install.sh` on every install and asserted by `verify.sh`. The directory is neither created at 700 nor checked: `install.sh` runs a bare `mkdir -p` under the ambient umask, and the `umask 077` subshell two lines later covers only the key write | gap, narrower than it looks. The file mode already heals on every install; the directory's mode is incidental, and on this machine it is 700 only because its parent chain was already private |
 | Key out of the process list | delivered as a container secret, never in a unit | read from the file by the job's shell, never in the plist or argv. Clients use `curl -K -` | parity |
 | Key rotation, and one key for everything | no rotation anywhere, one key for every model and every paired peer | the same | **equal gap,** and ours is reachable from the whole tailnet rather than one machine's loopback |
 | Remote reach | `tailscale serve`, path-scoped to one recipe | `tailscale serve`, tailnet-only, but proxying `/` | **gap.** Ours exposes every route a future build adds |
 | SSH | keys only, but rate-limited on every network the machine is on | keys only **and** tailnet-only, both confirmed against `sshd -T` | **we are ahead** |
 | Argument allowlist | each runtime declares `reserved`, and the dangerous surface is named flag by flag | `OWNED` is nine flags, and **any other flag is accepted** | **gap, and concrete** |
-| Environment allowlist | reserved names include environment variables | a recipe's `env` passes through | **gap** |
+| Environment allowlist | reserved names include environment variables | production runs `env: none`, so no recipe environment reaches the server, and `per-model` mode allowlists exactly the two MLX buffer-limit variables, range-checks them and errors on any other key. Only the unused `process` mode passes a recipe's whole environment through | narrow gap: remove or restrict `process` mode |
 | Engine and weight pinning | an image digest plus a review record, and per-file hashes | git URL, tag, commit, patch digests, pinned dependencies, per-file manifests, all gating | comparable. Neither is signed |
 | Installer integrity | the package builds the engine from a mutable git **tag** with checksums skipped | a submodule at an immutable commit, and `build.sh` fails when upstream moves a tag | **we are ahead** |
 | The log | journald, capped | world-readable in a world-readable directory, and uncapped | **gap** |
@@ -1153,12 +1395,21 @@ large win on the list and it is a lint rather than a runtime change, so CI
 can hold it. `service.py` accepts any flag that looks like a flag and is not
 one of nine names it owns. So a recipe can set `--lan-share all`, which
 advertises the server over mDNS and opens an inference surface to
-non-loopback clients. Or `--lan-discover`. Or `--recall`, whose own help
-says in capitals that the record stores every prompt and reply. Or
-`--cache-transfer`, `--metrics`, `--skip-mem-preflight`,
-`--config-overrides`, `--hf-overrides` or the `--dist` family. None of those
-is anything we serve, and two of them undo the loopback design using the port
-the service is supposed to own.
+non-loopback clients. Or `--lan-discover`, `--cache-transfer`, `--metrics`,
+`--skip-mem-preflight`, `--config-overrides`, `--hf-overrides` or the
+`--dist` family. All nine exist in the pinned v26.12.2, none is anything we
+serve, and two of them undo the loopback design using the port the service is
+supposed to own.
+
+Two limits on how wide that surface really is. An unrecognised flag already
+stops the start rather than passing through: `src/main.zig` ends its argument
+loop by logging `unrecognized argument` and exiting 1, with a comment saying
+the silent drop was the bug being fixed. So the surface is the flags the
+pinned engine does accept, not every flag a recipe might name. And `--recall`,
+whose own help says in capitals that the record stores every prompt and reply,
+is **not in the pinned engine at all**: it is on upstream main after v26.12.2,
+which means it arrives with the next engine bump. That is an argument for
+landing the deny-list before the bump rather than after it.
 
 `--prefix-cache-disk` is a separate case and the split has to get it right.
 It is a candidate under test, because
@@ -1167,8 +1418,12 @@ so it belongs with the flags the service sets rather than with the flags a
 recipe may never set.
 
 Split `OWNED` into flags the service sets and flags a recipe may never set,
-and replace the environment pass-through with an allowlist. Today's real
-need is the two per-model buffer-limit variables.
+and carry `--recall` on the deny-list before the engine bump brings it. On
+the environment side the allowlist already exists: `per-model` mode permits
+exactly the two per-model buffer-limit variables and range-checks them, and
+production runs `env: none`. What is left is to remove or restrict the unused
+`process` mode, which is the only one that passes a recipe's whole
+environment through.
 
 **2. Fix the log.** It is mode 644 in a 755 directory and it grows without
 a cap. The plist's umask does not retrofit a file launchd already created,
@@ -1252,31 +1507,39 @@ On the GPU, pass one render node and add the render group. All four Apple
 pull requests pass exactly one render node, and none adds `/dev/dri`
 wholesale, a `card*` node, `/dev/accel` or `--privileged`.
 
-### Containment on Linux collides with the driver pin, and the cost is measured
+### Containment on Linux collides with the driver pin, and the cost is unmeasured
 
-Running mlx-serve in a container on Linux sounds like the obvious win. It
-has a specific cost, and for once the cost is a number rather than a worry.
+Running mlx-serve in a container on Linux sounds like the obvious win. The
+cost is the driver pin rather than throughput, and an earlier draft of this
+section attached a throughput number to it that does not exist.
 
 The Vulkan driver inside the image has to match the host, because
-[the driver pin](#building-from-the-recipe-pins) is a correctness
-requirement and not packaging taste. There are two ways to satisfy that and
-the engine's own pull requests have now tried both. Pull requests #49 and
-#230 bind-mount the host's ICD files, `drirc` and the driver shared object
-with its whole library closure, which works and gives up most of the
-isolation the container was for. Pull request #239 instead bundles the
-driver in the image, which keeps the isolation and measures **roughly four
-times lower decode throughput with a context ceiling of 8,192 tokens**.
+[the driver pin](#building-from-the-recipe-pins) is a correctness requirement
+and not packaging taste. There are two ways to satisfy that and the engine's
+own pull requests have tried both. #49 and #230 bind-mount the host's ICD
+files, `drirc` and the driver shared object with its whole library closure,
+which works and gives up most of the isolation the container was for. #239
+instead carries Mesa's AGX driver in the image, which keeps the isolation.
+**Neither has been measured against the other.**
 
-Read that against this plan's own numbers. We are already looking at a
-Linux decode figure that has to claw its way to parity through kernel work,
-and a 262,144-token context is a requirement rather than a nicety. A
-four-times penalty and an 8K ceiling is not a trade this plan can make.
+#239's numbers are not a containment cost. They are a dense Qwen3.8 27B on
+llama.cpp on an M2 Max 96 GB with the image's older `vulkan-asahi 26.2.2`,
+measured 2026-11-11 at 7.58 and 6.27 tok/s decode, with the context capped at
+8,192 because a 32,768-token prompt faults that driver. Different model,
+different engine, different chip, different driver epoch, and no A/B against
+a mounted driver anywhere in the pull request.
 
-So the position is settled rather than deferred. Take the unit-level
-protections, which cost nothing and work with or without a container. Treat
-the container as a later option that needs somebody to solve the slim
-accelerated image upstream, which is exactly the bar DHH stated and exactly
-why those pull requests are still open.
+The mounted-driver route, by contrast, has a published full-speed result
+**inside a hardened container**: #230 measured 44.5 to 47.9 tok/s decode and
+679.9 tok/s prefill at 31.7K, at 65,536 context and with vision, under
+`--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges`
+and one render node.
+
+So containment is unmeasured rather than settled against, and the open cost
+is the driver-pin coupling a bind-mount creates. Take the unit-level
+protections now, since they cost nothing and work with or without a
+container, and keep the container as a Stage 3 candidate to measure rather
+than a closed question.
 
 ### The share and pair contract
 
@@ -1394,33 +1657,38 @@ in Stage 1 is `instrument` on Linux, before any KLD verdict.
 ### The gather kernel gap is narrower than it looks
 
 The commonly stated version of this, that omarchy-mlx has no fast 8-bit MoE
-gather kernel, is wrong in a way that changes the plan. The fast affine
-gather path is **4-bit only**, and narrowly so. It applies at the routed-MoE
-decode shape with affine 4-bit weights, group size 64, transposed packed
-weights, and f16 or bf16 activations. The scalar kernel stays "for every
-other layout (f32, 8-bit, groups 32 and 128, non-transposed)".
+gather kernel, is wrong in a way that changes the plan, and an earlier draft
+of this section then got the width wrong in the other direction. The fast
+affine gather path is not 4-bit only. At the routed-MoE decode shape it
+covers affine **2-bit, 3-bit, 4-bit and 5-bit**, each with its own kernel and
+layout conditions: transposed packed weights, biases present, K a multiple of
+32, and N divisible by 8 for the multi-output forms
+(`docs/compatibility.md:276-283`). The 5-bit route is the `oQ5e`
+routed-expert layout, and several of its measurements are on an M5 Max rather
+than this chip. What has no fast gather path is **affine 8-bit**, and the
+scalar kernel stays "for every other layout (f32, 8-bit, groups 32 and 128,
+non-transposed)".
 
-But MXFP8 is eight bits a weight and has its own dedicated shader,
-`gather_qmm_mxfp8_w4.comp`, bit-exact with the floating-point word path.
-NVFP4 and MXFP4 have theirs. So the accurate statement is that there is no
-fast path for **affine** 8-bit, which is what our packs are, while 8-bit
-floating point has one.
+Floating-point eight bits is a different matter. MXFP8 has its own dedicated
+shader, `gather_qmm_mxfp8_w4.comp`, bit-exact with the floating-point word
+path, and NVFP4 and MXFP4 have theirs.
 
-That changes what Inkling could be served as. Inkling 2 Mini's original
-weights are NVFP4 and MXFP8, and omarchy-mlx has a gather shader for both.
-Serving Inkling in its native formats on Linux would mean serving the
-original numerics, which is the best possible result against our own
-accuracy reference, and on a fast path. On macOS we quantize to 8-bit affine
-instead. It is the most attractive outcome in this plan, and whether
-mlx-serve can load those weights on this backend at all is unchecked. That
-check is cheap and belongs in Stage 0.
+**That matters because only one of our two packs is affine 8-bit.** Inkling 2
+Mini's routed experts keep the release's own bytes, NVFP4 in layers 0-19 and
+MXFP8 in layers 20-23, and only its dense and attention weights are 8-bit
+affine. omarchy-mlx has gather shaders for both formats and its receipts show
+Inkling decode dispatching them (`GatherQmmNvfp4*`, `GatherQmmMxfp8*`). So
+Inkling already serves the original numerics on a format with a fast path,
+which is the best available result against our accuracy reference, and it
+needs no converter. Our Qwen4 pack is affine 8-bit at group 64
+(`scripts/convert.py` quantizes at `BITS, GROUP = 8, 64`), so its experts are
+the ones that fall to the scalar kernel.
 
-This applies to Inkling too, and that is easy to miss. Both our packs are
-affine 8-bit, and Inkling has routed MoE layers, so Inkling's experts fall
-to the scalar kernel on Linux exactly as Qwen4's do. Every published Linux
-number for either model is a 4-bit number. There is no measurement of our
-actual packs on Linux, and the routing rule says there is no fast path for
-them.
+One open question survives for Inkling, and it is narrower than the old one.
+mlx-serve on Vulkan runs generic MLX ops with no custom kernels, so whether
+omarchy-mlx's `GatherQmmNvfp4*` and `GatherQmmMxfp8*` routes are reached from
+mlx-serve's graph at all is unchecked. mlx-serve already loads and serves
+these experts on Metal in production, so the loading question is answered.
 
 ### Eight bits costs less than it looks, and the reason matters
 
@@ -1430,7 +1698,7 @@ published numbers say why.
 
 Qwen4-35B-A3B activates about 3B parameters a token. At four bits that is
 roughly 1.7 GB read per token, and at the Linux read roof of 241 GB/s the
-bandwidth ceiling is near 140 tok/s. The measured figure is 24.41. So the
+bandwidth ceiling is near 140 tok/s. The measured figure is 22.63. So the
 4-bit arm runs at roughly **17% of its own bandwidth roofline**, which means
 it is dispatch-bound rather than bandwidth-bound. That is exactly the
 limiter the author names for Inkling, where cutting dispatches from 11,044
@@ -1443,38 +1711,40 @@ from the other direction, and it is why MXFP8, at eight bits a weight with
 its own fast shader, is the most interesting option on the list rather than
 a compromise.
 
-It also explains why the PMP bit is worth more than its size suggests. It
-lifts the read roof from 241 to 368 GB/s and buys 25 to 29% decode, on a
-workload that is not bandwidth-bound, with the GPU's power state unchanged.
-The gain is in the memory path and the fabric's operating point, not the
-clock.
+It also explains why the PMP memory vote helps at all. It works on the memory
+path and the fabric's operating point rather than the clock, with the GPU's
+power state unchanged, on a workload that is not bandwidth-bound. The size of
+the gain depends on which measurement you take, and
+[the Linux measurements table](#what-has-been-measured-on-linux) carries both
+the 2026-11-03 reading of +25 to 29% and the project's later A-B-A reading of
++9.4 to 10.6%.
 
 ### Two problems, two different answers
 
 | Problem | Fixed by | Not fixed by |
 |---|---|---|
-| The experts fall to the scalar kernel | MXFP8 experts, which keep eight bits a weight and get a fast shader | staying on affine 8-bit |
-| Qwen4's resident peak leaves 1.3 GiB under the default per-process budget, and the Linux figure can only be higher | PLE offload, which is worth far more than the gap, or `HK_SYSMEM` toward the map ceiling, or a four-bit expert format, which halves the expert weights | MXFP8, which is the same size |
+| Qwen4's experts fall to the scalar kernel | MXFP8 experts, which keep eight bits a weight and get a fast shader | staying on affine 8-bit |
+| Qwen4's gates peak at the served launch is 8.3 GiB over the device-wide 41.8 GiB unreclaimable ceiling, which no knob raises, and 10.0 GiB over at its worst recorded step | PLE offload, which cut it from over 33 GB to 21.7 GB, or a four-bit expert format, which halves the expert weights | MXFP8, which is the same size, and `HK_SYSMEM`, which does not move a kernel ceiling |
 
 So MXFP8 buys speed at the same size, and a four-bit format buys speed and
-headroom. Those are not equal candidates, and they stopped being equal when
-the both-resident premise went. MXFP8 attacks the limiter the project itself
-named, it keeps eight bits a weight, and it is the only one of the two that
-can pass a numerics-only accuracy band. A four-bit format buys headroom that
-PLE offload buys more of, and it fails the accuracy rule as written. So try
-MXFP8 first and hold four bits as the fallback for the case where Stage 1
-measures a Linux footprint the levers cannot fit. Either re-quantization has
-to hit the fast path's exact layout rather than merely be the right width.
+memory. Which to try first depends on one Stage 1 reading. If `IDLE_VM_RECLAIM`
+is present, the device-wide ceiling does not bind, Qwen4 8-bit fits the 62 GiB
+configured ceiling, and MXFP8 is the right first move: it attacks the named
+limiter, keeps eight bits a weight, and is the only Qwen4 route that can pass
+a numerics-only band. If it is absent, memory is binding and MXFP8 alone
+cannot fix it, so the first move is PLE offload, with a four-bit expert format
+behind it. Either re-quantization has to hit the fast path's exact layout
+rather than merely be the right width.
 
 Formats, in the order worth trying:
 
 | Pack | Why | Cost |
 |---|---|---|
-| Inkling in its native floating-point formats | omarchy-mlx has gather shaders for both, and serving the original numerics is the best accuracy outcome available | a converter path we do not have |
-| Inkling 4-bit | the only Inkling quantization with a published omarchy-mlx number on this chip | its own KLD verdict against the original |
-| Qwen4 with MXFP8 experts | fixes the named limiter at eight bits a weight, and it is the only Qwen4 candidate that can pass the accuracy rule as written | it adds no headroom, and no Linux number is published at this width |
-| Qwen4 with NVFP4 or 4-bit group-64 experts, attention and dense layers at 8-bit | fixes the kernel and buys headroom, and four bits is the only width with a measured Linux decode figure for this model | a new pack, a new KLD run, a new noise series, and it fails a numerics-only band |
-| Qwen4 8-bit unchanged | no work | the scalar gather path, and 1.3 GiB of measured headroom before Linux adds its own cost |
+| Inkling as we already serve it, NVFP4 and MXFP8 experts | both formats have fast gather shaders and the bytes are the release's own, so speed and the accuracy rule are satisfied at once | nothing. No new pack, no converter, no new KLD run |
+| Qwen4 with MXFP8 experts | fixes the named limiter at eight bits a weight, and it is the only Qwen4 candidate that can pass the accuracy rule as written | a new pack, and it adds no memory. No Linux number is published at this width |
+| Qwen4 with PLE offload on the pack we have | the largest memory lever on Linux, measured at over 33 GB down to 21.7 GB, and it needs no re-quantization | no speed figure was published beside it, and it leaves the scalar gather path in place |
+| Qwen4 with NVFP4, MXFP4 or affine 4-bit or 5-bit group-64 experts, attention and dense layers at 8-bit | fixes the kernel and the memory together, and four bits is the only width with a measured Linux decode figure for this model | a new pack, a new KLD run, a new noise series, and it fails a numerics-only band |
+| Qwen4 8-bit unchanged | no work | the scalar gather path, and 8.3 GiB over the device-wide ceiling |
 
 Mixed precision is the interesting cell either way. The kernel gap and most
 of the size are both in the MoE expert weights, so keeping attention and the
@@ -1485,29 +1755,35 @@ Nothing converts an MLX quantization to GGUF, so a pack is never shared
 between the MLX path and the llama.cpp fallback. Each format is its own
 pack, its own `launch_sha256` and its own noise series.
 
-### The accuracy rule and the fast path pull against each other
+### The accuracy rule and the fast path pull against each other, for Qwen4 only
 
 Put the last two sections together and a constraint appears that neither
-shows alone.
+shows alone. It applies to Qwen4 and not to Inkling, which is the correction
+that matters here.
 
-1. The fast affine gather path is 4-bit only, so an affine 8-bit pack is
-   slow on Linux.
+1. Affine 8-bit has no fast gather path, so our Qwen4 pack is slow on Linux.
 2. Our accuracy rule is a **numerics-only** band. It asks whether a build
    reproduces the original weights to within the spread the numerics
    themselves cause.
 
 A 4-bit pack cannot pass a numerics-only band, because 4-bit is a precision
-change and not a numerics difference. So on Linux the two rules exclude
-each other for an affine pack. You can serve 8-bit and be slow, or serve
-4-bit and fail the accuracy rule as written.
+change and not a numerics difference. So for Qwen4 the two rules exclude each
+other. You can serve affine 8-bit and be slow, or serve 4-bit and fail the
+accuracy rule as written.
 
-There are three ways out, and they should be considered in this order:
+**Inkling escapes this entirely.** Its experts are already NVFP4 and MXFP8,
+both of which have fast gather shaders, and those bytes *are* the original
+numerics. Both rules are satisfied at once, with no new pack and no converter.
+An earlier draft of this document treated Inkling as an affine 8-bit pack and
+so put it in the same bind as Qwen4. It is not.
+
+So for Qwen4 there are three ways out, in this order:
 
 | Way out | What it costs |
 |---|---|
-| Serve Inkling in its native NVFP4 and MXFP8 | nothing, if mlx-serve can load those weights on this backend. The formats have fast gather shaders and they *are* the original numerics, so both rules are satisfied at once. This is why the Stage 0 load check matters more than its one line suggests |
+| MXFP8 experts, keeping eight bits a weight | a re-quantization to a format with a fast shader. It is the only Qwen4 route that can satisfy both rules at once, the way Inkling already does |
 | Give a quantization change its own band, measured against the 8-bit pack rather than the original | an honest widening of the accuracy rule, with a written reason. It is a change to the rule, so it is the user's decision, not an agent's |
-| Keep affine 8-bit on Linux and accept the scalar gather path | a speed result that makes the whole move pointless |
+| Keep affine 8-bit on Linux and accept the scalar gather path | a speed result that makes the whole move pointless, and it still does not fit the device-wide ceiling |
 
 The second row is the one to be careful about. Widening an accuracy rule to
 let a result through is exactly how a rule stops meaning anything. If it
@@ -1529,15 +1805,19 @@ optional, and the first one is not negotiable at all.
 | Set a real GPU memory ceiling | At the defaults nothing refuses, so the failure is an out-of-memory kill rather than an error. Only the sysfs `gpu_mem_limit_pct` refuses device-wide | the install writes it, `verify.sh` reads it back, and the sysfs ledger's `refused` counter is recorded in every row |
 | Never sleep | Suspend to RAM passed 20 cycles on a preview kernel, but only with GPU acceleration turned off ([aurora-silicon/linux#4305](https://github.com/aurora-silicon/linux/pull/4305), 2026-12-04). With the GPU driver loaded it is untested, which is the configuration this plan needs | the Linux equivalent of `harden.sh` sets `systemd-logind` to ignore sleep, and `verify.sh` checks it |
 | Boot unattended | A locked disk that waits for a passphrase cannot come back from a power cut on its own, and FileVault's Linux equivalent has the same problem | state the choice explicitly: an unattended boot without full-disk encryption, or encryption with manual unlock over the tailnet. `verify.sh` reports which one is in force |
-| Keep the CPU quiet during a window, and keep `CPU_BUSY` a void flag | This matters more on Linux than on macOS. On this machine class a 4-bit 3B model that averaged 27 tok/s swung between **15 and 37 tok/s** across 124 legs with a parallel compile loading the CPU, and the author attributes the slow legs to CPU lock contention rather than heat: "neither run throttled thermally" at a 96.3 C die average. So the spread is a scheduling artefact, and our existing CPU slot discipline is the right answer rather than an inherited habit | the sampler records load average and sets `CPU_BUSY` as it does today, and the Linux reading uses `/proc/loadavg` |
+| Keep the CPU quiet during a window, and keep `CPU_BUSY` a void flag | This matters more on Linux than on macOS. On this machine class a 4-bit 3B model that averaged 27 tok/s swung between **15 and 37 tok/s** across 124 legs with a parallel compile loading the CPU, and the author attributes the slow legs to CPU lock contention rather than heat: "neither run throttled thermally" at a 96.3 C die average. So the spread is a scheduling artefact, and our existing CPU slot discipline is the right answer rather than an inherited habit | the sampler keeps all three readings it keeps today, which are not one reading. `CPU_BUSY` stays a void flag, and its Linux equivalent is per-process CPU time from `/proc/PID/stat` for pids outside the harness, over the busiest 60 s against a 1.5-core bar. Machine-wide busy stays `/proc/stat`, as the row above says. Load average stays `/proc/loadavg` and stays what it is today: context on every row, and a bound on starting a run |
 
-One dependency is worth naming because it is easy to omit and it pays for
-itself on a MoE. When `liburing` is present, omarchy-mlx uses `io_uring`
-automatically for expert reads, and on this machine class that measured
-7,544 MB/s against 5,234 for plain `pread`, with CPU time per gigabyte
-falling from 512 to 110 ms. Both our models stream routed experts, so
-`liburing` belongs in the recipe's dependency pins rather than being left to
-whatever the image happens to carry.
+One dependency is easy to over-pin, and an earlier draft of this document
+did. `liburing` matters only to omarchy-mlx's own streamed-expert server
+(`ExpertStore` and `ExpertReader` in `serve/mlx_omarchy_ergo/stream.py`),
+which picks the ring per file via `statfs`: network filesystems take the
+ring, local block devices keep `pread`. The reason is measured, on this
+machine class, and it runs against the ring: **5,966 MB/s for `pread` against
+4,092 for the pooled ring on local NVMe, 31% slower**, with the ring winning
+only 3.6% on a network share. And nothing in our serving path streams experts
+at all, because mlx-serve holds each pack resident: 18.09 GB for Inkling,
+39.06 GB for Qwen4, loaded in one switch leg. So `liburing` is not a recipe
+dependency for us.
 
 Two facts about getting the system onto the machine at all, both read
 2026-12-11. There is no aarch64 installer image. Installation runs from a
@@ -1545,8 +1825,9 @@ macOS application, the same shape as Asahi's installer, and the packages
 come from a pacman repository. The current packages are
 `linux-aurora-7.3.0.aurora1-58` and a `mesa-aurora` built from a late-2026
 Mesa snapshot, in `aurora-silicon/alarm-aurora`, release `testing-20261211.3`
-published 2026-12-11. A separate `vulkan-aurora` package exists on the older
-channel, so check which package carries the driver on the channel you pin.
+published 2026-12-11. `mesa-aurora` and `vulkan-aurora` both ship in that
+release at `1_27.0.0_devel.202612101351.bc0019eb63c-1`, so pin and hold the
+two together.
 
 ## The roadmap
 
@@ -1555,37 +1836,44 @@ start before the stage above it passes.
 
 ### Stage 0 needs no machine change
 
-No new disk, no reboot, no risk to macOS production. Four of these items are
-free. Three of them want GPU windows on this machine, so they queue behind
-production work like any other study.
+No new disk, no reboot, no risk to macOS production. Most of these items need
+no GPU. The ones that do want GPU windows on this machine, so they queue
+behind production work like any other study.
 
 | Step | Gate |
 |---|---|
 | Add an arm64 Linux job to CI | `scripts/check.sh` passes on an arm64 Linux runner |
 | Commit the platform inventory as a regenerable list, with a check that fails on a macOS call outside the platform module | the check fails on a planted call and passes on the tree |
-| Measure Inkling's `gates` peak at production's 8 GB prefix cache | a gate peak under the device-wide ceiling. This is the one number that decides whether Stage 1 is worth doing, and it is a macOS measurement |
+| ~~Measure Inkling's `gates` peak at production's 8 GB prefix cache~~ **done** | measured twice. One pack peaks at **39.98 GiB** GPU in use and 45.09 GiB wired plus compressed, the second at 40.29 and 45.26, both at the served launch on the evidence of their configs. So the worst case is **40.3 GiB**, which clears the 41.8 GiB device-wide ceiling by 1.5 GiB, and Inkling is the model that can serve on Linux. Both peaks land on the 241,680-token needle rather than the deepest one, where the same runs read 38.4 GiB, so the worst case is not at maximum depth |
 | Measure GPU memory against context size and prefix cache for both models, with the `kvmem` step | a budget table that says, per model, the largest context that fits a given ceiling |
-| Read which allocation path MLX's buffers take in omarchy-mlx and Aurora Mesa | a named answer: `admit` or `admit_reclaimable`. A source read, not a measurement, and it decides whether the per-client 50% ceiling applies |
-| Measure a macOS arm with speculative decoding off | a decode figure the Linux arm can be compared against without crediting it for a drafter it does not have |
-| Check whether mlx-serve on omarchy-mlx can load Inkling's native NVFP4 and MXFP8 weights | a yes or a no. A yes makes the best accuracy outcome in this plan reachable, and both formats already have fast gather shaders |
+| Read whether `IDLE_VM_RECLAIM` is present on the kernel we would pin | the driver counts every user object as unreclaimable where user VMs have no idle reclaim, so this decides whether the 41.8 GiB device-wide ceiling binds. It is the single most important Linux memory question and it is a source read, not a measurement |
+| ~~Measure a macOS arm with speculative decoding off~~ **done, and drafting is worth less than the gap** | Qwen4 with MTP off on v26.12.2, two runs on 2026-12-06 with `spec.requests` 0 confirming nothing drafted, reads greedy **58.8** against **59.4** with MTP on the same build, pack and cache, thinkdef **57.1** against **56.8**, and edit **56.9** against **105.6**: about 1% on greedy, nothing on thinkdef, and **1.86 times** on the edit workload. Inkling's four `INKLING_NO_DRAFT=1` rows read 51.8 to 53.4 greedy against 51.5 to 53.8 drafted on the same builds, and at the served launch the server's own plain decode step is 18.55 ms, or **53.9 tok/s**, against a drafted median of 54.9. So the Linux decode gap is almost entirely the engine, and the edit workload is the one place a Linux A/B without drafting would mislead. Both arms carry a caveat: the Qwen4 arm ran the auto prefix cache and the non-served pack, and the Inkling rows are 2026-11-28 builds at 16 GB, so only the `plain_step_ms` figure is at the launch served today |
+| ~~Check whether mlx-serve can load Inkling's native NVFP4 and MXFP8 weights~~ **answered, and the residual moves to Stage 1** | mlx-serve already loads and serves those experts on Metal in production, so loading is not the question. What is unknown needs Linux booted: whether omarchy-mlx's `GatherQmmNvfp4*` and `GatherQmmMxfp8*` routes are reached from mlx-serve's graph, which runs generic MLX ops with no custom kernels on Vulkan |
 | Ask upstream two questions: is a fast affine 8-bit MoE gather path planned, and what does the measured Qwen4 4-bit pack need resident | answers, or a dated record that there are none |
 | Close the flag and environment allowlist, fix the log's mode and cap, and add the new rows to `serve/verify.sh`, on macOS | every row of [the security checks](#what-the-checks-already-cover-and-what-to-add) passes on this machine. This is production hardening that stands on its own, so it is worth doing whether or not Linux ever happens. The allowlist is an hour and a lint |
 | Measure whether Metal initialises under a `sandbox-exec` profile that denies outbound network | a yes or a no. It decides whether macOS can have an egress boundary at all, and it needs one model load and one completion |
 
-The security row is the one item here that pays for itself immediately. A
-service account that is not an administrator, a server with no outbound
-route, and a key that never reaches the process table all make today's macOS
-production better, and they are the same requirements the Linux server would
-have to meet.
+The security row is the one item here that pays for itself immediately, and
+it is narrower than an earlier draft claimed. A flag and environment
+allowlist, a log that is not world-readable and does not grow without a cap,
+and the new rows in `serve/verify.sh` all make today's macOS production
+better, and they are the same requirements the Linux server would have to
+meet. The key is **already** out of the process table: the job's
+`ProgramArguments` run `/bin/sh -c` with a shell that reads the key from the
+file into an environment variable and `exec`s, and the server gets
+`--api-key-env` rather than `--api-key`. A server with no outbound route and
+a dedicated service account are not in this row at all; this stage sets up
+the measurement that decides whether either is possible.
 
-**Stage 0 go/no-go.** Each model, on its own, fits a ceiling we can set, at
-the context and prefix cache we serve. One model is resident at a time, so
-this is a per-model test and never a sum of the two. Today's macOS peaks say
-both pass, with 1.3 GiB to spare on Qwen4, so what this gate really decides
-is whether that holds once the Linux figures replace the macOS floors. If a
-model does not fit, the plan stops for that model until PLE offload or a
-smaller pack closes the gap, and the work moves to
-[the format strategy](#model-format-strategy).
+**Stage 0 go/no-go.** At least one model, on its own, fits a ceiling we can
+set, at the context and prefix cache we serve. One model is resident at a
+time, so this is a per-model test and never a sum of the two. On today's
+figures **Inkling passes and Qwen4 does not**: Inkling's worst gates peak of
+40.3 GiB clears the 41.8 GiB device-wide ceiling by 1.5 GiB, while Qwen4's
+50.1 GiB is 8.3 GiB over it and needs either PLE offload or
+`IDLE_VM_RECLAIM` to be present. So Stage 1 is worth doing for Inkling,
+and Qwen4's memory work moves to
+[the format strategy](#model-format-strategy) before Stage 2.
 
 ### Stage 1: one disk, one model, one A/B
 
@@ -1600,12 +1888,14 @@ stays bootable and untouched, which is the whole rollback plan.
 |---|---|
 | Install Omarchy on an external disk, headless, lingering, with the pinned kernel and driver | the machine boots to a serving state with no graphical session, and macOS still boots |
 | Confirm the driver | the Vulkan device reports `Borealis` and the pinned version, cooperative matrix is present, and nothing fell back to software |
-| Measure `MemTotal` and the real ceilings, and settle whether the 57 GB default and the 60 GB map are decimal or binary | every byte figure in the budget table is measured on the box, and `refused` stays zero while the pack loads |
+| Measure `MemTotal`, read `client_limit` from `/sys/class/drm/renderD*/device/gpu_memory`, and check whether `IDLE_VM_RECLAIM` is present | every byte figure in the budget table is measured on the box, `refused` stays zero while the pack loads, and the kernel command line carries `aurora.client_mem_limit_pct` with `HK_SYSMEM` set in bytes |
 | Build mlx-serve for Linux from the recipe pin | the binary serves the pack, `/v1/models` lists it, and a request answers |
 | Choose the Linux Inkling pack, and write down why | one pack named, with its accuracy consequence stated. Our affine 8-bit pack has no fast gather path on Linux, and a 4-bit pack cannot pass a numerics-only band, so this choice is made before the A/B, not after it |
 | Run the switch-cycle test on two Inkling packs: load one, switch to the other, switch back, 10 cycles | every `gpu_memory` and `RssShmem` reading returns to its first-load value for the same pack within a stated tolerance, `refused` stays zero, and the switch time does not grow across cycles. A reading that climbs cycle over cycle is the single-process design failing, and Stage 2 then repeats this with Qwen4 in the loop, which is the hard case |
 | Time a switch in each direction, and check whether the prefix cache survives one | two figures, and a yes or no on the prefix cache with `--prefix-cache-disk` off and on. Two Inkling packs are not comparable with macOS's 8 s and 13.5 s, which are Inkling against Qwen4, so that comparison waits for Stage 2 |
 | Measure noise on Linux | 5 clean runs over 2 windows for every metric the A/B judges. Without this `compare` returns no verdict, by design. For a sanity reference, the author's cleanest published series on this machine class holds **under 0.5% within-arm** across 10 alternating decode runs, so a Linux noise floor far above that means the harness or the machine is wrong, not the backend |
+| Check which gather kernel Inkling's experts land on | the per-step kernel list names `GatherQmmNvfp4*` and `GatherQmmMxfp8*` rather than the scalar kernel. If mlx-serve's graph misses them, Inkling's Linux speed is the scalar number and the whole move needs rethinking |
+| Run a patched-mlx-lm arm on the same pack | a decode figure for the backend without mlx-serve in the way, so the A/B separates the engine from the platform. Every published Linux figure is mlx-lm, so without this arm a loss cannot be attributed |
 | Run the instrument check on Linux | a numerics band for the Linux build. The macOS band does not transfer |
 | A/B Inkling, macOS against Linux | decode no worse than macOS past the noise, prefill and time to first token at 30K no worse past the noise, KLD inside the Linux band, perplexity not worse |
 
@@ -1619,26 +1909,33 @@ rule widened is not a pass until the user says the wider rule is the rule.
 
 ### Stage 2: Qwen4
 
-Qwen4 needs a fast gather kernel for speed, and more headroom than the 1.3
-GiB its 8-bit pack leaves. An upstream kernel, a re-quantization or PLE
-offload each clear part of that, and only the speed half is on the critical
-path.
+Qwen4 needs a fast gather kernel for speed, and it needs 8.3 GiB of memory
+it does not have if the device-wide ceiling binds. Both halves are on the
+critical path, which is the difference from Inkling. An upstream kernel, a
+re-quantization to MXFP8 or a four-bit expert format, and PLE offload each
+clear part of it, and only PLE offload and a four-bit format clear the memory
+half.
 
 Start from the measured facts rather than hope. Qwen4 4-bit on this chip is
-24.41 tok/s at its newest published reading, and the llama.cpp Vulkan
-fallback is about 30. So the MLX path starts this stage **behind** its own
+22.63 tok/s at its newest and best-controlled reading, and the llama.cpp
+Vulkan fallback is about 30. So the MLX path starts this stage **behind** its own
 fallback, and the stage's job is to close a measured gap, not to port
-something. Two levers exist before any re-quantization: the unmerged PMP bit
-is worth 25 to 29% on decode, which alone would take 24.41 past 30, and
-host-RAM PLE offload is worth a third of the resident footprint.
+something. One lever exists before any re-quantization, and it is smaller
+than an earlier draft claimed. The PMP memory vote is **merged**, not
+pending, and the project's own best-controlled measurement of it is +9.4 to
++10.6% rather than 25 to 29%. So 22.63 becomes about 24.9, which does not
+reach the fallback's 30, and the December readings may already include it.
+Host-RAM PLE offload is the other lever, worth a third of the resident
+footprint, with no published speed figure beside it.
 
 | Path | Gate |
 |---|---|
 | MXFP8 experts, 8 bits a weight with a fast shader | decode well clear of the llama.cpp fallback, KLD inside the Linux band, and the resident peak under the ceiling once a lever is applied. It adds no headroom, so it runs with PLE offload or a raised `HK_SYSMEM` rather than instead of them. Try this one first |
 | NVFP4, MXFP4 or affine 4-bit at group 64, with attention and dense layers at 8-bit | KLD inside the Linux band, perplexity not worse, the gates pass, and the pack fits the ceiling with headroom. The re-quantization has to hit the fast path's exact layout, not merely be four bits |
 | Upstream kernel work on this model's shapes | Inkling went from 5.35 to about 54 tok/s in nine days of dispatch-cutting. Whether the same is available for a 35B MoE is unknown, and it is upstream's call, not ours |
-| The llama.cpp Vulkan fallback | measured on this machine, not quoted. It is the floor the MLX path has to beat |
-| The switch-cycle test with Qwen4 in the loop, 10 cycles | the hard case for [the memory-return question](#what-a-switch-costs-and-what-linux-has-to-prove-about-it), since it frees about 50 GiB and allocates about 50 GiB inside a 60 GB map. The same gate as Stage 1, plus a switch time to set against macOS's 8 s and 13.5 s |
+| The llama.cpp Vulkan fallback | measured on this machine, not quoted |
+| ds4 on Vulkan (`ds4-vulkan-arm64`, omarchy-local-ai#230) | measured on this machine. At 44.5 to 47.9 tok/s decode and 680 tok/s prefill at 31.7K on an M2 Max, with vision at 65K context, it is the faster of the two non-MLX paths on paper, and its prefill beats our own macOS Qwen4 median. The floor the MLX path has to beat is the faster of these two on this chip, not llama.cpp alone |
+| The switch-cycle test with Qwen4 in the loop, 10 cycles | the hard case for [the memory-return question](#what-a-switch-costs-and-what-linux-has-to-prove-about-it), since it frees about 50 GiB and allocates about 50 GiB inside a 62 GiB ceiling. The same gate as Stage 1, plus a switch time to set against macOS's 8 s and 13.5 s |
 
 **Stage 2 go/no-go.** A Qwen4 pack that fits the ceiling, passes the
 accuracy rule, beats the measured llama.cpp fallback on this machine, and
@@ -1651,8 +1948,11 @@ memory ceiling, and the single-endpoint design goes with it.
 
 ### Stage 3: the full qualification
 
-The same four bars as macOS, on Linux, with the same steps. Nothing is
-graded on a different scale because the platform is new.
+The same six bars as macOS, on Linux, with the same steps. Nothing is
+graded on a different scale because the platform is new. Size the
+qualification for every pack that will be served: `serve.json` lists two
+today, and a second pack for each model is already benched with its own noise
+series, so plan for four accuracy and four noise series rather than two.
 
 | Bar | Gate |
 |---|---|
@@ -1660,7 +1960,7 @@ graded on a different scale because the platform is new.
 | Accuracy | KLD, top-1 agreement and perplexity inside the Linux band, for every pack served |
 | Gates | the full served context, the needles, the long sessions and vision. The bench has no vision gate yet, so Stage 3 either builds one or records a manual check |
 | Stability | the soak at its full request budget with no failed request, no GPU fault, no crash and no out-of-memory kill |
-| Security | `serve/verify.sh` passes on Linux, including the five new checks and the `systemd` privilege restrictions. A machine that is not hardened is not production, whatever its tok/s |
+| Security | `serve/verify.sh` passes on Linux, including the six new checks and the `systemd` privilege restrictions. A machine that is not hardened is not production, whatever its tok/s |
 | The client | pi, over the tailnet, against both models, for a working week |
 
 Add two Linux-only items: the `refused` counter stays zero for the whole
@@ -1684,10 +1984,10 @@ whether any of them gets posted.
 
 | Contribution | Where | Why it is worth it |
 |---|---|---|
-| Testing and supporting the PMP bit | `linux-aurora` #334, in review | it is the largest single decode win published for this chip, 25 to 29%, it lifts the read roof from 241 to 368 GB/s against macOS Metal's 361, and it is **unmerged**. We would be a second machine confirming it. Nothing else on this list has that ratio of value to effort |
+| A second-machine confirmation of the merged PMP decode gain on t6001 | [aurora-silicon/linux#3401](https://github.com/aurora-silicon/linux/pull/3401), merged 2026-12-01 | the project measures it at +9 to 11% on this chip and we would re-measure it at our own packs' shapes. Low value, since it is merged and its author has already measured it. An earlier draft had this as an unmerged 25 to 29% win citing `#334`, which is a closed, superseded pull request in a different repository |
 | An 8-bit MoE `gather_qmm` kernel | omarchy-mlx | it is the single gap between our Qwen4 pack and the Linux backend, and the project already has fast gather paths at other widths to model it on |
 | A Vulkan job in mlx-serve's existing Linux CI lane | ddalcu/mlx-serve | `linux.yml` is there, but it is CUDA-only, runs as a compile-and-link gate on GPU-less runners, and covers neither the omarchy backend nor any runtime test. The Vulkan build can break in a merge and nobody finds out until someone builds it. A compile gate would cost nothing |
-| A measured 35B-class Apple Silicon recipe, with driver detection | omacom/omarchy-local-ai, on the four open Apple pull requests | this is literally the bar DHH stated: accurate `aurora` detection, no silent CPU fallback, and agent-grade measured recipes. We will have produced all three for our own reasons |
+| A measured 35B-class Apple Silicon recipe, with driver detection | omacom/omarchy-local-ai, on the open Apple pull requests | three of the maintainer's four stated asks are things we produce anyway: accurate `aurora` detection, no silent CPU fallback, and agent-grade measured recipes. He named Inkling 2 Mini among the targets. The fourth ask is the obstacle: he asked for the MLX image to be dropped, on the stated belief that MLX has no Vulkan backend on Linux, so an MLX runtime has to re-argue that with a slim image and a GPU-verified measurement |
 | The first published long-context and vision result for mlx-serve on Vulkan | wherever the project wants it | nobody has published either, and our gates produce both as a by-product |
 | A note that a system Mesa upgrade silently replaces a pinned driver | omarchy-mlx or the Aurora packaging | it is a correctness problem, not a packaging preference, and #2111 shows what a silent driver difference costs |
 
@@ -1697,16 +1997,17 @@ listing of the repository. **Five of the recipes are already Inkling 2
 Mini**, across its gufo, llama.cpp, llama.cpp-CUDA, tensorfold and basalt
 runtimes, and two more are Inkling 2 Small. **None of the 24 runtimes is
 MLX**, and there is no MLX recipe of any kind. So the model is already a
-first-class citizen there and only the engine is missing, which means the
-contribution is a runtime file plus one recipe that follows a pattern the
-repository already carries five times. `stable-audio-3-vulkan.toml` shows
-that a Vulkan runtime is an accepted shape in the same directory, so the
-precedent is there too.
+first-class citizen there, and the engine is missing because it was declined
+rather than merely absent. So the contribution is a runtime file plus one
+recipe that follows a pattern the repository already carries five times,
+preceded by the harder part: a slim accelerated image and a measurement that
+proves GPU execution, which is what the maintainer asked for when he asked
+for the MLX image to be dropped. `stable-audio-3-vulkan.toml` shows that a
+Vulkan runtime is an accepted shape in the same directory, so the precedent
+for the file itself is there.
 
-That also sets the honest expectation. The four Apple pull requests are open
-rather than merged because the hard part is not the recipe file, it is the
-slim accelerated image, and a recipe without one would be the sixth Inkling
-recipe that does not run on this hardware.
+That also sets the honest expectation. A recipe without the image would be
+the sixth Inkling recipe that does not run on this hardware.
 
 Nothing here is on the critical path. Each one is a thing we would build
 anyway, offered upstream rather than kept.
@@ -1718,24 +2019,21 @@ a thing the plan currently assumes.
 
 | Unmeasured | Why it matters | Who can answer it, and when |
 |---|---|---|
-| `MemTotal` on this machine under Linux | every ceiling is a percentage of it, so every byte figure in this document is provisional | Stage 1, one command |
-| Whether mlx-serve on omarchy-mlx can load Inkling's native NVFP4 and MXFP8 weights | it is the only route that satisfies the fast gather path and the numerics-only accuracy rule at the same time, so it decides whether the accuracy rule has to be widened | Stage 0, a load attempt |
-| Which allocation path MLX's buffers take | it decides whether the per-client 50% ceiling applies, and so whether Inkling serves at all | Stage 0, by reading source |
-| Inkling's gate peak at an 8 GB prefix cache | the gate figure we have is at 16 GB, so the production launch's worst case is unknown | Stage 0, on macOS |
+| The per-client `client_limit` and whether `IDLE_VM_RECLAIM` is present | `MemTotal` is published at 62.4 GiB for this machine class, so the ceilings derive from it, but whether the device-wide 67% unreclaimable ceiling binds depends on idle reclaim. It decides whether Qwen4 can serve at 8-bit at all | Stage 1, one sysfs read and one kernel-config check |
+| Whether mlx-serve's graph reaches omarchy-mlx's NVFP4 and MXFP8 gather shaders | mlx-serve already loads and serves those experts on Metal, so loading is settled. On Vulkan it runs generic MLX ops with no custom kernels, so whether Inkling's experts land on the fast shaders or the scalar one is the question that decides Inkling's Linux speed | Stage 1, once a pack serves |
 | What the measured Qwen4 4-bit pack needs resident | it is 35.22 GB on disk, which is 32.8 GiB, and no resident figure is published, so what it leaves for a 262,144-token KV cache is unknown. This is also the figure an earlier draft of this document misread as the 8-bit pack's weights | Stage 2 |
 | Qwen4 at anything other than 4-bit on omarchy-mlx | 4-bit is measured, 21.12 to 24.41 tok/s across three readings. Nothing else is | Stage 2, or upstream |
 | Prefill and time to first token on omarchy-mlx at 30K and above | no long-context figure is published for the MLX path on Linux at any length, and the project says its long-context admission curves are still unmeasured. Our clients send long prompts, so this matters as much as decode | Stage 1 |
-| What our macOS numbers owe to speculative decoding | the Linux build has no ds4 and turns MTP off by default, so a naive A/B credits Linux with a loss it did not cause | Stage 0, by running a macOS arm with drafting off |
+| ~~What our macOS numbers owe to speculative decoding~~ | answered on macOS: about 1% of Qwen4's greedy figure, nothing on thinkdef, and 1.86 times on edit; roughly nothing on Inkling's greedy. What stays open is whether Inkling's DFlash 2 drafter runs on the Linux build at all, since the custom Metal kernels were made Metal-only and the DFlash path arrives through `patches/inkling2-m1.patch` | measured on macOS; the Linux half is Stage 1 |
 | Vision on Linux | mlx-serve's Linux path has no published vision result, and `serve/serve.json` lists `image` input for both models today | Stage 3 |
 | The numerics band on Linux | without it no Linux accuracy verdict means anything | Stage 1 |
-| Whether cooperative matrix helps a quantized prefill | it is floating-point only on this chip, so a quantized pack has to dequantize to use it. Whether that is a win is unknown | Stage 1 |
 | The cost of running headless | a headless server cannot be the user's Omarchy desktop. That is a trade this plan names but does not resolve | the user, not a measurement |
 | Thermal behaviour under Linux | there is no `pmset -g therm` equivalent, so a thermally throttled run may not be identifiable as one | Stage 1, by recording the thermal zone |
 | What the `joshuawarren.com` field notes say | the archive was not read in full, and it is where numbers sometimes appear first | a read of the archive, any time |
-| Whether unloading a model returns its memory to the driver and to the process's map | one model is resident at a time, so repeated switches are the design rather than an edge case. If a freed pool is retained, the second switch has to find another 50 GiB inside a 60 GB map, and the single-process design does not survive the move | Stage 1 on two Inkling packs for the mechanism, Stage 2 with Qwen4 in the loop for the hard case, 10 cycles each |
+| Whether unloading a model returns its memory to the driver and to the process's map | one model is resident at a time, so repeated switches are the design rather than an edge case. If a freed pool is retained, the second switch has to find another 50 GiB inside a 62 GiB ceiling, and the single-process design does not survive the move | Stage 1 on two Inkling packs for the mechanism, Stage 2 with Qwen4 in the loop for the hard case, 10 cycles each |
 | What a model switch costs on Linux | it is about 8 s into Qwen4 and 13.5 s into Inkling on macOS, the asymmetry is unexplained, and a client that alternates models pays it on every change | Stage 2, since the macOS figures are Inkling against Qwen4 |
 | Whether the prefix-cache disk tier works on Linux | a switch drops Qwen4's prefix cache, which costs about 59 s of prefill at 33K, and `--prefix-cache-disk` is untested on either platform | Stage 1 beside the switch timing. Worth a macOS reading first |
-| Why Qwen4's resident peak is 4.9 GiB under its pack on disk | the 0.9 GiB MTP head covers part of it. The rest decides whether the macOS peak is a usable floor for the Linux figure or an underestimate of one | Stage 0, from the `kvmem` step and the pack's tensor list |
+| Why only 36.4 GiB of Qwen4's 56.7 GiB pack is ever resident | on Inkling, `bytes_resident` equals its non-MTP shard bytes exactly, vision tensors included, so Qwen4's twelve non-MTP shards of 55.79 GiB should be resident where 36.37 is, leaving **19.4 GiB** unexplained, and its gate rows record `mtp_loaded: true` so the MTP head is not the missing piece. Until it is, the Linux process has to be sized from the resident figure rather than the pack, and the macOS peak cannot be read as a floor with confidence | Stage 0, from the `kvmem` step against the pack's per-tensor list |
 | What host-RAM PLE offload costs in speed | it cut Qwen4's GPU memory from over 33 GB to 21.7 GB on this machine class, which is the largest memory lever on Linux, and no speed figure was published beside it | Stage 2, an A/B with the offload on and off |
 | Whether Inkling's published Linux decode is 19, 36 or 54 tok/s | three figures exist across ten days from the same author on the same chip, and he flags the middle one as a different stack epoch. It is the difference between parity and half | Stage 1 measures it ourselves, which is the only resolution |
 | Whether Metal initialises under a `sandbox-exec` profile that denies outbound network | it decides whether macOS can have an egress boundary at all, which is the single most valuable control we do not have | one model load and one completion inside a profile, on an idle GPU |
