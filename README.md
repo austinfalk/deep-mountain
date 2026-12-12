@@ -39,7 +39,10 @@ each dimension the arms differ in.
 A recipe is a model repo's `recipe.json` and the files it names: the
 engine pin and its patches, the pack and its revision, the launch flags,
 and the noise and evidence that qualified them.
-[`recipes.json`](recipes.json) lists the model repos.
+[`recipes.json`](recipes.json) lists the model repos and pins each
+recipe at a commit. Only this repo releases: a model repo's change
+reaches production as a new pin and a new
+[release](docs/releases.md).
 
 ## How it works
 
@@ -58,6 +61,12 @@ and the noise and evidence that qualified them.
   [`serve/serve.json`](serve/serve.json) lists, each launched as its recipe
   says. A health check restarts the server after a lost GPU context.
   `uninstall.sh` removes the server and what `harden.sh` installed.
+- [`releases/`](releases) holds one manifest and its notes for each
+  release, the record of a combination that was qualified and installed.
+  `scripts/check-release.py` checks every manifest and holds the newest to
+  what `serve.json` and `recipes.json` say, so the tree always describes a
+  releasable setup. [`docs/releases.md`](docs/releases.md) says what a
+  release records, what has to pass before one, and how one is cut.
 - [`schema/recipe.v1.json`](schema/recipe.v1.json) defines `recipe.json`,
   and `scripts/check-recipe.py` checks it. The recipe's `launch_sha256`
   hashes its engine, weights and launch. Every ledger row records it, and
