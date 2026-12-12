@@ -16,7 +16,9 @@
 #   - check-old-paths.sh, the scan for results paths from before the results home
 #   - check-metal.py, that no test loads MLX (the GPU) without DM_METAL_TESTS=1
 #   - check-recipe.py on recipe.json, when the repo has one
-#   - check-recipe.py on deep-mountain's recipes.json, and check-release.py on its releases/
+#   - check-recipe.py on deep-mountain's recipes.json, and check-release.py on every manifest
+#     in its releases/ (main may be ahead of the newest release; check-release.py --cut is the
+#     check at release time)
 #   - the repo's own scripts/check-*.sh, given BASE (check-rules.sh, ...)
 # With BASE (origin/main for a branch), also the commit messages since BASE.
 set -u
@@ -43,8 +45,10 @@ run sh "$D/check-old-paths.sh"
 run python3 "$D/check-metal.py"
 [ ! -f recipe.json ] || run python3 "$D/check-recipe.py" --repo .
 # deep-mountain's own data, from beside this script whichever repo the working directory is in: the model
-# repos and the commits they are pinned at, and every release manifest against serve.json and recipes.json.
-# Both are gated on recipes.json, so deleting releases/ fails the run instead of skipping the gate.
+# repos and the commits they are pinned at, and every release manifest on its own. The release run says
+# whether main is the newest release or ahead of it, and fails on neither: what holds a manifest to
+# serve.json is check-release.py --cut NAME, at release time. Both are gated on recipes.json, so deleting
+# releases/ fails the run instead of skipping the gate.
 [ ! -f "$D/../recipes.json" ] || run python3 "$D/check-recipe.py" --registry
 [ ! -f "$D/../recipes.json" ] || run python3 "$D/check-release.py"
 # The repo's own checks; these four are the shared ones, run above or by CI on the PR body.
