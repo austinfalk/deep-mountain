@@ -572,6 +572,18 @@ class Lib(unittest.TestCase):
                     rc, out, err = self.sh(stubs, {**ok, **change})
                     self.assertEqual(out.strip(), want, err)
 
+    def test_log_since_boot_starts_at_the_last_start_line_whatever_the_version_is(self):
+        """launchd appends to the log across restarts, so verify.sh reads this boot's [buffer-limits] lines from
+        the last start line on. A build's version is not always a number, and a log with no start line at all
+        must give nothing rather than every boot it holds."""
+        log = Path(self.home) / "mlx-serve.log"
+        log.write_text("mlx-serve 26.12.2 (MLX 0.33.0)\nold boot\n"
+                       "mlx-serve main-b0e52437-r7-pmenvladpin (MLX 0.33.0)\nthis boot\n")
+        rc, out, err = self.sh(f'log_since_boot "{log}"')
+        self.assertEqual((rc, out), (0, "mlx-serve main-b0e52437-r7-pmenvladpin (MLX 0.33.0)\nthis boot\n"), err)
+        log.write_text("mlx-serve started, and said so in another shape\nold boot\n")
+        self.assertEqual(self.sh(f'log_since_boot "{log}"')[:2], (1, ""))
+
     def test_curl_hdr_keeps_the_header_off_curl_s_command_line(self):
         rc, out, err = self.sh('curl() { printf "args: %s\\n" "$*"; cat; }; curl_hdr "Authorization: Bearer s3cret" -s http://x/')
         self.assertEqual(rc, 0, err)
