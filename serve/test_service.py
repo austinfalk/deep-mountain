@@ -511,6 +511,7 @@ class Installed(Base):
         self.render()
         self.assertNotEqual(svc.server_stamp(self.home), before)
 
+
 class Sandbox(Base):
     """The server runs under sandbox-exec, with the profile config/mlx-serve.sb, installed beside the plan."""
 
@@ -542,6 +543,57 @@ class Sandbox(Base):
         self.assertEqual((out.returncode, out.stdout), (0, "abc123|--flag"), out.stderr)
         key.write_text("\n")
         self.assertEqual(subprocess.run(sh + ["true"]).returncode, 1)
+
+    def test_the_profile_holds_the_rules_the_window_qualified_and_no_others(self):
+        """Comments are free; the rules are not. Nothing else would stop a loosened profile passing every check
+        here, since the live probes run whatever profile the checkout holds."""
+        lines = [l.strip() for l in svc.SANDBOX_SRC.read_text().splitlines()]
+        self.assertEqual([l for l in lines if l and not l.startswith(";")],
+                         ["(version 1)", "(allow default)", "(deny network-outbound)",
+                          '(allow network-outbound (remote ip "localhost:*"))'])
+
+    def test_the_recorded_command_line_names_no_wrapper(self):
+        """sandbox-exec execs the build in place, so SERVE_COMMAND is what ps shows. A wrapper in it would make
+        server_current false for good: every install.sh would restart the server and verify.sh never pass."""
+        self.render()
+        f = facts_of(svc.facts(self.home))
+        self.assertNotIn(svc.SANDBOX_EXEC, f["SERVE_COMMAND"])
+        self.assertTrue(f["SERVE_COMMAND"].startswith(str(self.p["builds"] / BUILD / "mlx-serve")), f["SERVE_COMMAND"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "the kernel's sandbox is macOS's; the tests also run on Linux")
+    def test_the_kernel_says_which_process_refuses_an_outbound_connection(self):
+        """verify.sh reads this for the server's own pid, because an installed plist and an installed profile say
+        nothing about the process that is running. The bare profile is the case that makes it worth asking: it
+        sandboxes the process without denying egress."""
+        bare = self.tmp / "bare.sb"
+        bare.write_text("(version 1)\n(allow default)\n")
+        self.assertEqual(svc.sandboxed(os.getpid()), {"sandboxed": 0, "network-outbound": 0})
+        for profile, want in ((svc.SANDBOX_SRC, 1), (bare, 0)):
+            with self.subTest(profile=profile.name):
+                p = subprocess.Popen([svc.SANDBOX_EXEC, "-f", str(profile), "/bin/sh", "-c", "echo ready; read x"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                try:
+                    self.assertEqual(p.stdout.readline().strip(), "ready")
+                    self.assertEqual(svc.sandboxed(p.pid), {"sandboxed": 1, "network-outbound": want})
+                finally:
+                    p.kill()
+                    p.wait()
+                    p.stdin.close()
+                    p.stdout.close()
+        out = subprocess.run([sys.executable, str(SERVE / "service.py"), "sandboxed", "--pid", str(os.getpid())],
+                             capture_output=True, text=True)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "sandboxed=0 network-outbound=0"), out.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin", "sandbox-exec is macOS's; the tests also run on Linux")
+    def test_the_guard_says_which_profile_cannot_run_and_what_sandbox_exec_said(self):
+        bad = self.tmp / "bad.sb"
+        bad.write_text("(version 1)\n(this is not a rule)\n")
+        with mock.patch.object(svc, "SANDBOX_SRC", bad):
+            said = svc.sandbox_problem()
+            self.assertIn(f"{bad} is no profile {svc.SANDBOX_EXEC} can run", said)
+            self.assertIn("line 2", said)  # sandbox-exec says where, on its first line
+            with mock.patch.object(svc, "SANDBOX_EXEC", "/usr/bin/nothing-here"):
+                self.assertEqual(svc.sandbox_problem(), "/usr/bin/nothing-here is missing, and the server runs under it")
 
 
 class Health(unittest.TestCase):

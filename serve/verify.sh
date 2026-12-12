@@ -86,25 +86,48 @@ expect "key file permissions" "$(stat -f %Sp:%Su "$KEY_FILE" 2>/dev/null)" "-rw-
 
 step "Sandbox"
 # The server runs under sandbox-exec, which refuses every outbound connection
-# but loopback. sandbox-exec execs the build in place, so the running process
-# has no trace of it on its command line and only the LaunchAgent shows it.
-# The profile limits egress alone: files and IPC are not confined.
+# but loopback, unix-domain sockets included. It execs the build in place, so
+# the running process carries no trace of it on its command line and only the
+# LaunchAgent shows it. The profile stops egress and nothing else: Mach IPC,
+# file writes and exec stay allowed.
 # ProgramArguments 0 to 3 are /bin/sh -c KEY_SH KEY_FILE, and the key shell
 # execs the rest (service.py's server_plist).
 arg() { plutil -extract "ProgramArguments.$1" raw -o - "$MLX_SERVE_PLIST" 2>/dev/null; }
 expect "the LaunchAgent starts the server under the sandbox" \
 	"$(arg 4) $(arg 5) $(arg 6) $(arg 7)" "$SANDBOX_EXEC -f $SANDBOX_PROFILE $SERVE_BUILD"
 expect "sandbox profile permissions" "$(stat -f %Sp:%Su "$SANDBOX_PROFILE" 2>/dev/null)" "-rw-r--r--:$LLM_USER"
+if [ -n "$pid" ]; then
+	# What is installed says nothing about what is running. The stamp covers
+	# the LaunchAgent and the profile it names, and install.sh writes it only
+	# after a good start, so this is what catches an install that stopped
+	# between render and the restart and left the server from before it
+	# serving. A missing stamp must not read as a match with a missing file.
+	stamp=$(python3 "$SERVE/service.py" stamp --home "$LLM_HOME" 2>/dev/null)
+	if [ -z "$stamp" ]; then
+		fail "could not read the installed server's state: no plan recorded (re-run sh deep-mountain/serve/install.sh)"
+	else
+		expect "the running server started from the installed plan and profile" \
+			"$(cat "$SERVE_STARTED" 2>/dev/null || echo none)" "$stamp"
+	fi
+	# And the kernel's own answer for that process, which no installed file
+	# shows: 1 is refused. Outside a sandbox it reads 0 0, and under a profile
+	# that sandboxes without denying egress 1 0.
+	expect "the kernel refuses the server's outbound connections" \
+		"$(python3 "$SERVE/service.py" sandboxed --pid "$pid" 2>/dev/null)" "sandboxed=1 network-outbound=1"
+fi
 # Live, under the installed profile, as the account that runs the server.
-sandboxed() { sudo -u "$LLM_USER" "$SANDBOX_EXEC" -f "$SANDBOX_PROFILE" "$@"; }
-if [ ! -x "$SANDBOX_EXEC" ]; then
-	fail "$SANDBOX_EXEC is missing, so the server cannot start at all"
+under_sandbox() { sudo -u "$LLM_USER" "$SANDBOX_EXEC" -f "$SANDBOX_PROFILE" "$@"; }
+if ! under_sandbox /usr/bin/true 2>/dev/null; then
+	fail "$SANDBOX_EXEC cannot run a command under $SANDBOX_PROFILE, so the server cannot start (re-run sh deep-mountain/serve/install.sh)"
 else
-	# Both answer without the sandbox, so a refusal here is the profile's: a
-	# host to resolve, and an address to reach with no name to look up.
+	# A refusal counts only where the same request answers without the
+	# sandbox: sandbox-exec exits before curl runs on a profile it cannot
+	# read, and a Mac with no route refuses either way.
 	for target in https://example.com http://1.1.1.1; do
-		if sandboxed /usr/bin/curl -s -o /dev/null -m 6 "$target"; then
+		if under_sandbox /usr/bin/curl -s -o /dev/null -m 6 "$target"; then
 			fail "the sandbox let a request out to $target"
+		elif ! curl -s -o /dev/null -m 6 "$target"; then
+			info "no egress to $target, and none without the sandbox either: inconclusive"
 		else
 			pass "no egress to $target"
 		fi
@@ -112,7 +135,7 @@ else
 	# Loopback is still allowed, and the key is still required on it.
 	if [ -n "$pid" ]; then
 		expect "a keyless request to the server from inside the sandbox" \
-			"$(sandboxed /usr/bin/curl -s -o /dev/null -m 20 -w '%{http_code}' \
+			"$(under_sandbox /usr/bin/curl -s -o /dev/null -m 20 -w '%{http_code}' \
 				"http://127.0.0.1:$LLM_PORT/v1/models")" 401
 	else
 		info "no server process: the loopback check inside the sandbox needs one"

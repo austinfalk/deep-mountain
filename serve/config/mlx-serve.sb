@@ -1,23 +1,28 @@
-; The model server's sandbox: everything is allowed except reaching the
-; network, where only loopback is let through. mlx-serve needs no egress. Its
-; build, its packs and the key are on disk and `tailscale serve` reaches it on
-; 127.0.0.1, so a compromised engine cannot call out, or send the key or the
-; weights anywhere.
+; The model server's sandbox: everything is allowed except opening an outbound
+; connection, where only loopback is let through. mlx-serve needs no egress.
+; Its build, its packs and the key are on disk and `tailscale serve` reaches it
+; on 127.0.0.1.
 ;
-; It limits egress and nothing else. The server may still read and write every
-; file its account can, run programs and talk over IPC: this is no filesystem
-; or IPC confinement. The one thing every profile adds is that a sandboxed
-; process cannot exec a setuid program, /bin/ps among them. mlx-serve execs
-; none.
+; What it covers, measured under this profile: the process and its children
+; cannot connect out, unix-domain sockets included, which is why a name lookup
+; fails too (mDNSResponder is reached over one). Mach IPC, file writes and exec
+; stay allowed, so this is egress control, not containment of an attacker who
+; can already run code here. ~/.deep-mountain/serve is writable by the very
+; account the profile confines, so such an attacker could rename a profile of
+; its own over mlx-serve.sb and exit non-zero, and KeepAlive would start the
+; server again under it. `installed` compares the installed bytes with this
+; file at every verify, which is detection then, not prevention now. It is
+; also why a root-owned file would buy nothing: renaming over a file needs the
+; directory, not the file.
 ;
-; service.py installs this file at ~/.deep-mountain/serve/mlx-serve.sb, and
-; the LaunchAgent runs
+; service.py installs this file at ~/.deep-mountain/serve/mlx-serve.sb, and the
+; LaunchAgent runs
 ;     /usr/bin/sandbox-exec -f ~/.deep-mountain/serve/mlx-serve.sb BUILD FLAGS...
 ; sandbox-exec execs the build in place, so `ps` shows the build alone and no
-; wrapper, which is why the recorded plan's command line names none.
-; verify.sh compares the installed bytes with this file, and checks live that
-; egress is refused and loopback is not. /usr/bin/sandbox-exec is deprecated
-; by Apple; it still applies a profile on macOS 26.
+; wrapper, which is why the recorded plan's command line names none and why
+; verify.sh asks the kernel about the server's own pid instead.
+; /usr/bin/sandbox-exec is deprecated by Apple; it still applies a profile on
+; this macOS.
 (version 1)
 (allow default)
 (deny network-outbound)

@@ -81,16 +81,28 @@ bench step's or the mlx-serve app's, only for a link with none.
 **The sandbox.** The LaunchAgent does not start the build itself. It runs
 `/usr/bin/sandbox-exec -f ~/.deep-mountain/serve/mlx-serve.sb`, installed
 from [`config/mlx-serve.sb`](config/mlx-serve.sb), with the build and its
-flags. The profile refuses every outbound connection but loopback, so a
-compromised engine cannot call out or send the key or the weights anywhere,
-while `tailscale serve` still reaches the server on 127.0.0.1. It limits
-egress and nothing else: files and IPC are not confined. `sandbox-exec`
-execs the build in place, so the running process shows the build alone and
-the wrapper appears only in the LaunchAgent, where `verify.sh` reads it.
-There is no setting for this. The plan installs nothing unless
-`sandbox-exec` can run a command under the profile, and `verify.sh`
-compares the installed profile with this checkout's byte for byte, as it
-does the LaunchAgent, so an edit to either restarts the server on the next
+flags. The profile refuses every outbound connection but loopback,
+unix-domain sockets included, so the server cannot reach the network at
+all, while `tailscale serve` still reaches it on 127.0.0.1. There is no
+setting for it.
+
+It stops egress and nothing else. Mach IPC, file writes and exec stay
+allowed, so it is **not** containment of an attacker who can run code as
+that account: `~/.deep-mountain/serve` is writable by the account the
+profile confines, so such an attacker could put a profile of its own in
+place of `mlx-serve.sb` and let the server restart under it. `verify.sh`
+compares the installed profile and the LaunchAgent with this checkout's
+byte for byte, which is **detection at the next verify, not prevention**,
+and it is why a root-owned profile would buy nothing: replacing a file by
+renaming needs the directory, not the file.
+
+`sandbox-exec` execs the build in place, so the running process shows the
+build alone and the wrapper appears only in the LaunchAgent. `verify.sh`
+reads it there, asks the kernel whether the server's own process refuses
+outbound connections, and checks that the running server started from the
+plan and profile installed now. The plan installs nothing unless
+`sandbox-exec` can run a command under the profile, and a change to either
+the profile or the LaunchAgent restarts the server on the next
 `install.sh`.
 
 When the plan stops on a problem, `install.sh` installs and restarts

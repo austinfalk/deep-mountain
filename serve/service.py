@@ -15,12 +15,13 @@ none. Standard library only.
   python3 serve/service.py facts --home DIR            the recorded plan's facts verify.sh checks, as sh assignments
   python3 serve/service.py listed                      /v1/models's JSON on stdin as verify compares it with facts
   python3 serve/service.py stamp --home DIR            the installed server's state, which install.sh saves at a start
+  python3 serve/service.py sandboxed --pid N           what the kernel's sandbox refuses that process, as verify reads it
 
 render's KIND is server (the LaunchAgent, its sandbox profile, its packs and model-settings.json: a change needs a
 restart), health (the health check), client (the client configs) or record (launch.json). DEEP_MOUNTAIN_GIT_BASE
 replaces https://github.com as where the model repos are read, for tests.
 """
-import argparse, hashlib, importlib.util, json, os, plistlib, re, shlex, subprocess, sys
+import argparse, ctypes, hashlib, importlib.util, json, os, plistlib, re, shlex, subprocess, sys
 from pathlib import Path
 
 SERVE = Path(__file__).resolve().parent
@@ -53,6 +54,7 @@ KEY_SH = (f'{KEY_ENV}=$(head -1 "$0") && [ -n "${KEY_ENV}" ] || exit 1; export {
 # What the key shell execs: the sandbox, which refuses every outbound connection but loopback (config/mlx-serve.sb)
 # and execs the build in place, so nothing of it is left on the command line. Apple deprecated it; macOS 26 has it.
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_LIB = "/usr/lib/libsandbox.1.dylib"  # sandbox_check: what the kernel refuses a process that runs
 
 
 class Problems(Exception):
@@ -241,6 +243,19 @@ def sandbox_problem():
         why = (r.stderr or r.stdout).strip().splitlines()
         return f"{SANDBOX_SRC} is no profile {SANDBOX_EXEC} can run: {why[0] if why else r.returncode}"
     return None
+
+
+def sandboxed(pid):
+    """What the kernel's sandbox refuses the process: sandbox_check(pid, OPERATION, SANDBOX_FILTER_NONE) answers 1
+    for refused and 0 for allowed, and a null operation asks only whether the process is sandboxed at all. An
+    installed plist and an installed profile say nothing about the process that is running, and sandbox-exec leaves
+    no trace of itself on a command line, so this is the only reading of the live server's own sandbox. A process
+    outside any sandbox answers 0 and 0; one under a profile that sandboxes without denying egress answers 1 and 0."""
+    lib = ctypes.CDLL(SANDBOX_LIB)
+    lib.sandbox_check.restype = ctypes.c_int
+    lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    return {"sandboxed": lib.sandbox_check(pid, None, 0),
+            "network-outbound": lib.sandbox_check(pid, b"network-outbound", 0)}
 
 
 def ram_gb():
@@ -597,12 +612,24 @@ def main(argv_=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
     sub.add_parser("listed")
+    sb = sub.add_parser("sandboxed")
+    sb.add_argument("--pid", required=True, type=int)
     for c in ("paths", "plan", "render", "installed", "facts", "stamp"):
         s = sub.add_parser(c)
         s.add_argument("--home", required=True)
         if c == "render":
             s.add_argument("--endpoint", required=True)
     a = ap.parse_args(argv_)
+    if a.cmd == "sandboxed":
+        try:
+            got = sandboxed(a.pid)
+        except OSError as e:
+            # Never silence this: a reading that did not happen must not read as a sandbox that holds.
+            print("sandboxed=? network-outbound=?")
+            print(f"{SANDBOX_LIB}: {e}", file=sys.stderr)
+            return 1
+        print(" ".join(f"{k}={v}" for k, v in got.items()))
+        return 0
     if a.cmd == "listed":
         try:
             print(listed(json.load(sys.stdin)["data"]))
