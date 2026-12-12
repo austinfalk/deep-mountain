@@ -72,8 +72,11 @@ The first lists each served model, the default first. The second prints
 
 ## 3. pi
 
-Install pi (`brew install pi-coding-agent`). Copy the two files from the
-server, keeping any other keys already in yours:
+Install pi (`brew install pi-coding-agent`). The commands below
+**replace** your own `~/.pi/agent/models.json` and `settings.json`. Back
+both files up first, or merge the server's keys into them by hand.
+[`docs/omarchy.md`](../docs/omarchy.md) proposes writing an overlay at
+launch instead. Copy the two files from the server:
 
 ```sh
 scp <machine>:.deep-mountain/serve/clients/pi-models.json ~/.pi/agent/models.json
