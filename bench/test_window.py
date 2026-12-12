@@ -783,7 +783,7 @@ def diff(old, new):
 class Build(Fixture):
     """build.sh builds the engine the model repo's recipe pins, with its patches and deps, into settings' bin folder
     (production) or ~/.mlx-serve/builds/dev-SERIES-NAME (a candidate), from a stand-in upstream with tags v1.0 and
-    v2.0."""
+    v2.0 on main and a branch work whose commits carry no tag."""
     def setUp(self):
         super().setUp()
         self.shims(BUILD_SHIMS)
@@ -811,6 +811,17 @@ class Build(Fixture):
         git(self.up, "commit", "-qam", "v2.0", env=self.env)
         git(self.up, "tag", "v2.0", env=self.env)
         self.c2 = git(self.up, "rev-parse", "HEAD", env=self.env)
+        # A branch, whose pinned commit c3 no tag contains and whose tip is one commit further, so a depth-1
+        # clone of the branch holds the tip and not the pin. c3 leaves src/main.txt as v1.0 has it, so the
+        # recipe's patch applies to it too.
+        git(self.up, "checkout", "-q", "-b", "work", self.c1, env=self.env)
+        (self.up / "src" / "note.txt").write_text("work\n")
+        git(self.up, "add", "-A", env=self.env)
+        git(self.up, "commit", "-qm", "work one", env=self.env)
+        self.c3 = git(self.up, "rev-parse", "HEAD", env=self.env)
+        (self.up / "src" / "note.txt").write_text("work two\n")
+        git(self.up, "commit", "-qam", "work two", env=self.env)
+        git(self.up, "checkout", "-q", "main", env=self.env)
         (self.model / "patches").mkdir()
         (self.model / "patches" / "a.patch").write_text(diff("upstream", "patched"))
         self.recipe()
@@ -908,8 +919,64 @@ class Build(Fixture):
         self.assertEqual(self.version("dev-series1-s"), f"mlx-serve 1.0-dev-series1-s (upstream {self.c1})")
         r = self.build("--tag", "v2.0", self.c1, "bad")
         self.assertEqual(r.returncode, 1)
-        self.assertIn(f"v2.0 is commit {self.c2} in {self.d / '.mlx-serve' / 'dev-src-v2.0'}, not {self.c1}", r.stderr)
+        self.assertIn(f"v2.0 is commit {self.c2} in {self.d / '.mlx-serve' / 'dev-src-v2.0'}, not the pinned {self.c1}",
+                      r.stderr)
         self.assertIsNone(self.version("dev-series1-bad"))
+
+    def test_a_commit_on_a_branch_is_a_pin_like_any_other(self):
+        """engine.tag may name a branch upstream rather than a tag, with engine.commit a commit no tag contains:
+        production and a candidate both build that commit, fetched by its SHA since a depth-1 clone of the branch
+        holds its tip alone, and the version they report starts with the branch's name as it would with a tag's."""
+        self.recipe(engine={"tag": "work", "commit": self.c3},
+                    settings={"bin": "~/.mlx-serve/builds/work-pin/mlx-serve"})
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.version("work-pin"), f"mlx-serve work-pin (patched {self.c3})")
+        self.fresh_log()
+        (self.d / "cand.diff").write_text(diff("patched", "candidate"))
+        r = self.build("cand", "../cand.diff")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.version("dev-series1-cand"), f"mlx-serve work-dev-series1-cand (candidate {self.c3})")
+        self.assertTrue((self.d / ".mlx-serve" / "dev-src-work" / ".git").is_dir())
+
+    def test_a_tag_upstream_has_as_neither_tag_nor_branch_is_refused(self):
+        """A pin whose TAG upstream has neither as a tag nor as a branch is a typo, or a tag deleted since the
+        pin: the build refuses, rather than building the pinned commit under a name upstream does not know. TAG
+        is the version the build reports, so a wrong one would label the build and its ledger rows."""
+        self.assertEqual(self.build().returncode, 0)
+        self.fresh_log()
+        self.recipe(engine={"tag": "v9.9"}, settings={"bin": "~/.mlx-serve/builds/9.9-x/mlx-serve"})
+        r = self.build()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("upstream has no tag or branch v9.9", r.stderr)
+        self.assertIsNone(self.version("9.9-x"))
+        self.assertFalse([c for c in self.calls() if c.startswith("zig")])
+        self.assertFalse(self.lock.exists())
+
+    def test_an_unreachable_remote_still_refuses_a_local_tag_that_disagrees(self):
+        """With upstream unreachable, the tag the tree already holds is all there is to check, so it is checked:
+        a build under a tag the tree holds at another commit refuses, as it does with upstream reachable."""
+        self.assertEqual(self.build().returncode, 0)
+        self.assertEqual(self.build("--stock", "--tag", "v2.0", self.c2, "two").returncode, 0)
+        self.fresh_log()
+        self.up.rename(self.d / "upstream-gone")
+        r = self.build("--stock", "--tag", "v2.0", self.c1, "bad")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"v2.0 is commit {self.c2} in {self.d / '.mlx-serve' / 'dev-src-v2.0'}, not the pinned {self.c1}",
+                      r.stderr)
+        self.assertIsNone(self.version("dev-series1-bad"))
+        self.assertFalse(self.lock.exists())
+
+    def test_a_remote_that_does_not_answer_builds_a_pin_its_local_tag_agrees_with(self):
+        """With upstream unreachable and the tree's own tag agreeing with the pin, the build goes on from that
+        commit, and the build's log carries the failed fetch's reason instead of dropping it."""
+        self.assertEqual(self.build().returncode, 0)
+        self.up.rename(self.d / "upstream-gone")
+        r = self.build("offline")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.version("dev-series1-offline"), f"mlx-serve 1.0-dev-series1-offline (patched {self.c1})")
+        self.assertIn("Could not read from remote repository",
+                      (self.d / ".mlx-serve" / "builds" / "dev-series1-offline.log").read_text())
 
     def test_a_candidate_replaces_only_its_own_series_build(self):
         """A rebuild of the same NAME replaces the series' own candidate; a folder of that name another series built,
@@ -943,11 +1010,16 @@ class Build(Fixture):
             ("a candidate before production", ("cand",), {}, "build production first"),
             ("a flag with no NAME", ("--stock",), {}, "--mlx, --stock and --tag build a candidate: give it a NAME"),
             ("a NAME with a slash", ("a/b",), {}, "a NAME takes letters"),
+            ("a TAG with a slash", ("--tag", "feature/x", "0" * 40, "n"), {}, "a TAG takes letters"),
             ("a diff that is not there", ("cand", "gone.diff"), {}, "no such diff: gone.diff"),
             ("a folder not named for the tag", (), {"settings": {"bin": "~/.mlx-serve/builds/other/mlx-serve"}},
              "a build there would report other, which is not v1.0's"),
             ("a tag upstream moved", (), {"engine": {"commit": "f" * 40}},
-             f"v1.0 is commit {self.c1}, not the recipe's {'f' * 40}. Upstream moved the tag"),
+             f"v1.0 is commit {self.c1} in {self.d / '.mlx-serve' / 'builds' / 'src'}, not the pinned {'f' * 40}. "
+             "Upstream moved the tag"),
+            ("a commit no branch upstream has", (),
+             {"engine": {"tag": "work", "commit": "f" * 40}, "settings": {"bin": "~/.mlx-serve/builds/work-x/mlx-serve"}},
+             f"could not fetch {'f' * 40}, the commit work pins"),
             ("a patch with other bytes", (), {"engine": {"patches": [{"path": "patches/a.patch", "sha256": "0" * 64}]}},
              f"patches/a.patch has SHA-256 {sha256(diff('upstream', 'patched').encode())}, not the recipe's " + "0" * 64),
             ("a Zig tarball with other bytes", (),

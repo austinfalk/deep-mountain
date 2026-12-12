@@ -10,23 +10,28 @@
 #                                                       ~/.mlx-serve/builds/dev-SERIES-NAME
 #   sh deep-mountain/bench/build.sh --mlx NAME DIFF...  a DIFF changes MLX (lib/mlx-src): rebuild MLX too
 #   sh deep-mountain/bench/build.sh --stock NAME [DIFF...]           no patches: upstream as released
-#   sh deep-mountain/bench/build.sh --tag TAG COMMIT NAME [DIFF...]  another upstream tag, checked to
-#                                                                    be COMMIT
+#   sh deep-mountain/bench/build.sh --tag TAG COMMIT NAME [DIFF...]  another upstream tag or branch,
+#                                                                    at COMMIT
 #
 # Run it from the model repo's top level. Production's build folder names its
-# version, which must start with the tag (26.12.2-...); once built, a second
-# run changes nothing. A candidate builds in ~/.mlx-serve/dev-src-TAG, a
-# copy-on-write clone of settings' src tree made once and shared by every
-# model at TAG, so it leaves production's build and source alone; point a
-# config's "bin" at it. SERIES is the recipe's bench.series, so two models'
-# candidates never share a folder; a build folder holds its series in the
-# file bench-series, and build.sh replaces only a candidate of its own series.
-# Older dev-NAME folders still serve, and are never replaced. A DIFF is a git diff against the patched tree, or the
-# stock one with --stock (paths a/src/...). The tag's commit, the Zig tarball
-# and the staged libllama are checked against the recipe; under --tag, whose
-# deps the recipe does not pin, the tree keeps the Zig it was cloned with and
-# libllama goes unchecked. A build loads every core, so it takes the GPU lock
-# and refuses while a window or another GPU job holds it.
+# version, which must start with engine.tag (26.12.2-..., and main-... for a
+# pin on a branch); once built, a second run changes nothing. A candidate
+# builds in ~/.mlx-serve/dev-src-TAG, a copy-on-write clone of settings' src
+# tree made once and shared by every model at TAG, whatever commit each pins,
+# so it leaves production's build and source alone; point a config's "bin" at
+# it. SERIES is the recipe's bench.series, so two models' candidates never
+# share a folder; a build folder holds its series in the file bench-series,
+# and build.sh replaces only a candidate of its own series. Older dev-NAME
+# folders still serve, and are never replaced. A DIFF is a git diff against
+# the patched tree, or the stock one with --stock (paths a/src/...). Both
+# paths build engine.commit itself, fetched by its SHA where the tree has it
+# not, so engine.tag may name a branch and the commit need carry no tag; when
+# the tag is one upstream, its commit is checked against the pin, so a tag
+# that moved fails the build. The Zig tarball and the staged libllama are
+# checked against the recipe; under --tag, whose deps the recipe does not pin,
+# the tree keeps the Zig it was cloned with and libllama goes unchecked. A
+# build loads every core, so it takes the GPU lock and refuses while a window
+# or another GPU job holds it.
 set -eu
 H=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=bench/lib.sh
@@ -83,6 +88,11 @@ EOF
 ) || die "build not started"
 eval "$vars"
 [ -n "$tag" ] || { tag=$pin_tag; commit=$pin_commit; }
+# TAG names a build folder (dev-src-TAG) and starts the version a build reports,
+# so it takes what the recipe schema allows engine.tag; --tag is not schema-checked.
+case $tag in
+'' | *[!A-Za-z0-9._+-]*) die "a TAG takes letters, digits, dots, pluses, dashes and underscores, not '$tag'" ;;
+esac
 case $commit in
 '' | *[!0123456789abcdef]*) die "COMMIT is a full lowercase 40-digit SHA, not $commit" ;;
 esac
@@ -114,6 +124,41 @@ gpu_lock() {
 own_tree() { # TREE: git clean only runs where TREE is a checkout of its own
 	[ "$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$1" && pwd -P)" ] ||
 		die "$1 is not a git checkout of its own: move it away and run again"
+}
+
+check_out_pin() { # TREE, an own_tree: the pinned commit, fetched if it is not there, checked out, the tree clean
+	# A tag fetch that works says TAG is a tag upstream, and --force makes the
+	# local tag follow one upstream moved, so the check below reports the move
+	# instead of the fetch failing. It also fails for three other reasons, which
+	# TAG naming the version the build reports makes worth telling apart: TAG is
+	# a branch, upstream has no such ref at all, or the remote did not answer.
+	if git -C "$1" fetch -q --force --depth 1 origin tag "$tag" 2>>"$log"; then
+		_at=$(git -C "$1" rev-parse "refs/tags/$tag^{commit}") || die "no tag $tag in $1"
+	else
+		# A tag the tree already holds is what there is to check when the remote
+		# does not answer, so it is checked, as it was before the fetch.
+		_at=$(git -C "$1" rev-parse -q --verify "refs/tags/$tag^{commit}") || _at=
+		if [ -z "$_at" ]; then
+			_rc=0
+			git -C "$1" ls-remote --exit-code --heads origin "$tag" >/dev/null 2>>"$log" || _rc=$?
+			# Exit 2 is "no matching ref": the remote answered, and TAG is not a
+			# branch either, so it is a typo or a ref deleted since the pin. Any
+			# other failure is a remote that did not answer, and then the pinned
+			# commit a tree already holds is still the pinned source: build it,
+			# with both failures' reasons in the build's log.
+			[ "$_rc" -ne 2 ] ||
+				die "upstream has no tag or branch $tag ($pin_git): the pin names neither, so the build would report a version upstream does not know"
+		fi
+	fi
+	[ -z "$_at" ] || [ "$_at" = "$commit" ] ||
+		die "$tag is commit $_at in $1, not the pinned $commit. Upstream moved the tag, or COMMIT is not the one it names: read what changed before you move the pin"
+	# The pin is a commit, so the commit is what the build needs, tag or not.
+	git -C "$1" cat-file -e "$commit^{commit}" 2>/dev/null ||
+		git -C "$1" fetch -q --depth 1 origin "$commit" ||
+		die "could not fetch $commit, the commit $tag pins, from $pin_git"
+	# Back to the pin as committed. Build outputs, which git ignores, stay.
+	{ git -C "$1" checkout -q -f "$commit" && git -C "$1" clean -q -f -d; } ||
+		die "could not check out $commit in $1"
 }
 
 apply_patches() { # TREE: the recipe's patches, in order, each the bytes the recipe pins
@@ -233,18 +278,9 @@ if [ $# -eq 0 ]; then
 	if [ ! -d "$src/.git" ]; then
 		git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" "$pin_git" "$src" ||
 			die "could not clone $pin_git"
-	else
-		# --force: a tag upstream moved replaces the local one, so the commit
-		# check below reports the move instead of the fetch failing.
-		git -C "$src" fetch -q --force --depth 1 origin tag "$tag" || die "could not fetch $tag"
 	fi
 	own_tree "$src"
-	# Back to the tag as committed. Build outputs, which git ignores, stay.
-	{ git -C "$src" checkout -q -f "refs/tags/$tag" && git -C "$src" clean -q -f -d; } ||
-		die "could not check out $tag in $src"
-	at=$(git -C "$src" rev-parse HEAD)
-	[ "$at" = "$commit" ] ||
-		die "$tag is commit $at, not the recipe's $commit. Upstream moved the tag: read what changed before you move the recipe's pin"
+	check_out_pin "$src"
 	git -C "$src" submodule update -q --init --depth 1 --jobs 8 || die "could not fetch $tag's submodules"
 	apply_patches "$src"
 	build "$src" "$prod_version" "$prod"
@@ -280,12 +316,7 @@ if [ ! -d "$D/.git" ]; then
 	rm -rf "$D/lib/.mlx-build" # CMake's build folders name their own path: a copy cannot build MLX
 fi
 own_tree "$D"
-# COMMIT must be the tag's: another would build other source under the tag's version.
-git -C "$D" rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
-	git -C "$D" fetch -q --force --depth 1 origin tag "$tag" || die "could not fetch $tag"
-at=$(git -C "$D" rev-parse "refs/tags/$tag^{commit}") || die "no tag $tag in $D"
-[ "$at" = "$commit" ] || die "$tag is commit $at in $D, not $commit. If upstream moved it: git -C $D tag -d $tag, and run again"
-{ git -C "$D" checkout -q -f "$commit" && git -C "$D" clean -q -f -d; } || die "could not reset $D to $tag ($commit)"
+check_out_pin "$D"
 git -C "$D" submodule foreach -q 'git checkout -q -f . && git clean -q -f -d' || die "could not reset the submodules in $D"
 git -C "$D" submodule update -q --init --depth 1 --jobs 8 || die "could not fetch $tag's submodules"
 [ $stock = yes ] || apply_patches "$D"
