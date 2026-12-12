@@ -42,9 +42,9 @@ stops with the fix if something is wrong, and is safe to run again.
    [The server](#the-server).
 6. **Harden:** `sudo sh deep-mountain/serve/harden.sh`. See below.
 7. **Verify:** `sudo sh deep-mountain/serve/verify.sh`, logged in on the
-   Mac. It checks the server, the endpoint and its key, asks each model a
-   question, then checks `tailscaled`, FileVault, SSH, pf and the watchdog,
-   and exits with the number of failures.
+   Mac. It checks the server, its sandbox, the endpoint and its key, asks
+   each model a question, then checks `tailscaled`, FileVault, SSH, pf and
+   the watchdog, and exits with the number of failures.
 8. **Connect a client:** [clients.md](clients.md).
 
 After a `brew upgrade tailscale`, run `tailscale.sh` again: it copies the
@@ -77,6 +77,21 @@ at each start. Each served link has its own entry in
 `~/.mlx-serve/model-settings.json`, empty unless `env` is `per-model`:
 mlx-serve falls back to an entry keyed by the pack's real path, such as a
 bench step's or the mlx-serve app's, only for a link with none.
+
+**The sandbox.** The LaunchAgent does not start the build itself. It runs
+`/usr/bin/sandbox-exec -f ~/.deep-mountain/serve/mlx-serve.sb`, installed
+from [`config/mlx-serve.sb`](config/mlx-serve.sb), with the build and its
+flags. The profile refuses every outbound connection but loopback, so a
+compromised engine cannot call out or send the key or the weights anywhere,
+while `tailscale serve` still reaches the server on 127.0.0.1. It limits
+egress and nothing else: files and IPC are not confined. `sandbox-exec`
+execs the build in place, so the running process shows the build alone and
+the wrapper appears only in the LaunchAgent, where `verify.sh` reads it.
+There is no setting for this. The plan installs nothing unless
+`sandbox-exec` can run a command under the profile, and `verify.sh`
+compares the installed profile with this checkout's byte for byte, as it
+does the LaunchAgent, so an edit to either restarts the server on the next
+`install.sh`.
 
 When the plan stops on a problem, `install.sh` installs and restarts
 nothing. Otherwise it restarts the server unless the server runs the
@@ -146,6 +161,7 @@ the power settings to match.
 | `/Library/Logs/llm-server/` | `harden.sh` | The pf job's and the watchdog's errors |
 | `~/Library/LaunchAgents/com.llmserver.mlx-serve.plist` | `install.sh` | The server, in your login session, restarted if it crashes |
 | `~/Library/LaunchAgents/com.llmserver.mlx-serve-health.plist`, `~/.deep-mountain/serve/mlx-serve-health.sh` | `install.sh`, from `config/mlx-serve-health.sh` | The health check, every 60 s |
+| `~/.deep-mountain/serve/mlx-serve.sb` | `install.sh`, from `config/mlx-serve.sb` | The sandbox profile the server runs under: no network egress but loopback, mode 644 |
 | `~/.config/llm-server/api-key` | `install.sh`, once | The API key, mode 600 |
 | `~/.mlx-serve/served/`, `~/.mlx-serve/model-settings.json` | `install.sh` | A link to each served pack, and their per-model settings |
 | `~/.deep-mountain/serve/launch.json`, `started`, `clients/` | `install.sh` | The plan it installed, the server's state at its last good start, and the client configs |

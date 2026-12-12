@@ -52,6 +52,8 @@ installed=$(python3 "$SERVE/service.py" installed --home "$LLM_HOME")
 n_bad=$?
 printf '%s\n' "$installed" | sed 's/^ok    /  ok    /; s/^FAIL  /  FAIL  /'
 FAILS=$((FAILS + n_bad))
+# Empty unless the plan an older install recorded gives them, so a missing
+# fact fails its own check instead of breaking the script.
 SERVE_IDS='' SERVE_DEFAULT='' SERVE_BUILD='' SERVE_VERSION='' SERVE_COMMAND='' SERVE_ENV_MODE='' SERVE_LIMITS='' SERVE_LISTED=''
 facts=$(python3 "$SERVE/service.py" facts --home "$LLM_HOME" 2>/dev/null) && eval "$facts"
 if job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL"; then
@@ -81,6 +83,41 @@ else
 	fi
 fi
 expect "key file permissions" "$(stat -f %Sp:%Su "$KEY_FILE" 2>/dev/null)" "-rw-------:$LLM_USER"
+
+step "Sandbox"
+# The server runs under sandbox-exec, which refuses every outbound connection
+# but loopback. sandbox-exec execs the build in place, so the running process
+# has no trace of it on its command line and only the LaunchAgent shows it.
+# The profile limits egress alone: files and IPC are not confined.
+# ProgramArguments 0 to 3 are /bin/sh -c KEY_SH KEY_FILE, and the key shell
+# execs the rest (service.py's server_plist).
+arg() { plutil -extract "ProgramArguments.$1" raw -o - "$MLX_SERVE_PLIST" 2>/dev/null; }
+expect "the LaunchAgent starts the server under the sandbox" \
+	"$(arg 4) $(arg 5) $(arg 6) $(arg 7)" "$SANDBOX_EXEC -f $SANDBOX_PROFILE $SERVE_BUILD"
+expect "sandbox profile permissions" "$(stat -f %Sp:%Su "$SANDBOX_PROFILE" 2>/dev/null)" "-rw-r--r--:$LLM_USER"
+# Live, under the installed profile, as the account that runs the server.
+sandboxed() { sudo -u "$LLM_USER" "$SANDBOX_EXEC" -f "$SANDBOX_PROFILE" "$@"; }
+if [ ! -x "$SANDBOX_EXEC" ]; then
+	fail "$SANDBOX_EXEC is missing, so the server cannot start at all"
+else
+	# Both answer without the sandbox, so a refusal here is the profile's: a
+	# host to resolve, and an address to reach with no name to look up.
+	for target in https://example.com http://1.1.1.1; do
+		if sandboxed /usr/bin/curl -s -o /dev/null -m 6 "$target"; then
+			fail "the sandbox let a request out to $target"
+		else
+			pass "no egress to $target"
+		fi
+	done
+	# Loopback is still allowed, and the key is still required on it.
+	if [ -n "$pid" ]; then
+		expect "a keyless request to the server from inside the sandbox" \
+			"$(sandboxed /usr/bin/curl -s -o /dev/null -m 20 -w '%{http_code}' \
+				"http://127.0.0.1:$LLM_PORT/v1/models")" 401
+	else
+		info "no server process: the loopback check inside the sandbox needs one"
+	fi
+fi
 
 step "Nothing listens beyond loopback"
 # Every socket mlx-serve listens on, since by default it listens on every

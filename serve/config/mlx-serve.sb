@@ -1,0 +1,24 @@
+; The model server's sandbox: everything is allowed except reaching the
+; network, where only loopback is let through. mlx-serve needs no egress. Its
+; build, its packs and the key are on disk and `tailscale serve` reaches it on
+; 127.0.0.1, so a compromised engine cannot call out, or send the key or the
+; weights anywhere.
+;
+; It limits egress and nothing else. The server may still read and write every
+; file its account can, run programs and talk over IPC: this is no filesystem
+; or IPC confinement. The one thing every profile adds is that a sandboxed
+; process cannot exec a setuid program, /bin/ps among them. mlx-serve execs
+; none.
+;
+; service.py installs this file at ~/.deep-mountain/serve/mlx-serve.sb, and
+; the LaunchAgent runs
+;     /usr/bin/sandbox-exec -f ~/.deep-mountain/serve/mlx-serve.sb BUILD FLAGS...
+; sandbox-exec execs the build in place, so `ps` shows the build alone and no
+; wrapper, which is why the recorded plan's command line names none.
+; verify.sh compares the installed bytes with this file, and checks live that
+; egress is refused and loopback is not. /usr/bin/sandbox-exec is deprecated
+; by Apple; it still applies a profile on macOS 26.
+(version 1)
+(allow default)
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*"))

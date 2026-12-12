@@ -166,10 +166,11 @@ class Plan(Base):
         changed = self.render()
         job = self.job()
         served = str(self.p["served"])
-        self.assertEqual(job["ProgramArguments"][:5],
-                         ["/bin/sh", "-c", svc.KEY_SH, str(self.p["key_file"]), str(self.p["builds"] / BUILD / "mlx-serve")])
-        self.assertEqual(job["ProgramArguments"][5:],
-                         ["--model", f"{served}/beta", "--model-dir", served, "--host", "127.0.0.1", "--port", "8000",
+        self.assertEqual(job["ProgramArguments"],
+                         ["/bin/sh", "-c", svc.KEY_SH, str(self.p["key_file"]),
+                          "/usr/bin/sandbox-exec", "-f", str(self.p["sandbox"]),
+                          str(self.p["builds"] / BUILD / "mlx-serve"),
+                          "--model", f"{served}/beta", "--model-dir", served, "--host", "127.0.0.1", "--port", "8000",
                           "--api-key-env", "MLX_SERVE_API_KEY", "--api-key-strict", "--log-file", "off",
                           "--ctx-size", "262144", "--kv-quant", "8", "--warmup-full"])
         self.assertEqual((job["Label"], job["KeepAlive"], job["RunAtLoad"]), (svc.LABEL, {"SuccessfulExit": False}, True))
@@ -213,8 +214,8 @@ class Plan(Base):
         self.render()
         changed = self.render(serve_json(default="alpha"))
         self.assertIn(f"server {self.p['plist']}", changed)
-        self.assertIn("--model", self.job()["ProgramArguments"])
-        self.assertEqual(self.job()["ProgramArguments"][6], str(self.p["served"] / "alpha"))
+        args = self.job()["ProgramArguments"]
+        self.assertEqual(args[args.index("--model") + 1], str(self.p["served"] / "alpha"))
 
     def test_a_model_dropped_from_serve_json_leaves_the_served_folder(self):
         self.render()
@@ -420,7 +421,9 @@ class Env(Base):
         self.assertEqual(f["SERVE_LIMITS"], "beta - -\nalpha 100 1000000")  # - : the build's own default
         self.assertEqual(f["SERVE_IDS"], "beta alpha")
         self.assertEqual(facts_of(svc.facts(self.home))["SERVE_LIMITS"], f["SERVE_LIMITS"])
-        self.assertEqual(f["SERVE_COMMAND"], " ".join(self.job()["ProgramArguments"][4:]))
+        args = self.job()["ProgramArguments"]
+        build = str(self.p["builds"] / BUILD / "mlx-serve")
+        self.assertEqual(f["SERVE_COMMAND"], " ".join(args[args.index(build):]))
         self.assertEqual(f["SERVE_ENV_MODE"], "per-model")
 
 
@@ -468,8 +471,9 @@ class Installed(Base):
         job["ProgramArguments"].append("--extra")
         self.p["plist"].write_bytes(plistlib.dumps(job))
         (self.p["served"] / "alpha").unlink()
+        self.p["sandbox"].write_bytes(b"(version 1)\n(allow default)\n")
         fails = [l for l in svc.installed(self.home) if l.startswith("FAIL")]
-        self.assertEqual(len(fails), 2, fails)
+        self.assertEqual(len(fails), 3, fails)
 
     def test_the_cli_reports_through_exit_status(self):
         run = lambda *a: subprocess.run([sys.executable, str(SERVE / "service.py"), *a], capture_output=True,
@@ -494,7 +498,8 @@ class Installed(Base):
         served = self.p["served"]
         for name, edit in (("settings", lambda: self.p["settings"].write_text(json.dumps({str(served / "beta"): {"x": 1}}))),
                            ("link", lambda: (served / "alpha").unlink()),
-                           ("plist", lambda: self.p["plist"].write_bytes(self.p["plist"].read_bytes() + b" "))):
+                           ("plist", lambda: self.p["plist"].write_bytes(self.p["plist"].read_bytes() + b" ")),
+                           ("sandbox", lambda: self.p["sandbox"].write_bytes(b"(version 1)\n(allow default)\n"))):
             with self.subTest(name):
                 self.render()
                 before = svc.server_stamp(self.home)
@@ -505,6 +510,39 @@ class Installed(Base):
         (self.p["models"] / "org/Beta-8bit" / "w.safetensors").write_bytes(b"w")  # the pack made again
         self.render()
         self.assertNotEqual(svc.server_stamp(self.home), before)
+
+class Sandbox(Base):
+    """The server runs under sandbox-exec, with the profile config/mlx-serve.sb, installed beside the plan."""
+
+    def test_render_installs_the_checkout_s_profile_where_the_launch_agent_names_it(self):
+        changed = self.render()
+        self.assertEqual(self.p["sandbox"], self.home / ".deep-mountain" / "serve" / "mlx-serve.sb")
+        self.assertIn(f"server {self.p['sandbox']}", changed)  # server, so a change to it restarts the server
+        self.assertEqual(self.p["sandbox"].read_bytes(), svc.SANDBOX_SRC.read_bytes())
+        self.assertEqual(self.p["sandbox"].stat().st_mode & 0o777, 0o644)
+
+    def test_a_sandbox_that_cannot_run_stops_the_plan_before_anything_is_installed(self):
+        """install.sh would otherwise start a LaunchAgent that cannot run and wait out its /health timeout."""
+        with mock.patch.object(svc, "sandbox_problem", lambda: "no sandbox-exec here"):
+            self.assertIn("no sandbox-exec here", self.problems())
+        for gone in ("plist", "sandbox", "served"):
+            self.assertFalse(self.p[gone].exists(), gone)
+
+    @unittest.skipUnless(sys.platform == "darwin", "sandbox-exec is macOS's; the tests also run on Linux")
+    def test_the_profile_runs_a_command_and_the_key_still_reaches_it(self):
+        """What the plan's guard asks of the profile, and what the LaunchAgent asks of it: the key shell execs
+        sandbox-exec, which execs the command with the key in its environment, and an empty key still stops the
+        start."""
+        self.assertIsNone(svc.sandbox_problem())
+        key = self.tmp / "key"
+        key.write_text("abc123\n")
+        sh = ["/bin/sh", "-c", svc.KEY_SH, str(key), svc.SANDBOX_EXEC, "-f", str(svc.SANDBOX_SRC)]
+        out = subprocess.run(sh + ["sh", "-c", 'printf "%s|%s" "$MLX_SERVE_API_KEY" "$*"', "x", "--flag"],
+                             capture_output=True, text=True)
+        self.assertEqual((out.returncode, out.stdout), (0, "abc123|--flag"), out.stderr)
+        key.write_text("\n")
+        self.assertEqual(subprocess.run(sh + ["true"]).returncode, 1)
+
 
 class Health(unittest.TestCase):
     """The health check with launchctl, curl and id stubbed: each stub logs its arguments."""
