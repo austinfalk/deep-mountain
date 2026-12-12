@@ -24,10 +24,12 @@ two). The go/no-go gates in [the roadmap](#the-roadmap) are the only place
 this plan commits to anything.
 
 If you read two sections, read [the memory ceiling](#the-gpu-memory-ceiling),
-which is what could stop the whole plan, and
+which holds the figures that could stop the whole plan, and
 [Stage 0](#stage-0-needs-no-machine-change), which is the work that can
-start today. If you are about to quote a number from somewhere else about Apple
-Silicon on Linux, read
+start today. One model is resident at a time, so the memory test is per
+model rather than a sum, and the open risk is whether an unload on Linux
+gives its memory back. If you are about to quote a number from somewhere
+else about Apple Silicon on Linux, read
 [the two contradictions](#the-two-contradictions-and-what-to-do-about-them)
 first.
 
@@ -300,12 +302,33 @@ scan of both ledgers and of the gate files, not a sample.
 | Qwen4-35B-A3B 8-bit, as served | ledger peak, any step | 118 | 51.8 GiB | 56.9 GiB |
 
 The Qwen4 gate figure is the one its recipe records in `needs.measured`.
-The packs themselves are 18 GiB (Inkling 2 Mini 8-bit) and 57 GiB (Qwen4
-8-bit) on disk, so for Inkling most of the peak is the KV cache and the
-prefix cache, and for Qwen4 most of it is weights.
+The packs themselves are **17.5 GiB** (Inkling 2 Mini 8-bit) and **56.7
+GiB** (Qwen4 8-bit) on disk, measured on this machine on 2026-12-11 with the
+command below. Qwen4's recipe carries the same pack size in
+`needs.disk_gb`.
 
-Put those peaks against the ceilings and the picture is sharp. Both models
-want more GPU memory than the per-client unreclaimable ceiling of about
+```sh
+du -sk ~/.mlx-serve/models/local/Inkling-2-Mini-8bit \
+	~/.mlx-serve/models/ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit \
+	| awk '{printf "%.1f GiB\t%s\n", $1/1048576, $2}'
+```
+
+So for Inkling most of the peak is the KV cache and the prefix cache. For
+Qwen4 the arithmetic runs the other way and the gap is worth naming. The
+51.8 GiB ledger peak is 4.9 GiB **under** the pack on disk, so either part
+of the pack is never resident or the `ioreg` reading does not count all of
+it. Part of it is accounted for. The pack carries a 0.9 GiB MTP head, and no
+launch of ours passes `--mtp`, so that head may never be resident. The rest
+is unexplained and it is on
+[the unmeasured list](#open-questions-and-the-unmeasured-list).
+
+That gap matters in one direction. On macOS the system can drop clean
+file-backed pages, and on the Asahi stack the GPU's backing is pinned and
+cannot be dropped. So read every macOS peak in this document as a **floor**
+for the Linux figure rather than an estimate of it (inferred).
+
+Put those peaks against the ceilings and the picture is sharp. Each model
+wants more GPU memory than the per-client unreclaimable ceiling of about
 31.4 GiB. Inkling at production's 8 GB prefix cache, 40.1 GiB, sits under
 the device-wide 42.1 GiB and over the per-client 31.4 GiB. Qwen4's 48.8 GiB
 is over both.
@@ -324,34 +347,122 @@ numbers from this machine class change the arithmetic in our favour:
 
 | Fact | Consequence |
 |---|---|
-| One Vulkan process on these laptops maps only about **60 GB** | a hard per-process ceiling well below the 64 GB of installed memory, and it binds on the **sum** of everything one process holds |
-| The Omarchy graphics driver defaults a program to **90% of memory**, and `HK_SYSMEM` set to a byte size lifts that | so roughly 57 GB is available to one process by default, which is more than the 42.1 GiB device-wide figure the kernel percentages imply, and the author's own fit calculations are done on that basis |
+| One Vulkan process on these laptops maps only about **60 GB** | a hard per-process ceiling well below the 64 GB of installed memory, and it binds on the **sum** of everything that process holds at one instant: the loaded pack, its KV cache and its prefix cache |
+| The Omarchy graphics driver defaults a program to **90% of memory**, and `HK_SYSMEM` set to a byte size lifts that | so about **57 GB** is what one process gets without asking, which is more than the 42.1 GiB device-wide figure the kernel percentages imply, and the author's own fit calculations are done on that basis |
 | Host-RAM PLE offload cut GPU memory for Qwen4-35B-A3B on this exact machine class from **over 33 GB to 21.7 GB** | a real lever that does not exist on our macOS side, and the single largest memory saving available on Linux |
+
+**The 57 GB default and the 60 GB map are one pair, and they need converting
+before anything is compared against them.** 57 GB is the default budget,
+which `HK_SYSMEM` or `BRL_SYSMEM` raises. 60 GB is the map ceiling, which
+nothing raises. Both reach us in decimal GB, and every peak measured on this
+machine is in GiB, so the comparison takes one conversion. The default budget
+is about **53.1 GiB** and the map ceiling about **55.9 GiB**. Read the two
+published figures as binary instead and they become 57 GiB and 60 GiB, which
+is 3 to 4 GiB more room. That difference is larger than Qwen4's headroom, so
+the reading decides the answer. Stage 1 measures the real numbers on the box.
+Until it does, this document uses the conservative decimal reading, and it
+names the two figures the same way everywhere.
 
 The author's own fit page carries the clinching datapoint for the format
 question: a **27B dense model at 8-bit fits on Omarchy to about 190,000
 tokens**, and in MXFP8 to about 207,000. So an 8-bit pack holding a large
 context on Omarchy is a measured fact, not a hope.
 
-**This reframes Qwen4's problem, and it is worth being precise because the
-obvious conclusion is wrong.** An 8-bit Qwen4-35B-A3B is roughly 35 to 40 GB
-of weights, which fits in the roughly 57 GB one process gets by default,
-with KV, and PLE offload would give back more. So the pack is **not** simply
-over every ceiling.
+### One model is resident at a time, and that is what has to fit
 
-What does not fit is **both models at once**. Our design serves Inkling and
-Qwen4 from one mlx-serve process so that a model switch is fast and the two
-share one budget. On Linux, one process maps about 60 GB, and 18 GiB plus 35
-to 40 GB of weights plus two KV caches does not go into it. That is the real
-constraint, it is specific, and it is structural rather than a matter of
-tuning.
+An earlier draft of this section said an 8-bit Qwen4-35B-A3B is 35 to 40 GB
+of weights, and concluded that the two models cannot both be resident in one
+process, so Linux would need two processes, one model per boot, or Qwen4 at
+4-bit. Both halves were wrong, and the correction changes the plan rather
+than a figure. The number was the **4-bit** pack's 35.22 GB read as the
+8-bit pack's weights. The design never holds two models resident.
 
-Three ways out, and the roadmap should pick one deliberately rather than
-discover this at Stage 2: serve the two models from two processes on Linux
-and give up the shared budget and the fast switch. Serve one model per boot.
-Or take Qwen4 to 4-bit, where the measured pack is 35.22 GB on disk and PLE
-offload has been shown to cut its resident footprint by a third. Only the
-last keeps the design we have.
+What the design does. One mlx-serve process lists every pack it serves, each
+under the id clients use, and a request's `model` field picks one. The server
+loads a pack when a request first names it. `serve/verify.sh` exercises that
+path on every install by asking each listed model a follow-up and leaving
+the default loaded last. `--max-resident-models` sits at its default of 3,
+and memory allows one, so a request for the other model unloads the loaded
+one and loads the one it asked for. The two models share a budget by taking
+turns in it, not by occupying it together.
+
+So the Linux question is not whether two packs fit. It is whether one pack
+fits, with its KV cache and its prefix cache, inside the per-process
+ceiling. Against the conservative 53.1 GiB default budget, using the peaks
+measured on this machine:
+
+| Loaded model, as served | Peak GPU in use | Under the 53.1 GiB default budget by |
+|---|---|---|
+| Inkling 2 Mini 8-bit, 8 GB prefix cache, speed panel | 40.1 GiB | 13.0 GiB |
+| Inkling 2 Mini 8-bit, 16 GB prefix cache, `gates` | 49.5 GiB | 3.6 GiB |
+| Qwen4-35B-A3B 8-bit, 8 GB prefix cache, `gates` | 48.8 GiB | 4.3 GiB |
+| Qwen4-35B-A3B 8-bit, as served, ledger peak over any step | 51.8 GiB | 1.3 GiB |
+
+Every row is at 262,144 tokens with 8-bit KV. So both models fit, one at a
+time, at the full served context. Inkling fits with room. Qwen4's worst
+recorded step leaves 1.3 GiB, which is 2.4% of the budget, and that is the
+real memory finding of this plan. Qwen4 has a headroom problem rather than a
+fit problem.
+
+Three things make that headroom tighter than it reads. The macOS peak is a
+floor for the Linux figure, because Linux cannot drop the pages macOS can.
+Inkling's `gates` peak at production's 8 GB prefix cache is still
+unmeasured, and the one gate figure we have is at 16 GB. And the budget
+itself is an inference until `MemTotal` and the ceilings are read on the box.
+
+Two of the three levers need no new pack. `HK_SYSMEM` or `BRL_SYSMEM` lifts
+the 90% default toward the map ceiling, which is worth about 2.8 GiB.
+Host-RAM PLE offload cut Qwen4's GPU memory from over 33 GB to 21.7 GB on
+this machine class, which is far more than the gap and is the largest memory
+lever on Linux. The third lever is a smaller pack, and
+[the format strategy](#model-format-strategy) says what it costs in work and
+in accuracy.
+
+### What a switch costs, and what Linux has to prove about it
+
+One resident model makes every model change an unload and a load, so the
+switch is what this design has to carry to Linux. Measured on macOS on
+2026-12-11: a switch into Qwen4 takes about **8 s**, and a switch into
+Inkling about **13.5 s**. The asymmetry runs against pack size, since Qwen4
+is three times Inkling on disk. Both figures include releasing the model
+that was loaded, and whether that release dominates is unmeasured. So the
+macOS figures do not predict the Linux ones even in their ordering.
+
+A switch also drops Qwen4's prefix cache, measured the same day. Refilling a
+33K prompt costs about 59 s of prefill at Qwen4's 564 tok/s median, so on a
+client that alternates models the lost cache costs more than the load does.
+`--prefix-cache-disk` would keep a tier across a switch and it is untested on
+either platform.
+
+**The Linux question is whether an unload gives the memory back.** On macOS
+it does, and the evidence is that production alternates models all day
+without the server being killed for memory. On the Asahi stack the GPU's
+backing is pinned shmem, Vulkan allocators commonly keep freed device memory
+in a pool of their own, and a process's map does not have to shrink when the
+driver's accounting does. If a freed pool is retained, the second switch has
+to find another 50 GiB inside a map that still holds the first model's, and a
+60 GB map has room for exactly one of our packs. Fragmentation inside the map
+can fail a switch even when the totals look fine. A retained pool is also
+charged to `RssShmem`, which is what makes it the memory-accounting problem
+the next paragraph describes.
+
+Testing that is cheap, and it splits across two stages because the server
+unloads a pack only when a request names a different one. So the test needs
+two packs, and Stage 1 has one model. Run it in Stage 1 on two Inkling packs,
+which measures whether an unload returns memory at all. Repeat it in Stage 2
+with Qwen4 in the loop, which is the case that has to free 50 GiB and then
+allocate 50 GiB inside a 60 GB map.
+
+The procedure is the same both times. Load one pack, switch to the other,
+switch back, and repeat for 10 cycles. After each step read the driver's
+`gpu_memory` attribute, including `user_resident`, `user_committed`,
+`held_limit` and `refused`, and read the server's `RssShmem` and `VmSize`
+from `/proc/PID/status`. The gate is that every reading returns to its value
+after the first load of the same pack, within a stated tolerance, that
+`refused` stays zero, and that the switch time does not grow across cycles. A
+reading that climbs cycle over cycle is the single-process design failing on
+Linux. Two processes and one model per boot remain the fallbacks for that
+case. They are no longer the starting position.
 
 One more consequence, and it is the likeliest way a Linux deployment dies.
 `aurora.oom_attribution` is `1` by default, so the server's pinned GPU bytes
@@ -531,16 +642,19 @@ For scale, the same author's closest same-class datapoint is a 35B-A3B at
 so 24 on an M1 Max is in line with the family rather than an outlier either
 way.
 
-Our 8-bit pack is not the Linux pack, though for a narrower reason than it
-first appears. Affine 8-bit misses the fast gather path, so the MoE experts
-fall to the scalar kernel. The memory objection is weaker than it looks: an
-8-bit 35B fits the roughly 57 GB one Linux process gets by default, and a
-27B at 8-bit is published as fitting to about 190,000 tokens of context. The
-binding constraint is
-[serving both models from one process](#three-measured-facts-move-the-ceiling-and-one-of-them-is-a-lever),
-not this pack on its own. The 4-bit pack that was measured is 35.22 GB on
-disk, and nobody has published what it needs resident, so whether even the
-4-bit pack serves 262,144 tokens under the ceiling is unmeasured.
+Our 8-bit pack is not the Linux pack, and the reason is the kernel rather
+than the memory. Affine 8-bit misses the fast gather path, so the MoE experts
+fall to the scalar kernel. On memory the pack is tight rather than excluded.
+It is 56.7 GiB on disk, its worst measured step on this machine peaks at
+51.8 GiB, and only one model is resident at a time, so it fits the 53.1 GiB
+default budget with 1.3 GiB to spare and the Linux figure can only be
+higher. A 27B at 8-bit is published as fitting to about 190,000 tokens of
+context. The 4-bit pack that was measured is 35.22 GB on disk, which is 32.8
+GiB, and nobody has published what it needs resident, so what a 4-bit pack
+leaves for a 262,144-token KV cache is unmeasured too. Headroom is the open
+question at both widths, and
+[the memory section](#one-model-is-resident-at-a-time-and-that-is-what-has-to-fit)
+says which levers close it.
 
 The llama.cpp fallback is also worse than it looks on Linux, and this is
 easy to get wrong. mlx-serve's Linux graph links llama.cpp's **CUDA**
@@ -1041,10 +1155,16 @@ one of nine names it owns. So a recipe can set `--lan-share all`, which
 advertises the server over mDNS and opens an inference surface to
 non-loopback clients. Or `--lan-discover`. Or `--recall`, whose own help
 says in capitals that the record stores every prompt and reply. Or
-`--prefix-cache-disk`, `--cache-transfer`, `--metrics`,
-`--skip-mem-preflight`, `--config-overrides`, `--hf-overrides` or the
-`--dist` family. None of those is anything we serve, and two of them undo
-the loopback design using the port the service is supposed to own.
+`--cache-transfer`, `--metrics`, `--skip-mem-preflight`,
+`--config-overrides`, `--hf-overrides` or the `--dist` family. None of those
+is anything we serve, and two of them undo the loopback design using the port
+the service is supposed to own.
+
+`--prefix-cache-disk` is a separate case and the split has to get it right.
+It is a candidate under test, because
+[a model switch drops the prefix cache](#what-a-switch-costs-and-what-linux-has-to-prove-about-it),
+so it belongs with the flags the service sets rather than with the flags a
+recipe may never set.
 
 Split `OWNED` into flags the service sets and flags a recipe may never set,
 and replace the environment pass-through with an allowlist. Today's real
@@ -1334,13 +1454,17 @@ clock.
 | Problem | Fixed by | Not fixed by |
 |---|---|---|
 | The experts fall to the scalar kernel | MXFP8 experts, which keep eight bits a weight and get a fast shader | staying on affine 8-bit |
-| Both models cannot be resident in one process under the 60 GB map limit | NVFP4 or MXFP4 or affine 4-bit at group 64, which halve Qwen4's weights, or PLE offload, or two processes | MXFP8, which is the same size |
+| Qwen4's resident peak leaves 1.3 GiB under the default per-process budget, and the Linux figure can only be higher | PLE offload, which is worth far more than the gap, or `HK_SYSMEM` toward the map ceiling, or a four-bit expert format, which halves the expert weights | MXFP8, which is the same size |
 
-So MXFP8 buys speed at the same size, and a four-bit format buys both. If
-the memory measurement in Stage 0 says Qwen4 is over the ceiling by more
-than a prefix cache, the four-bit formats are the only candidates, and the
-re-quantization has to hit the fast path's exact layout rather than merely
-be four bits.
+So MXFP8 buys speed at the same size, and a four-bit format buys speed and
+headroom. Those are not equal candidates, and they stopped being equal when
+the both-resident premise went. MXFP8 attacks the limiter the project itself
+named, it keeps eight bits a weight, and it is the only one of the two that
+can pass a numerics-only accuracy band. A four-bit format buys headroom that
+PLE offload buys more of, and it fails the accuracy rule as written. So try
+MXFP8 first and hold four bits as the fallback for the case where Stage 1
+measures a Linux footprint the levers cannot fit. Either re-quantization has
+to hit the fast path's exact layout rather than merely be the right width.
 
 Formats, in the order worth trying:
 
@@ -1348,14 +1472,14 @@ Formats, in the order worth trying:
 |---|---|---|
 | Inkling in its native floating-point formats | omarchy-mlx has gather shaders for both, and serving the original numerics is the best accuracy outcome available | a converter path we do not have |
 | Inkling 4-bit | the only Inkling quantization with a published omarchy-mlx number on this chip | its own KLD verdict against the original |
-| Qwen4 with NVFP4 or 4-bit group-64 experts, attention and dense layers at 8-bit | the only route that fixes memory and the kernel together | a new pack, a new KLD run, a new noise series |
-| Qwen4 with MXFP8 experts | fixes the kernel alone, at full 8-bit precision | useless if memory is the binding constraint |
-| Qwen4 8-bit unchanged | no work | blocked twice over: over every ceiling, and on the scalar gather path |
+| Qwen4 with MXFP8 experts | fixes the named limiter at eight bits a weight, and it is the only Qwen4 candidate that can pass the accuracy rule as written | it adds no headroom, and no Linux number is published at this width |
+| Qwen4 with NVFP4 or 4-bit group-64 experts, attention and dense layers at 8-bit | fixes the kernel and buys headroom, and four bits is the only width with a measured Linux decode figure for this model | a new pack, a new KLD run, a new noise series, and it fails a numerics-only band |
+| Qwen4 8-bit unchanged | no work | the scalar gather path, and 1.3 GiB of measured headroom before Linux adds its own cost |
 
 Mixed precision is the interesting cell either way. The kernel gap and most
 of the size are both in the MoE expert weights, so keeping attention and the
 dense layers at 8-bit holds most of the accuracy while moving the part that
-is both too big and too slow.
+is slow, and at four bits the part that is also large.
 
 Nothing converts an MLX quantization to GGUF, so a pack is never shared
 between the MLX path and the llama.cpp fallback. Each format is its own
@@ -1454,9 +1578,13 @@ route, and a key that never reaches the process table all make today's macOS
 production better, and they are the same requirements the Linux server would
 have to meet.
 
-**Stage 0 go/no-go.** At least one model fits a ceiling we can set, at a
-context and prefix cache we would actually serve. If neither does, the plan
-stops here until a smaller pack exists, and the work moves to
+**Stage 0 go/no-go.** Each model, on its own, fits a ceiling we can set, at
+the context and prefix cache we serve. One model is resident at a time, so
+this is a per-model test and never a sum of the two. Today's macOS peaks say
+both pass, with 1.3 GiB to spare on Qwen4, so what this gate really decides
+is whether that holds once the Linux figures replace the macOS floors. If a
+model does not fit, the plan stops for that model until PLE offload or a
+smaller pack closes the gap, and the work moves to
 [the format strategy](#model-format-strategy).
 
 ### Stage 1: one disk, one model, one A/B
@@ -1472,23 +1600,29 @@ stays bootable and untouched, which is the whole rollback plan.
 |---|---|
 | Install Omarchy on an external disk, headless, lingering, with the pinned kernel and driver | the machine boots to a serving state with no graphical session, and macOS still boots |
 | Confirm the driver | the Vulkan device reports `Borealis` and the pinned version, cooperative matrix is present, and nothing fell back to software |
-| Measure `MemTotal` and the real ceilings | every byte figure in the budget table is measured on the box, and `refused` stays zero while the pack loads |
+| Measure `MemTotal` and the real ceilings, and settle whether the 57 GB default and the 60 GB map are decimal or binary | every byte figure in the budget table is measured on the box, and `refused` stays zero while the pack loads |
 | Build mlx-serve for Linux from the recipe pin | the binary serves the pack, `/v1/models` lists it, and a request answers |
 | Choose the Linux Inkling pack, and write down why | one pack named, with its accuracy consequence stated. Our affine 8-bit pack has no fast gather path on Linux, and a 4-bit pack cannot pass a numerics-only band, so this choice is made before the A/B, not after it |
+| Run the switch-cycle test on two Inkling packs: load one, switch to the other, switch back, 10 cycles | every `gpu_memory` and `RssShmem` reading returns to its first-load value for the same pack within a stated tolerance, `refused` stays zero, and the switch time does not grow across cycles. A reading that climbs cycle over cycle is the single-process design failing, and Stage 2 then repeats this with Qwen4 in the loop, which is the hard case |
+| Time a switch in each direction, and check whether the prefix cache survives one | two figures, and a yes or no on the prefix cache with `--prefix-cache-disk` off and on. Two Inkling packs are not comparable with macOS's 8 s and 13.5 s, which are Inkling against Qwen4, so that comparison waits for Stage 2 |
 | Measure noise on Linux | 5 clean runs over 2 windows for every metric the A/B judges. Without this `compare` returns no verdict, by design. For a sanity reference, the author's cleanest published series on this machine class holds **under 0.5% within-arm** across 10 alternating decode runs, so a Linux noise floor far above that means the harness or the machine is wrong, not the backend |
 | Run the instrument check on Linux | a numerics band for the Linux build. The macOS band does not transfer |
 | A/B Inkling, macOS against Linux | decode no worse than macOS past the noise, prefill and time to first token at 30K no worse past the noise, KLD inside the Linux band, perplexity not worse |
 
 **Stage 1 go/no-go.** Inkling on Linux is at least as fast as Inkling on
-macOS on decode, no worse on prefill, and inside the accuracy rule that the
-pack choice above committed to. A loss on any of the three is a no-go and
-sends the work upstream rather than forward. A pass that needed the accuracy
+macOS on decode, no worse on prefill, inside the accuracy rule that the pack
+choice above committed to, and an unload gives its memory back over 10 cycles
+between two Inkling packs. A loss on any of the four is a no-go and sends the
+work upstream rather than forward. A failed cycle is the one that sends it to
+two processes or one model per boot instead. A pass that needed the accuracy
 rule widened is not a pass until the user says the wider rule is the rule.
 
 ### Stage 2: Qwen4
 
-Qwen4 needs a smaller expert format for memory and a fast gather kernel for
-speed. Either an upstream kernel or a re-quantization clears both.
+Qwen4 needs a fast gather kernel for speed, and more headroom than the 1.3
+GiB its 8-bit pack leaves. An upstream kernel, a re-quantization or PLE
+offload each clear part of that, and only the speed half is on the critical
+path.
 
 Start from the measured facts rather than hope. Qwen4 4-bit on this chip is
 24.41 tok/s at its newest published reading, and the llama.cpp Vulkan
@@ -1500,13 +1634,15 @@ host-RAM PLE offload is worth a third of the resident footprint.
 
 | Path | Gate |
 |---|---|
-| MXFP8 experts, 8 bits a weight with a fast shader | decode well clear of the llama.cpp fallback. It does not help memory at all, so it only matters if Stage 0 says memory is not the binding constraint |
+| MXFP8 experts, 8 bits a weight with a fast shader | decode well clear of the llama.cpp fallback, KLD inside the Linux band, and the resident peak under the ceiling once a lever is applied. It adds no headroom, so it runs with PLE offload or a raised `HK_SYSMEM` rather than instead of them. Try this one first |
 | NVFP4, MXFP4 or affine 4-bit at group 64, with attention and dense layers at 8-bit | KLD inside the Linux band, perplexity not worse, the gates pass, and the pack fits the ceiling with headroom. The re-quantization has to hit the fast path's exact layout, not merely be four bits |
 | Upstream kernel work on this model's shapes | Inkling went from 5.35 to about 54 tok/s in nine days of dispatch-cutting. Whether the same is available for a 35B MoE is unknown, and it is upstream's call, not ours |
 | The llama.cpp Vulkan fallback | measured on this machine, not quoted. It is the floor the MLX path has to beat |
+| The switch-cycle test with Qwen4 in the loop, 10 cycles | the hard case for [the memory-return question](#what-a-switch-costs-and-what-linux-has-to-prove-about-it), since it frees about 50 GiB and allocates about 50 GiB inside a 60 GB map. The same gate as Stage 1, plus a switch time to set against macOS's 8 s and 13.5 s |
 
 **Stage 2 go/no-go.** A Qwen4 pack that fits the ceiling, passes the
-accuracy rule, and beats the measured llama.cpp fallback on this machine.
+accuracy rule, beats the measured llama.cpp fallback on this machine, and
+survives 10 switch cycles against Inkling with its memory returned each time.
 If no path clears the fallback, the honest answer is to serve Qwen4 on
 llama.cpp and Inkling on MLX, and to say so, rather than to call a 0.35
 times result a port. Note what that costs: llama.cpp cannot be served
@@ -1586,7 +1722,7 @@ a thing the plan currently assumes.
 | Whether mlx-serve on omarchy-mlx can load Inkling's native NVFP4 and MXFP8 weights | it is the only route that satisfies the fast gather path and the numerics-only accuracy rule at the same time, so it decides whether the accuracy rule has to be widened | Stage 0, a load attempt |
 | Which allocation path MLX's buffers take | it decides whether the per-client 50% ceiling applies, and so whether Inkling serves at all | Stage 0, by reading source |
 | Inkling's gate peak at an 8 GB prefix cache | the gate figure we have is at 16 GB, so the production launch's worst case is unknown | Stage 0, on macOS |
-| What the measured Qwen4 4-bit pack needs resident | it is 35.22 GB on disk and no resident figure is published, so whether it serves 262,144 tokens under the ceiling is unknown | Stage 2 |
+| What the measured Qwen4 4-bit pack needs resident | it is 35.22 GB on disk, which is 32.8 GiB, and no resident figure is published, so what it leaves for a 262,144-token KV cache is unknown. This is also the figure an earlier draft of this document misread as the 8-bit pack's weights | Stage 2 |
 | Qwen4 at anything other than 4-bit on omarchy-mlx | 4-bit is measured, 21.12 to 24.41 tok/s across three readings. Nothing else is | Stage 2, or upstream |
 | Prefill and time to first token on omarchy-mlx at 30K and above | no long-context figure is published for the MLX path on Linux at any length, and the project says its long-context admission curves are still unmeasured. Our clients send long prompts, so this matters as much as decode | Stage 1 |
 | What our macOS numbers owe to speculative decoding | the Linux build has no ds4 and turns MTP off by default, so a naive A/B credits Linux with a loss it did not cause | Stage 0, by running a macOS arm with drafting off |
@@ -1596,7 +1732,10 @@ a thing the plan currently assumes.
 | The cost of running headless | a headless server cannot be the user's Omarchy desktop. That is a trade this plan names but does not resolve | the user, not a measurement |
 | Thermal behaviour under Linux | there is no `pmset -g therm` equivalent, so a thermally throttled run may not be identifiable as one | Stage 1, by recording the thermal zone |
 | What the `joshuawarren.com` field notes say | the archive was not read in full, and it is where numbers sometimes appear first | a read of the archive, any time |
-| Whether both models can be resident in one mlx-serve process on Linux | one Vulkan process maps about 60 GB, and 18 GiB plus an 8-bit Qwen4 plus two KV caches does not fit. It decides whether the single-process design survives the move | Stage 1, once a pack loads: read the map size and the resident total |
+| Whether unloading a model returns its memory to the driver and to the process's map | one model is resident at a time, so repeated switches are the design rather than an edge case. If a freed pool is retained, the second switch has to find another 50 GiB inside a 60 GB map, and the single-process design does not survive the move | Stage 1 on two Inkling packs for the mechanism, Stage 2 with Qwen4 in the loop for the hard case, 10 cycles each |
+| What a model switch costs on Linux | it is about 8 s into Qwen4 and 13.5 s into Inkling on macOS, the asymmetry is unexplained, and a client that alternates models pays it on every change | Stage 2, since the macOS figures are Inkling against Qwen4 |
+| Whether the prefix-cache disk tier works on Linux | a switch drops Qwen4's prefix cache, which costs about 59 s of prefill at 33K, and `--prefix-cache-disk` is untested on either platform | Stage 1 beside the switch timing. Worth a macOS reading first |
+| Why Qwen4's resident peak is 4.9 GiB under its pack on disk | the 0.9 GiB MTP head covers part of it. The rest decides whether the macOS peak is a usable floor for the Linux figure or an underestimate of one | Stage 0, from the `kvmem` step and the pack's tensor list |
 | What host-RAM PLE offload costs in speed | it cut Qwen4's GPU memory from over 33 GB to 21.7 GB on this machine class, which is the largest memory lever on Linux, and no speed figure was published beside it | Stage 2, an A/B with the offload on and off |
 | Whether Inkling's published Linux decode is 19, 36 or 54 tok/s | three figures exist across ten days from the same author on the same chip, and he flags the middle one as a different stack epoch. It is the difference between parity and half | Stage 1 measures it ourselves, which is the only resolution |
 | Whether Metal initialises under a `sandbox-exec` profile that denies outbound network | it decides whether macOS can have an egress boundary at all, which is the single most valuable control we do not have | one model load and one completion inside a profile, on an idle GPU |
