@@ -3,6 +3,7 @@
   "build": "main-b0e52437-r7-pmenvladpin",
   "env": "per-model",
   "args": {
+    "--max-resident-models": "3",
     "--prefill-chunk": "4096",
     "--prefix-cache-mem": "8GB"
   },

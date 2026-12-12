@@ -275,6 +275,17 @@ class Plan(Base):
                                 capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(pl["recipes"][B]["commit"], tagged)  # the commit, not the tag object
 
+    def test_the_recipes_it_serves_have_to_pin_one_engine(self):
+        """One process runs one engine. serve.json's build names a folder under ~/.mlx-serve/builds, not a pin, and
+        args settles the launch flags, so without this a half-updated pair of recipes installs without a word."""
+        self.plan()  # the fixtures agree, field for field
+        other = recipe(B, dict(BASE_ARGS))
+        other["engine"]["commit"] = "c" * 40  # the same tag and patches, another commit
+        other["launch_sha256"] = CR.launch_sha256(other)
+        self.publish(B, other)
+        self.assertIn("the recipes pin different engines", self.problems())
+        self.assertFalse(self.p["plist"].exists())
+
     def test_it_refuses_a_recipe_that_fails_its_check_or_is_withdrawn_or_another_model_s(self):
         bad = recipe(B, dict(BASE_ARGS))
         bad["launch"]["args"]["--kv-quant"] = "4"  # launch_sha256 no longer matches
@@ -399,14 +410,16 @@ class Env(Base):
                           str(self.p["served"] / "beta"): {}, str(self.p["served"] / "beta-sb"): {}})
         self.assertTrue(all(l.startswith("ok") for l in svc.installed(self.home)), svc.installed(self.home))
         f = facts_of(svc.facts(self.home))
-        self.assertEqual(f["SERVE_LIMITS"], "alpha 100 1000000\nalpha-sb 100 1000000")
+        self.assertEqual(f["SERVE_LIMITS"],
+                         "beta - -\nalpha 100 1000000\nalpha-sb 100 1000000\nbeta-sb - -")
         self.assertEqual(f["SERVE_IDS"], "beta alpha alpha-sb beta-sb")
 
     def test_facts_give_verify_the_limits_each_load_should_log(self):
         self.render(serve_json(env="per-model"))
         f = facts_of(svc.facts(self.home))
-        self.assertEqual(f["SERVE_LIMITS"], "alpha 100 1000000")
+        self.assertEqual(f["SERVE_LIMITS"], "beta - -\nalpha 100 1000000")  # - : the build's own default
         self.assertEqual(f["SERVE_IDS"], "beta alpha")
+        self.assertEqual(facts_of(svc.facts(self.home))["SERVE_LIMITS"], f["SERVE_LIMITS"])
         self.assertEqual(f["SERVE_COMMAND"], " ".join(self.job()["ProgramArguments"][4:]))
         self.assertEqual(f["SERVE_ENV_MODE"], "per-model")
 

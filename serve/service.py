@@ -266,6 +266,13 @@ def plan(serve, registry, home):
             errs.append(f"{n} at {commit[:12]}: withdrawn ({recipe['withdrawn'].get('reason')})")
         recipes[n] = recipe
         read[n] = {"repo": entry["repo"], "ref": ref, "commit": commit, "launch_sha256": recipe["launch_sha256"]}
+    # One process runs one engine, so every recipe it serves has to pin the same one, patches included. serve.json's
+    # build names a folder under ~/.mlx-serve/builds, not a pin, so nothing else here would notice; nor would
+    # merge_args, once serve.json settles every flag the recipes would otherwise disagree on.
+    if len({check.canonical(r["engine"]) for r in recipes.values()}) > 1:
+        said = ", ".join(f"{n} {r['engine'].get('tag')} at {str(r['engine'].get('commit'))[:12]}"
+                         for n, r in sorted(recipes.items()))
+        errs.append(f"the recipes pin different engines, patches included ({said}): one process runs one engine")
     if errs:
         raise Problems("\n".join(errs))
     args, more = merge_args(recipes, serve["args"])
@@ -527,8 +534,11 @@ def facts(home):
     """The recorded plan's facts that verify.sh checks against the running server, as sh assignments."""
     p = paths(home)
     pl = json.loads(p["launch"].read_text())
+    # Every model in per-model mode, `-` for a limit it leaves at the build's default, so verify.sh reads the
+    # `(default)` pair a model takes as well as the `(setting)` pair its recipe gives it. Nothing in another mode,
+    # where no model holds settings at all.
     limits = "\n".join(f"{i} {m['settings'].get('max_ops_per_buffer', '-')} {m['settings'].get('max_mb_per_buffer', '-')}"
-                       for i, m in pl["models"].items() if m["settings"])
+                       for i, m in pl["models"].items()) if pl["env_mode"] == "per-model" else ""
     v = {"SERVE_BUILD": pl["build"], "SERVE_VERSION": pl["version"] or "", "SERVE_DEFAULT": pl["default"],
          "SERVE_IDS": " ".join(pl["models"]), "SERVE_ENV_MODE": pl["env_mode"],
          "SERVE_COMMAND": " ".join(argv(pl, p)), "SERVE_LIMITS": limits,

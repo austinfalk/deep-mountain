@@ -135,10 +135,10 @@ done
 # With the limits per model, mlx-serve logs the pair a model's activation sets
 # when it differs from the last pair logged:
 # `[buffer-limits] ID: max_ops_per_buffer=N (setting) max_mb_per_buffer=N (setting)`.
-# The requests above load each model, so each model's last line since the
-# server started (log_since_boot) shows the pair that load set. Memory holds
-# one model, so a request for another unloads it and loads its own, which logs
-# the pair again.
+# mlx-serve sets a model's pair when it admits a request for it, and logs the
+# pair unless the same model set the same pair last. The requests above name a
+# different model each, so each model's last line since the server started
+# (log_since_boot) is the one its own request produced, whatever is resident.
 if [ "$SERVE_ENV_MODE" = per-model ] && [ "$switched" -gt 0 ]; then
 	if ! run=$(log_since_boot "$MLX_SERVE_LOG"); then
 		fail "no mlx-serve start line in $MLX_SERVE_LOG, so an older boot's [buffer-limits] lines cannot be told from this boot's"
