@@ -201,14 +201,23 @@ class Registry(unittest.TestCase):
             self.assertEqual(cr.main(["--registry"]), 0, out.getvalue())
 
     def test_entries(self):
-        ok = {"schema": "deep-mountain/recipes/v1", "recipes": {"qwen4-35b-a3b": {"repo": "o/r", "tag": None}}}
+        sha = "f8ff227ff66542f646ef88622ba80a646b2b3f32"
+        ok = {"schema": "deep-mountain/recipes/v1", "recipes": {"qwen4-35b-a3b": {"repo": "o/r", "commit": sha}}}
         self.assertEqual(cr.check_registry(ok), [])
+        null = copy.deepcopy(ok)  # the development setting: read the default branch's HEAD
+        null["recipes"]["qwen4-35b-a3b"]["commit"] = None
+        self.assertEqual(cr.check_registry(null), [])
         bad = copy.deepcopy(ok)
-        bad["recipes"]["qwen4-35b-a3b"] = {"repo": "o/r@r1", "tag": "r 1"}
+        bad["recipes"]["qwen4-35b-a3b"] = {"repo": "o/r@r1", "commit": "r1"}
         self.assertEqual(len(cr.check_registry(bad)), 2)
-        for tag in (5, True):
-            bad["recipes"]["qwen4-35b-a3b"] = {"repo": "o/r", "tag": tag}
-            self.assertEqual(len(cr.check_registry(bad)), 1, tag)
+        # A tag is mutable, a short sha is ambiguous and an upper-case one is not what git prints: a pin is 40 hex.
+        for commit in ("r1", sha[:12], sha.upper(), sha + "0", 5, True, {"sha": sha}):
+            bad["recipes"]["qwen4-35b-a3b"] = {"repo": "o/r", "commit": commit}
+            fails = cr.check_registry(bad)
+            self.assertEqual(len(fails), 1, (commit, fails))
+            self.assertIn("is not a full 40-hex commit sha", fails[0])
+        bad["recipes"]["qwen4-35b-a3b"] = {"repo": "o/r", "tag": None}
+        self.assertEqual(cr.check_registry(bad), ["recipes.json: qwen4-35b-a3b needs exactly repo and commit"])
         self.assertTrue(cr.check_registry({"schema": "deep-mountain/recipes/v1", "recipes": {}}))
         self.assertTrue(cr.check_registry({"schema": "deep-mountain/recipes/v1", "recipes": []}))
         self.assertTrue(cr.check_registry([]))

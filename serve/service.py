@@ -3,15 +3,16 @@
 
 serve.json holds the choices that are the machine's, not a recipe's: the build, how the recipes' environment applies,
 the process-wide flags the recipes disagree on, the default model, and for each model its recipe and pack. Each
-recipe is read from its model repo on GitHub at the tag recipes.json names, or at the default branch while it names
-none. Standard library only.
+recipe is read from its model repo on GitHub at the commit recipes.json pins, or at the default branch's HEAD while
+it pins none, which is the development setting. Standard library only.
 
   python3 serve/service.py check                       serve.json against recipes.json; reads nothing else
   python3 serve/service.py paths --home DIR            the service's paths and names, as sh assignments
   python3 serve/service.py plan --home DIR             what render would install, as JSON; reads the recipes
   python3 serve/service.py render --home DIR --endpoint URL
                                                        install it under DIR; one `KIND PATH` line a changed file
-  python3 serve/service.py installed --home DIR        the installed files against the plan render recorded
+  python3 serve/service.py installed --home DIR        the installed files against the plan render recorded, and
+                                                       the commits it read against recipes.json's pins
   python3 serve/service.py facts --home DIR            the recorded plan's facts verify.sh checks, as sh assignments
   python3 serve/service.py listed                      /v1/models's JSON on stdin as verify compares it with facts
   python3 serve/service.py stamp --home DIR            the installed server's state, which install.sh saves at a start
@@ -147,28 +148,37 @@ def recipe_check():
 
 
 def fetch_recipe(name, entry, cache):
-    """recipe.json of the model repo recipes.json names, at its tag, or at the default branch while it names none,
-    read through a bare cache. Returns the recipe, the ref read and its commit."""
+    """recipe.json of the model repo recipes.json names, at the commit it pins, or at the default branch's HEAD
+    while it pins none, read through a bare cache. Returns the recipe and the commit it was read at."""
     base = os.environ.get("DEEP_MOUNTAIN_GIT_BASE", "https://github.com").rstrip("/")
-    url, ref = f"{base}/{entry['repo']}.git", f"refs/tags/{entry['tag']}" if entry.get("tag") else "HEAD"
+    url, pin = f"{base}/{entry['repo']}.git", entry.get("commit")
     git = ["git", "-C", str(cache)]
     try:
         if not (cache / "HEAD").is_file():
             cache.mkdir(parents=True, exist_ok=True)
             subprocess.run(["git", "init", "-q", "--bare", str(cache)], check=True, capture_output=True)
-        subprocess.run(git + ["fetch", "-q", "--depth", "1", url, ref], check=True, capture_output=True, text=True)
-        commit = subprocess.run(git + ["rev-parse", "FETCH_HEAD^{commit}"], check=True, capture_output=True,
-                                text=True).stdout.strip()
+        # A pinned commit is immutable, so a cache that holds it holds the recipe: the install is then idempotent,
+        # and works without the network. HEAD moves, so it is always fetched.
+        if pin and not subprocess.run(git + ["cat-file", "-e", f"{pin}^{{commit}}"], capture_output=True).returncode:
+            commit = pin
+        else:
+            subprocess.run(git + ["fetch", "-q", "--depth", "1", url, pin or "HEAD"], check=True,
+                           capture_output=True, text=True)
+            commit = subprocess.run(git + ["rev-parse", "FETCH_HEAD^{commit}"], check=True, capture_output=True,
+                                    text=True).stdout.strip()
+            if pin and commit != pin:
+                raise Problems(f"{name}: {url} answered the fetch of {pin[:12]} with {commit[:12]}: a recipe is "
+                               "read at the commit recipes.json pins, never at another")
         text = subprocess.run(git + ["show", f"{commit}:recipe.json"], check=True, capture_output=True,
                               text=True).stdout
     except subprocess.CalledProcessError as e:
-        raise Problems(f"{name}: could not read recipe.json from {url} at {ref}: "
+        raise Problems(f"{name}: could not read recipe.json from {url} at {pin or 'HEAD'}: "
                        f"{(e.stderr or '').strip().splitlines()[-1:] or e}") from None
     try:
         recipe = json.loads(text)
     except ValueError as e:
         raise Problems(f"{name}: recipe.json at {commit[:12]} is not JSON: {e}") from None
-    return recipe, ref, commit
+    return recipe, commit
 
 
 # --- the plan ---------------------------------------------------------------------------------------------------
@@ -294,7 +304,7 @@ def plan(serve, registry, home):
     recipes, read = {}, {}
     for n in names:
         entry = registry["recipes"][n]
-        recipe, ref, commit = fetch_recipe(n, entry, p["recipes"] / f"{n}.git")
+        recipe, commit = fetch_recipe(n, entry, p["recipes"] / f"{n}.git")
         bad = check.check(recipe)
         if bad:
             errs += [f"{n} at {commit[:12]}: {b}" for b in bad]
@@ -304,7 +314,9 @@ def plan(serve, registry, home):
         if recipe.get("withdrawn"):
             errs.append(f"{n} at {commit[:12]}: withdrawn ({recipe['withdrawn'].get('reason')})")
         recipes[n] = recipe
-        read[n] = {"repo": entry["repo"], "ref": ref, "commit": commit, "launch_sha256": recipe["launch_sha256"]}
+        # pinned is the one fact the commit cannot carry: whether recipes.json named it or HEAD happened to be it.
+        read[n] = {"repo": entry["repo"], "commit": commit, "pinned": bool(entry.get("commit")),
+                   "launch_sha256": recipe["launch_sha256"]}
     # One process runs one engine, so every recipe it serves has to pin the same one, patches included. serve.json's
     # build names a folder under ~/.mlx-serve/builds, not a pin, so nothing else here would notice; nor would
     # merge_args, once serve.json settles every flag the recipes would otherwise disagree on.
@@ -519,8 +531,36 @@ def render(pl, home, endpoint):
     return changed
 
 
-def installed(home):
-    """FAIL lines for each installed file that is not what launch.json's plan renders, or an ok line for each."""
+def pin_lines(pl, registry):
+    """ok/FAIL lines for the recipes the recorded plan read, against the commits recipes.json pins now: the one
+    reading of whether this machine runs the recipes this checkout names. A recipe recipes.json leaves unpinned is
+    the development setting, so it is an ok line that says which HEAD the plan read."""
+    # recipes.json is this checkout's own file, which check-recipe.py --registry holds to its shape; the record was
+    # written by an earlier install, perhaps an older one, so it is read for whatever it turns out to hold.
+    listed = registry.get("recipes") or {}
+    read = pl.get("recipes")
+    if not isinstance(read, dict) or not read:
+        return ["FAIL  the recorded plan read no recipes: run sh deep-mountain/serve/install.sh"]
+    out = []
+    for n, r in read.items():
+        got = r.get("commit") if isinstance(r, dict) else None
+        at = got[:12] if isinstance(got, str) else "no recipe"
+        if n not in listed:
+            out.append(f"FAIL  {n} is in the recorded plan and no longer in recipes.json: "
+                       "run sh deep-mountain/serve/install.sh")
+        elif listed[n].get("commit") is None:
+            out.append(f"ok    {n} is not pinned (development): read HEAD at {at}")
+        elif got == listed[n]["commit"]:
+            out.append(f"ok    {n} runs the pinned {at}")
+        else:
+            out.append(f"FAIL  {n} runs {at}, not the pinned {str(listed[n]['commit'])[:12]}: "
+                       "run sh deep-mountain/serve/install.sh")
+    return out
+
+
+def installed(home, registry):
+    """FAIL lines for each installed file that is not what launch.json's plan renders, and for each recipe the plan
+    read at another commit than recipes.json pins, or an ok line for each."""
     p = paths(home)
     try:
         pl = json.loads(p["launch"].read_text())
@@ -528,6 +568,7 @@ def installed(home):
         return [f"FAIL  no plan recorded at {p['launch']} ({type(e).__name__}): run sh deep-mountain/serve/install.sh"]
     out = []
     expect = lambda ok, good, bad: out.append(f"ok    {good}" if ok else f"FAIL  {bad}")
+    out += pin_lines(pl, registry)
     plist = p["plist"].read_bytes() if p["plist"].is_file() else None
     expect(plist == server_plist(pl, p), f"{p['plist']} runs the recorded plan",
            f"{p['plist']} is not the recorded plan's: run sh deep-mountain/serve/install.sh")
@@ -652,7 +693,7 @@ def main(argv_=None):
             for line in render(plan(serve, registry, a.home), a.home, a.endpoint):
                 print(line)
         elif a.cmd == "installed":
-            lines = installed(a.home)
+            lines = installed(a.home, registry)
             print("\n".join(lines))
             return sum(line.startswith("FAIL") for line in lines)
         elif a.cmd == "facts":

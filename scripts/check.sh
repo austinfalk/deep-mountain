@@ -16,6 +16,7 @@
 #   - check-old-paths.sh, the scan for results paths from before the results home
 #   - check-metal.py, that no test loads MLX (the GPU) without DM_METAL_TESTS=1
 #   - check-recipe.py on recipe.json, when the repo has one
+#   - check-recipe.py on deep-mountain's recipes.json
 #   - the repo's own scripts/check-*.sh, given BASE (check-rules.sh, ...)
 # With BASE (origin/main for a branch), also the commit messages since BASE.
 set -u
@@ -41,6 +42,9 @@ run sh "$D/check-public.sh"
 run sh "$D/check-old-paths.sh"
 run python3 "$D/check-metal.py"
 [ ! -f recipe.json ] || run python3 "$D/check-recipe.py" --repo .
+# The model repos and the commits they are pinned at, from beside this script whichever repo the working
+# directory is in: in a model repo, recipes.json is deep-mountain's, not the working repo's.
+[ ! -f "$D/../recipes.json" ] || run python3 "$D/check-recipe.py" --registry
 # The repo's own checks; these four are the shared ones, run above or by CI on the PR body.
 for c in $(git ls-files 'scripts/check-*.sh'); do
 	case $c in scripts/check.sh | scripts/check-public.sh | scripts/check-old-paths.sh | scripts/check-tradeoffs.sh) continue ;; esac

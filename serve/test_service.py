@@ -5,7 +5,7 @@ are a config.json. Nothing here starts a server, loads a job or reads the networ
 
   python3 serve/test_service.py
 """
-import copy, importlib.util, json, os, plistlib, re, shlex, subprocess, sys, tempfile, unittest
+import copy, importlib.util, json, os, plistlib, re, shlex, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -74,7 +74,7 @@ class Base(unittest.TestCase):
         ram.start()
         self.addCleanup(ram.stop)
         self.registry = {"schema": "deep-mountain/recipes/v1",
-                         "recipes": {A: {"repo": f"o/{A}", "tag": None}, B: {"repo": f"o/{B}", "tag": None}}}
+                         "recipes": {A: {"repo": f"o/{A}", "commit": None}, B: {"repo": f"o/{B}", "commit": None}}}
         self.publish(A, recipe(A, dict(BASE_ARGS)))
         self.publish(B, recipe(B, dict(BASE_ARGS)))
         b = self.p["builds"] / BUILD / "mlx-serve"
@@ -97,7 +97,8 @@ class Base(unittest.TestCase):
             self.git(work, "remote", "add", "origin", str(bare))
         (work / "recipe.json").write_text(json.dumps(r, indent=2) + "\n")
         self.git(work, "add", "recipe.json")
-        self.git(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "r")
+        # --allow-empty: a publish is a new commit, even when it holds the recipe the repo already holds.
+        self.git(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "r")
         if tag:  # annotated, as a release tag is
             self.git(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "tag", "-a", tag, "-m", tag)
         self.git(work, "push", "-q", "origin", "main", *([tag] if tag else []))
@@ -107,8 +108,16 @@ class Base(unittest.TestCase):
     def git(self, cwd, *a):
         subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True)
 
+    def rev(self, name, what="HEAD"):
+        """A revision's sha in o/NAME's working clone: a commit, or an annotated tag's own object."""
+        return subprocess.run(["git", "-C", str(self.tmp / "work" / name), "rev-parse", what], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
     def plan(self, serve=None):
         return svc.plan(serve or serve_json(), self.registry, self.home)
+
+    def installed(self):
+        return svc.installed(self.home, self.registry)
 
     def render(self, serve=None, endpoint="https://llm.example.com"):
         return svc.render(self.plan(serve), self.home, endpoint)
@@ -237,7 +246,7 @@ class Plan(Base):
     def test_a_link_an_interrupted_render_left_goes_and_is_not_counted(self):
         self.render()
         os.symlink("/nowhere", self.p["served"] / ".beta.tmp.123")
-        self.assertTrue(all(l.startswith("ok") for l in svc.installed(self.home)), svc.installed(self.home))
+        self.assertTrue(all(l.startswith("ok") for l in self.installed()), self.installed())
         self.render()
         self.assertFalse((self.p["served"] / ".beta.tmp.123").is_symlink())
 
@@ -264,17 +273,40 @@ class Plan(Base):
         with mock.patch.object(svc, "ram_gb", lambda: 32.0):
             self.assertIn("measured on 64 GB", self.problems())
 
-    def test_it_reads_the_tag_recipes_json_names_and_records_the_commit(self):
-        self.publish(B, recipe(B, {**BASE_ARGS, "--kv-quant": "4"}), tag="v1")
-        self.publish(B, recipe(B, dict(BASE_ARGS)))
+    def test_it_reads_the_commit_recipes_json_pins_rather_than_the_tip(self):
+        self.publish(B, recipe(B, {**BASE_ARGS, "--kv-quant": "4"}))
+        pinned = self.rev(B)
+        self.publish(B, recipe(B, dict(BASE_ARGS)))  # the tip, which the pin must keep it from reading
         self.publish(A, recipe(A, {**BASE_ARGS, "--kv-quant": "4"}))
-        self.registry["recipes"][B]["tag"] = "v1"
+        self.registry["recipes"][B]["commit"] = pinned
         pl = self.plan()
-        self.assertEqual(pl["args"]["--kv-quant"], "4")
-        self.assertEqual(pl["recipes"][B]["ref"], "refs/tags/v1")
-        tagged = subprocess.run(["git", "-C", str(self.tmp / "work" / B), "rev-parse", "v1^{commit}"],
-                                capture_output=True, text=True, check=True).stdout.strip()
-        self.assertEqual(pl["recipes"][B]["commit"], tagged)  # the commit, not the tag object
+        self.assertEqual(pl["args"]["--kv-quant"], "4")  # the pinned recipe's flag, not the tip's
+        self.assertEqual(pl["recipes"][B]["commit"], pinned)
+        self.assertNotEqual(pinned, self.rev(B))
+        # pinned is the one fact the record cannot carry otherwise: A's commit is HEAD's, and moves.
+        self.assertEqual({n: r["pinned"] for n, r in pl["recipes"].items()}, {A: False, B: True})
+
+    def test_it_refuses_a_pin_the_fetch_answers_with_another_commit(self):
+        """A pin is read at that commit or not at all. An annotated tag's own object is the case a remote serves
+        that way: the fetch succeeds, and FETCH_HEAD peels to the commit the tag names, not to the sha asked for."""
+        self.publish(B, recipe(B, dict(BASE_ARGS)), tag="v1")
+        self.registry["recipes"][B]["commit"] = self.rev(B, "v1")
+        self.assertNotEqual(self.rev(B, "v1"), self.rev(B))
+        self.assertIn("a recipe is read at the commit recipes.json pins", self.problems())
+        self.registry["recipes"][B]["commit"] = "c" * 40  # no such commit in the repo: the fetch itself fails
+        self.assertIn(f"could not read recipe.json from {self.git_base.as_uri()}/o/{B}.git at {'c' * 40}",
+                      self.problems())
+
+    def test_a_pinned_recipe_the_cache_holds_is_read_without_the_remote(self):
+        """A pinned commit is immutable, so a second install reads the cache: it is idempotent and needs no
+        network. HEAD is not, so it is fetched every time, and says so when the remote is gone."""
+        for n in (A, B):
+            self.registry["recipes"][n]["commit"] = self.rev(n)
+        self.plan()
+        shutil.rmtree(self.git_base)
+        self.assertEqual(self.plan()["recipes"][B]["commit"], self.rev(B))
+        self.registry["recipes"][B]["commit"] = None
+        self.assertIn("could not read recipe.json", self.problems())
 
     def test_the_recipes_it_serves_have_to_pin_one_engine(self):
         """One process runs one engine. serve.json's build names a folder under ~/.mlx-serve/builds, not a pin, and
@@ -357,7 +389,7 @@ class Env(Base):
                          {**other, str(self.p["served"] / "alpha"): {"max_ops_per_buffer": 100,
                                                                      "max_mb_per_buffer": 1000000},
                           str(self.p["served"] / "beta"): {}})
-        self.assertEqual(svc.installed(self.home), [l for l in svc.installed(self.home) if l.startswith("ok")])
+        self.assertEqual(self.installed(), [l for l in self.installed() if l.startswith("ok")])
         # Back to none: the served entries empty, the other stays.
         self.assertIn(f"server {self.p['settings']}", self.render())
         self.assertEqual(json.loads(self.p["settings"].read_text()),
@@ -373,7 +405,7 @@ class Env(Base):
         self.assertEqual((got[real], got[str(self.p["served"] / "beta")]), ({"drafter": "off"}, {}))
         got[str(self.p["served"] / "beta")] = {"drafter": "off"}
         self.p["settings"].write_text(json.dumps(got))
-        self.assertTrue(any(l.startswith("FAIL") and "model-settings" in l for l in svc.installed(self.home)))
+        self.assertTrue(any(l.startswith("FAIL") and "model-settings" in l for l in self.installed()))
 
     def test_per_model_refuses_what_mlx_serve_cannot_set_per_model(self):
         self.publish(B, recipe(B, dict(BASE_ARGS), {"MLX_OTHER": "1", "MLX_MAX_OPS_PER_BUFFER": "0"}))
@@ -409,7 +441,7 @@ class Env(Base):
         self.assertEqual(json.loads(self.p["settings"].read_text()),
                          {str(self.p["served"] / "alpha"): limits, str(self.p["served"] / "alpha-sb"): limits,
                           str(self.p["served"] / "beta"): {}, str(self.p["served"] / "beta-sb"): {}})
-        self.assertTrue(all(l.startswith("ok") for l in svc.installed(self.home)), svc.installed(self.home))
+        self.assertTrue(all(l.startswith("ok") for l in self.installed()), self.installed())
         f = facts_of(svc.facts(self.home))
         self.assertEqual(f["SERVE_LIMITS"],
                          "beta - -\nalpha 100 1000000\nalpha-sb 100 1000000\nbeta-sb - -")
@@ -462,17 +494,43 @@ class Clients(Base):
         self.assertIn("OPENAI_MODEL=beta\n", (c / "openai.env").read_text())
 
 
+class Pins(Base):
+    """installed's reading of the recorded plan's commits against the ones recipes.json pins now, which is what
+    verify.sh prints and counts."""
+
+    def test_it_reports_a_pin_the_install_runs_one_it_is_behind_and_one_that_is_not_pinned(self):
+        self.render()  # both unpinned: the plan read each repo's HEAD
+        commit = self.rev(B)
+        self.assertIn(f"ok    {B} is not pinned (development): read HEAD at {commit[:12]}", self.installed())
+        self.registry["recipes"][B]["commit"] = commit
+        self.assertIn(f"ok    {B} runs the pinned {commit[:12]}", self.installed())
+        self.registry["recipes"][B]["commit"] = "c" * 40
+        self.assertIn(f"FAIL  {B} runs {commit[:12]}, not the pinned {'c' * 12}: "
+                      "run sh deep-mountain/serve/install.sh", self.installed())
+        del self.registry["recipes"][B]
+        self.assertIn(f"FAIL  {B} is in the recorded plan and no longer in recipes.json: "
+                      "run sh deep-mountain/serve/install.sh", self.installed())
+
+    def test_a_record_that_names_no_recipes_fails(self):
+        self.render()
+        pl = json.loads(self.p["launch"].read_text())
+        del pl["recipes"]
+        self.p["launch"].write_text(json.dumps(pl))
+        self.assertEqual(self.installed()[0], "FAIL  the recorded plan read no recipes: "
+                                              "run sh deep-mountain/serve/install.sh")
+
+
 class Installed(Base):
     def test_it_passes_what_render_wrote_and_names_each_drift(self):
-        self.assertTrue(svc.installed(self.home)[0].startswith("FAIL  no plan recorded"))
+        self.assertTrue(self.installed()[0].startswith("FAIL  no plan recorded"))
         self.render()
-        self.assertTrue(all(l.startswith("ok") for l in svc.installed(self.home)), svc.installed(self.home))
+        self.assertTrue(all(l.startswith("ok") for l in self.installed()), self.installed())
         job = self.job()
         job["ProgramArguments"].append("--extra")
         self.p["plist"].write_bytes(plistlib.dumps(job))
         (self.p["served"] / "alpha").unlink()
         self.p["sandbox"].write_bytes(b"(version 1)\n(allow default)\n")
-        fails = [l for l in svc.installed(self.home) if l.startswith("FAIL")]
+        fails = [l for l in self.installed() if l.startswith("FAIL")]
         self.assertEqual(len(fails), 3, fails)
 
     def test_the_cli_reports_through_exit_status(self):
@@ -485,7 +543,11 @@ class Installed(Base):
         self.assertTrue(r.stdout.startswith("FAIL  no plan recorded"), r.stdout + r.stderr)
         self.render()
         r = run("installed", "--home", str(self.home))
-        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        # The CLI reads this checkout's recipes.json, not the scratch registry the plan was rendered from, so
+        # while the checkout pins a commit the only FAILs here are pin lines, and the status is their number.
+        fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
+        self.assertEqual((r.returncode, r.stderr), (len(fails), ""))
+        self.assertTrue(all("not the pinned" in l for l in fails), fails)
         r = run("paths", "--home", "/h")
         self.assertIn("MLX_SERVE_LABEL=com.llmserver.mlx-serve\n", r.stdout)
 
