@@ -766,22 +766,27 @@ sh deep-mountain/bench/build.sh NAME [DIFF...]     # a candidate
 ```
 
 `build.sh` builds the engine the recipe pins as upstream's release workflow
-does: `engine.tag`, checked to be `engine.commit`, with `engine.patches` in
-order, each checked against its SHA-256, and the Zig tarball and the staged
-libllama checked against `engine.deps`. With no NAME it builds production
+does: `engine.commit`, fetched by its SHA where the tree has it not, so
+`engine.tag` may name a branch as well as a tag and the commit need carry no
+tag; a tag upstream is checked to be the pinned commit, so one that moved
+fails the build. Then `engine.patches` in order, each checked against its
+SHA-256, and the Zig tarball and the staged libllama checked against
+`engine.deps`. With no NAME it builds production
 in settings' `src` tree, into the folder settings' `bin` is in; that
-folder's name is the build's version and must start with the tag
-(`26.12.2-...`). Once built, a second run changes nothing. `build.sh NAME
+folder's name is the build's version and must start with `engine.tag`
+(`26.12.2-...`, and `main-...` for a pin on a branch). Once built, a second
+run changes nothing. `build.sh NAME
 [DIFF...]` builds a candidate, the pin, its patches and each diff, into
 `~/.mlx-serve/builds/dev-SERIES-NAME/mlx-serve` (SERIES the recipe's
 `bench.series`), in `~/.mlx-serve/dev-src-TAG`, a copy-on-write clone of
-production's tree made once and shared by every model at that tag. The
+production's tree made once and shared by every model at TAG, whatever
+commit each pins. The
 folder's `bench-series` file names its series, and a rebuild replaces only
 a candidate of the same series: another model's, or an older `dev-NAME`
 folder, is refused, so its instrument checks and ledger rows keep their
 binary. `--mlx` rebuilds MLX for a diff to it, `--stock` leaves
-out the recipe's patches, and `--tag TAG COMMIT` builds another upstream
-tag, whose Zig and libllama the recipe does not pin. A build holds the GPU
+out the recipe's patches, and `--tag TAG COMMIT` builds another upstream tag
+or branch at COMMIT, whose Zig and libllama the recipe does not pin. A build holds the GPU
 lock, so it refuses while a window runs.
 
 ## Once per machine
