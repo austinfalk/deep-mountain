@@ -1,7 +1,7 @@
 {
   "schema": "deep-mountain/serve/v1",
-  "build": "26.12.2-inkling2-m1-f41f9a73",
-  "env": "none",
+  "build": "main-b0e52437-r7-pmenvladpin",
+  "env": "per-model",
   "args": {
     "--prefill-chunk": "4096",
     "--prefix-cache-mem": "8GB"
@@ -10,8 +10,22 @@
   "models": {
     "qwen4-35b-a3b": {
       "recipe": "qwen4-35b-a3b",
-      "pack": "ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit",
+      "pack": "Qwen4-35B-A3B-8bit",
       "name": "Qwen4 35B A3B",
+      "input": ["text", "image"],
+      "thinking": {
+        "off": "off",
+        "minimal": "low",
+        "low": "low",
+        "medium": "high",
+        "high": "high",
+        "xhigh": "xhigh"
+      }
+    },
+    "qwen4-35b-a3b-spellbreaker": {
+      "recipe": "qwen4-35b-a3b",
+      "pack": "Qwen4-35B-A3B-Spellbreaker-8bit",
+      "name": "Qwen4 35B A3B Spellbreaker",
       "input": ["text", "image"],
       "thinking": {
         "off": "off",
@@ -24,8 +38,23 @@
     },
     "inkling-2-mini": {
       "recipe": "inkling-2-mini",
-      "pack": "local/Inkling-2-Mini-8bit",
+      "pack": "Inkling-2-Mini-8bit",
       "name": "Inkling 2 Mini",
+      "input": ["text", "image"],
+      "thinking": {
+        "off": "none",
+        "minimal": "minimal",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      }
+    },
+    "inkling-2-mini-spellbreaker": {
+      "recipe": "inkling-2-mini",
+      "pack": "Inkling-2-Mini-Spellbreaker-8bit",
+      "name": "Inkling 2 Mini Spellbreaker",
       "input": ["text", "image"],
       "thinking": {
         "off": "none",
