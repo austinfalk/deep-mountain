@@ -42,9 +42,9 @@ stops with the fix if something is wrong, and is safe to run again.
    [The server](#the-server).
 6. **Harden:** `sudo sh deep-mountain/serve/harden.sh`. See below.
 7. **Verify:** `sudo sh deep-mountain/serve/verify.sh`, logged in on the
-   Mac. It checks the server, the endpoint and its key, asks each model a
-   question, then checks `tailscaled`, FileVault, SSH, pf and the watchdog,
-   and exits with the number of failures.
+   Mac. It checks the server, its sandbox, the endpoint and its key, asks
+   each model a question, then checks `tailscaled`, FileVault, SSH, pf and
+   the watchdog, and exits with the number of failures.
 8. **Connect a client:** [clients.md](clients.md).
 
 After a `brew upgrade tailscale`, run `tailscale.sh` again: it copies the
@@ -77,6 +77,33 @@ at each start. Each served link has its own entry in
 `~/.mlx-serve/model-settings.json`, empty unless `env` is `per-model`:
 mlx-serve falls back to an entry keyed by the pack's real path, such as a
 bench step's or the mlx-serve app's, only for a link with none.
+
+**The sandbox.** The LaunchAgent does not start the build itself. It runs
+`/usr/bin/sandbox-exec -f ~/.deep-mountain/serve/mlx-serve.sb`, installed
+from [`config/mlx-serve.sb`](config/mlx-serve.sb), with the build and its
+flags. The profile refuses every outbound connection but loopback,
+unix-domain sockets included, so the server cannot reach the network at
+all, while `tailscale serve` still reaches it on 127.0.0.1. There is no
+setting for it.
+
+It stops egress and nothing else. Mach IPC, file writes and exec stay
+allowed, so it is **not** containment of an attacker who can run code as
+that account: `~/.deep-mountain/serve` is writable by the account the
+profile confines, so such an attacker could put a profile of its own in
+place of `mlx-serve.sb` and let the server restart under it. `verify.sh`
+compares the installed profile and the LaunchAgent with this checkout's
+byte for byte, which is **detection at the next verify, not prevention**,
+and it is why a root-owned profile would buy nothing: replacing a file by
+renaming needs the directory, not the file.
+
+`sandbox-exec` execs the build in place, so the running process shows the
+build alone and the wrapper appears only in the LaunchAgent. `verify.sh`
+reads it there, asks the kernel whether the server's own process refuses
+outbound connections, and checks that the running server started from the
+plan and profile installed now. The plan installs nothing unless
+`sandbox-exec` can run a command under the profile, and a change to either
+the profile or the LaunchAgent restarts the server on the next
+`install.sh`.
 
 When the plan stops on a problem, `install.sh` installs and restarts
 nothing. Otherwise it restarts the server unless the server runs the
@@ -146,6 +173,7 @@ the power settings to match.
 | `/Library/Logs/llm-server/` | `harden.sh` | The pf job's and the watchdog's errors |
 | `~/Library/LaunchAgents/com.llmserver.mlx-serve.plist` | `install.sh` | The server, in your login session, restarted if it crashes |
 | `~/Library/LaunchAgents/com.llmserver.mlx-serve-health.plist`, `~/.deep-mountain/serve/mlx-serve-health.sh` | `install.sh`, from `config/mlx-serve-health.sh` | The health check, every 60 s |
+| `~/.deep-mountain/serve/mlx-serve.sb` | `install.sh`, from `config/mlx-serve.sb` | The sandbox profile the server runs under: no network egress but loopback, mode 644 |
 | `~/.config/llm-server/api-key` | `install.sh`, once | The API key, mode 600 |
 | `~/.mlx-serve/served/`, `~/.mlx-serve/model-settings.json` | `install.sh` | A link to each served pack, and their per-model settings |
 | `~/.deep-mountain/serve/launch.json`, `started`, `clients/` | `install.sh` | The plan it installed, the server's state at its last good start, and the client configs |

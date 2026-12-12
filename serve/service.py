@@ -15,12 +15,13 @@ none. Standard library only.
   python3 serve/service.py facts --home DIR            the recorded plan's facts verify.sh checks, as sh assignments
   python3 serve/service.py listed                      /v1/models's JSON on stdin as verify compares it with facts
   python3 serve/service.py stamp --home DIR            the installed server's state, which install.sh saves at a start
+  python3 serve/service.py sandboxed --pid N           what the kernel's sandbox refuses that process, as verify reads it
 
-render's KIND is server (the LaunchAgent, its packs and model-settings.json: a change needs a restart), health (the
-health check), client (the client configs) or record (launch.json). DEEP_MOUNTAIN_GIT_BASE replaces
-https://github.com as where the model repos are read, for tests.
+render's KIND is server (the LaunchAgent, its sandbox profile, its packs and model-settings.json: a change needs a
+restart), health (the health check), client (the client configs) or record (launch.json). DEEP_MOUNTAIN_GIT_BASE
+replaces https://github.com as where the model repos are read, for tests.
 """
-import argparse, hashlib, importlib.util, json, os, plistlib, re, shlex, subprocess, sys
+import argparse, ctypes, hashlib, importlib.util, json, os, plistlib, re, shlex, subprocess, sys
 from pathlib import Path
 
 SERVE = Path(__file__).resolve().parent
@@ -28,6 +29,7 @@ ROOT = SERVE.parent
 SERVE_JSON = SERVE / "serve.json"
 REGISTRY = ROOT / "recipes.json"
 HEALTH_SRC = SERVE / "config" / "mlx-serve-health.sh"
+SANDBOX_SRC = SERVE / "config" / "mlx-serve.sb"
 
 LABEL = "com.llmserver.mlx-serve"
 HEALTH_LABEL = "com.llmserver.mlx-serve-health"
@@ -49,6 +51,10 @@ BUILD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # a folder under ~/.mlx-ser
 # The shell that starts mlx-serve: the key comes from the file named after it, and an empty one stops the start,
 # since mlx-serve would serve without a key.
 KEY_SH = (f'{KEY_ENV}=$(head -1 "$0") && [ -n "${KEY_ENV}" ] || exit 1; export {KEY_ENV}; exec "$@"')
+# What the key shell execs: the sandbox, which refuses every outbound connection but loopback (config/mlx-serve.sb)
+# and execs the build in place, so nothing of it is left on the command line. Apple deprecated it; macOS 26 has it.
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_LIB = "/usr/lib/libsandbox.1.dylib"  # sandbox_check: what the kernel refuses a process that runs
 
 
 class Problems(Exception):
@@ -70,6 +76,7 @@ def paths(home):
             "settings": h / ".mlx-serve" / "model-settings.json",
             "lock": h / ".mlx-serve" / "window.lock",
             "state": state, "launch": state / "launch.json", "health_sh": state / "mlx-serve-health.sh",
+            "sandbox": state / "mlx-serve.sb",
             "clients": state / "clients", "recipes": state / "recipes",
             # The server's state at its last good start (server_stamp), which install.sh writes.
             "started": state / "started"}
@@ -222,6 +229,35 @@ def env_per_model(recipes):
 ENV_MODES = {"none": env_none, "process": env_process, "per-model": env_per_model}
 
 
+def sandbox_problem():
+    """Why the server could not start under its sandbox profile, or None. Without this, install.sh would install a
+    LaunchAgent that cannot start, wait ten minutes for a /health that never answers, and leave the endpoint down.
+    Off macOS there is no sandbox-exec and no service to run, so the tests check the rest of the plan there."""
+    if sys.platform != "darwin":
+        return None
+    if not os.access(SANDBOX_EXEC, os.X_OK):
+        return f"{SANDBOX_EXEC} is missing, and the server runs under it"
+    r = subprocess.run([SANDBOX_EXEC, "-f", str(SANDBOX_SRC), "/usr/bin/true"], capture_output=True, text=True)
+    if r.returncode:
+        # sandbox-exec says what and where on its first line, then a backtrace.
+        why = (r.stderr or r.stdout).strip().splitlines()
+        return f"{SANDBOX_SRC} is no profile {SANDBOX_EXEC} can run: {why[0] if why else r.returncode}"
+    return None
+
+
+def sandboxed(pid):
+    """What the kernel's sandbox refuses the process: sandbox_check(pid, OPERATION, SANDBOX_FILTER_NONE) answers 1
+    for refused and 0 for allowed, and a null operation asks only whether the process is sandboxed at all. An
+    installed plist and an installed profile say nothing about the process that is running, and sandbox-exec leaves
+    no trace of itself on a command line, so this is the only reading of the live server's own sandbox. A process
+    outside any sandbox answers 0 and 0; one under a profile that sandboxes without denying egress answers 1 and 0."""
+    lib = ctypes.CDLL(SANDBOX_LIB)
+    lib.sandbox_check.restype = ctypes.c_int
+    lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    return {"sandboxed": lib.sandbox_check(pid, None, 0),
+            "network-outbound": lib.sandbox_check(pid, b"network-outbound", 0)}
+
+
 def ram_gb():
     """This Mac's memory in GB, or None off macOS."""
     if sys.platform != "darwin":
@@ -249,6 +285,9 @@ def plan(serve, registry, home):
     errs = check_serve(serve, registry)
     if errs:
         raise Problems("\n".join(errs))
+    bad = sandbox_problem()  # before anything is read or written: a profile that cannot run installs nothing
+    if bad:
+        raise Problems(bad)
     p = paths(home)
     check = recipe_check()
     names = sorted({m["recipe"] for m in serve["models"].values()})
@@ -325,7 +364,11 @@ def argv(pl, p):
 
 
 def server_plist(pl, p):
-    job = {"Label": LABEL, "ProgramArguments": ["/bin/sh", "-c", KEY_SH, str(p["key_file"]), *argv(pl, p)],
+    # The key shell reads the key from the file named after it, then execs the sandbox, which execs the build in
+    # place: the command line is argv(pl, p) alone, which is what facts records and verify.sh compares with ps.
+    job = {"Label": LABEL,
+           "ProgramArguments": ["/bin/sh", "-c", KEY_SH, str(p["key_file"]),
+                                SANDBOX_EXEC, "-f", str(p["sandbox"]), *argv(pl, p)],
            "RunAtLoad": True,
            # A crash restarts it; a stop does not. A lost GPU context does not end the process: the health check
            # restarts it then.
@@ -466,6 +509,7 @@ def render(pl, home, endpoint):
     link_served(pl, p, changed)
     put(p["settings"], (json.dumps(settings_file(pl, p, current), indent=2, sort_keys=True) + "\n").encode(), 0o644,
         "server", changed)
+    put(p["sandbox"], SANDBOX_SRC.read_bytes(), 0o644, "server", changed)  # before the plist, which names it
     put(p["plist"], server_plist(pl, p), 0o600, "server", changed)
     put(p["health_sh"], HEALTH_SRC.read_bytes(), 0o755, "health", changed)
     put(p["health_plist"], health_plist(p), 0o644, "health", changed)
@@ -487,6 +531,10 @@ def installed(home):
     plist = p["plist"].read_bytes() if p["plist"].is_file() else None
     expect(plist == server_plist(pl, p), f"{p['plist']} runs the recorded plan",
            f"{p['plist']} is not the recorded plan's: run sh deep-mountain/serve/install.sh")
+    # The sandbox the server runs under, byte for byte: nothing else would show an edit to the installed profile.
+    expect(p["sandbox"].is_file() and p["sandbox"].read_bytes() == SANDBOX_SRC.read_bytes(),
+           f"{p['sandbox']} is this checkout's sandbox profile",
+           f"{p['sandbox']} is not this checkout's config/mlx-serve.sb: run sh deep-mountain/serve/install.sh")
     expect(p["health_plist"].is_file() and p["health_plist"].read_bytes() == health_plist(p)
            and p["health_sh"].is_file() and p["health_sh"].read_bytes() == HEALTH_SRC.read_bytes(),
            "the health check is installed", "the health check is not this checkout's: run install.sh")
@@ -516,9 +564,10 @@ def listed(models):
 
 
 def server_stamp(home):
-    """What the server reads at start, as installed: the LaunchAgent, the served links, their settings and each
-    pack as made (the stamp the plan recorded), hashed. install.sh saves it after a good start; a later run that
-    finds another restarts the server, even after a run that stopped between render and the restart."""
+    """What the server reads at start, as installed: the LaunchAgent, the sandbox profile it names, the served
+    links, their settings and each pack as made (the stamp the plan recorded), hashed. install.sh saves it after a
+    good start; a later run that finds another restarts the server, even after a run that stopped between render
+    and the restart."""
     p = paths(home)
     pl = json.loads(p["launch"].read_text())
     links = {e.name: os.readlink(e) for e in p["served"].iterdir() if e.is_symlink() and not e.name.startswith(".")} \
@@ -527,6 +576,7 @@ def server_stamp(home):
     settings = {k: v for k, v in read_settings(p).items() if (k.rstrip("/") + "/").startswith(served)}
     h = hashlib.sha256(p["plist"].read_bytes() if p["plist"].is_file() else b"")
     h.update(json.dumps([links, settings, {i: m["stamp"] for i, m in pl["models"].items()}], sort_keys=True).encode())
+    h.update(p["sandbox"].read_bytes() if p["sandbox"].is_file() else b"")
     return h.hexdigest()
 
 
@@ -552,7 +602,8 @@ def sh_paths(home):
          "MLX_SERVE_PLIST": p["plist"], "HEALTH_PLIST": p["health_plist"], "MLX_SERVE_LOG": p["log"],
          "HEALTH_LOG": p["health_log"], "SERVED_DIR": p["served"], "MODEL_SETTINGS": p["settings"],
          "SERVE_STATE": p["state"], "LAUNCH_JSON": p["launch"], "HEALTH_SH": p["health_sh"],
-         "CLIENTS_DIR": p["clients"], "SERVE_STARTED": p["started"]}
+         "CLIENTS_DIR": p["clients"], "SERVE_STARTED": p["started"],
+         "SANDBOX_EXEC": SANDBOX_EXEC, "SANDBOX_PROFILE": p["sandbox"]}
     return "".join(f"{k}={shlex.quote(str(x))}\n" for k, x in v.items())
 
 
@@ -561,12 +612,24 @@ def main(argv_=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
     sub.add_parser("listed")
+    sb = sub.add_parser("sandboxed")
+    sb.add_argument("--pid", required=True, type=int)
     for c in ("paths", "plan", "render", "installed", "facts", "stamp"):
         s = sub.add_parser(c)
         s.add_argument("--home", required=True)
         if c == "render":
             s.add_argument("--endpoint", required=True)
     a = ap.parse_args(argv_)
+    if a.cmd == "sandboxed":
+        try:
+            got = sandboxed(a.pid)
+        except OSError as e:
+            # Never silence this: a reading that did not happen must not read as a sandbox that holds.
+            print("sandboxed=? network-outbound=?")
+            print(f"{SANDBOX_LIB}: {e}", file=sys.stderr)
+            return 1
+        print(" ".join(f"{k}={v}" for k, v in got.items()))
+        return 0
     if a.cmd == "listed":
         try:
             print(listed(json.load(sys.stdin)["data"]))
