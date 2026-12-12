@@ -133,6 +133,8 @@ def check(recipe, repo=None):
 
 
 def check_registry(reg):
+    """FAIL lines for recipes.json: each model's repo, and the commit that pins its recipe. A null commit reads the
+    default branch's HEAD, which is the development setting, so a release pins one."""
     if not isinstance(reg, dict) or not isinstance(reg.get("recipes", {}), dict):
         return ["recipes.json: must be an object whose recipes is an object"]
     fails = []
@@ -141,13 +143,14 @@ def check_registry(reg):
     for model, e in (reg.get("recipes") or {}).items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", model):
             fails.append(f"recipes.json: {model!r} is not a model name")
-        if not isinstance(e, dict) or set(e) != {"repo", "tag"}:
-            fails.append(f"recipes.json: {model} needs exactly repo and tag")
+        if not isinstance(e, dict) or set(e) != {"repo", "commit"}:
+            fails.append(f"recipes.json: {model} needs exactly repo and commit")
             continue
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", str(e["repo"])):
             fails.append(f"recipes.json: {model}: repo {e['repo']!r} is not OWNER/NAME")
-        if e["tag"] is not None and not (isinstance(e["tag"], str) and re.fullmatch(r"[\w.+-]+", e["tag"])):
-            fails.append(f"recipes.json: {model}: tag {e['tag']!r} is not a tag")
+        if e["commit"] is not None and not (isinstance(e["commit"], str) and re.fullmatch(r"[0-9a-f]{40}", e["commit"])):
+            fails.append(f"recipes.json: {model}: commit {e['commit']!r} is not a full 40-hex commit sha, or null "
+                         "for the default branch's HEAD")
     if not reg.get("recipes"):
         fails.append("recipes.json: no recipes")
     return fails

@@ -47,7 +47,8 @@ fi
 
 step "Server"
 # What install.sh rendered, against the plan it recorded: the LaunchAgent, the
-# health check, the served packs and model-settings.json.
+# health check, the served packs and model-settings.json; and the recipe
+# commits the plan read, against the ones recipes.json pins now.
 installed=$(python3 "$SERVE/service.py" installed --home "$LLM_HOME")
 n_bad=$?
 printf '%s\n' "$installed" | sed 's/^ok    /  ok    /; s/^FAIL  /  FAIL  /'

@@ -42,7 +42,8 @@ stops with the fix if something is wrong, and is safe to run again.
    [The server](#the-server).
 6. **Harden:** `sudo sh deep-mountain/serve/harden.sh`. See below.
 7. **Verify:** `sudo sh deep-mountain/serve/verify.sh`, logged in on the
-   Mac. It checks the server, its sandbox, the endpoint and its key, asks
+   Mac. It checks the server, its sandbox, the recipe pins it was installed
+   from, the endpoint and its key, asks
    each model a question, then checks `tailscaled`, FileVault, SSH, pf and
    the watchdog, and exits with the number of failures.
 8. **Connect a client:** [clients.md](clients.md).
@@ -56,8 +57,11 @@ on purpose.
 
 [`serve.json`](serve.json) holds what is the machine's choice, not one
 recipe's. `service.py` reads it with each model's recipe, from the model's
-repo at the tag [`recipes.json`](../recipes.json) names, or at its default
-branch while it names none, and `install.sh` renders and starts the result.
+repo at the commit [`recipes.json`](../recipes.json) pins, or at its default
+branch's HEAD while it pins none, and `install.sh` renders and starts the
+result. A pinned install is what a release records and what
+[`docs/releases.md`](../docs/releases.md) describes; a null commit is the
+development setting, which `scripts/check.sh` keeps off main.
 
 | Field | What it chooses |
 |---|---|
@@ -111,9 +115,10 @@ recorded plan's command line, takes the key, and started with what is
 installed now: the LaunchAgent, the served packs (one made again in place
 counts) and their settings, as `~/.deep-mountain/serve/started` records at
 each good start. It records the plan in
-`~/.deep-mountain/serve/launch.json`, with each recipe's commit, and writes
-the client configs beside it. A change to `serve.json` lands with a
-deep-mountain pointer bump, then `install.sh` again.
+`~/.deep-mountain/serve/launch.json`, with each recipe's commit and whether
+`recipes.json` pinned it, and writes the client configs beside it. A change
+to `serve.json` lands with a deep-mountain pointer bump, then `install.sh`
+again.
 
 **Restarts.** A crash ends mlx-serve, and launchd starts it again, at most
 once every 30 s. A lost GPU context does not end it: mlx-serve logs
