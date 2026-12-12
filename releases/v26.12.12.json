@@ -1,0 +1,90 @@
+{
+  "schema": "deep-mountain/release/v1",
+  "name": "v26.12.12",
+  "date": "2026-12-12",
+  "serve": {
+    "build": "main-b0e52437-r7-pmenvladpin",
+    "env": "per-model",
+    "default": "qwen4-35b-a3b",
+    "args": {
+      "--max-resident-models": "3",
+      "--prefill-chunk": "4096",
+      "--prefix-cache-mem": "8GB"
+    },
+    "models": {
+      "qwen4-35b-a3b": {"recipe": "qwen4-35b-a3b", "pack": "Qwen4-35B-A3B-8bit"},
+      "qwen4-35b-a3b-spellbreaker": {"recipe": "qwen4-35b-a3b", "pack": "Qwen4-35B-A3B-Spellbreaker-8bit"},
+      "inkling-2-mini": {"recipe": "inkling-2-mini", "pack": "Inkling-2-Mini-8bit"},
+      "inkling-2-mini-spellbreaker": {"recipe": "inkling-2-mini", "pack": "Inkling-2-Mini-Spellbreaker-8bit"}
+    }
+  },
+  "launch": {
+    "ctx": 262144,
+    "args": {
+      "--ctx-size": "262144",
+      "--kv-quant": "8",
+      "--max-resident-models": "3",
+      "--prefill-chunk": "4096",
+      "--prefix-cache-mem": "8GB",
+      "--warmup-full": null
+    }
+  },
+  "engine": {
+    "name": "mlx-serve",
+    "git": "https://github.com/ddalcu/mlx-serve.git",
+    "tag": "main",
+    "commit": "b0e52437536096902a49df6864194af9d32dd31f",
+    "patches": [
+      {"path": "patches/inkling2-m1.patch", "sha256": "c23f2972cfab004ea87feb39cf466a24eb35318680bb2e22600b45bf5762ea09"},
+      {"path": "patches/inkling2-m1-speed.patch", "sha256": "e8aae731c9a33a6e505e692e5737985d03152e111a115bbf105fa5cc4d411bd1"},
+      {"path": "patches/per-model-buffer-limits.patch", "sha256": "cffebc9684619b6f453a17c0eabf3f2d89ff8ecca6f439f333a0f766971be569"},
+      {"path": "patches/prefill-chunk-ceiling.patch", "sha256": "0ac0a86120e1e21168b12a8c70ce616a72401d73f88d75ec455f7acd0dc0a2ee"},
+      {"path": "patches/restore-lien.patch", "sha256": "971cc9d9d2a86a839aebc73b08abd51b78ee436af015563e6389f645ced8d189"}
+    ],
+    "patches_sha256": "98b110a9a7d0ac3665c18bc9e23c7743ba33ebdb0137a1661211e2f73db40905",
+    "deps": {
+      "zig": {"version": "0.17.1", "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"},
+      "libllama": {"version": "b12774", "sha256": "d9b1148e6b3bd1443353ed735110fca1eb66e0b0bbbabb9fac679f47a7cd24cf"}
+    },
+    "binary_sha256": "d720eb3c6ce3866a0f43020fed1a73380b8fec72f0151f86a84ad9cac7ec8f79"
+  },
+  "recipes": {
+    "inkling-2-mini": {
+      "repo": "austinfalk/inkling-2-mini-m1-max",
+      "commit": "f8ff227ff66542f646ef88622ba80a646b2b3f32",
+      "launch_sha256": "825fcfc22c2d170f1ba3c74a8c3a7859304fe87b1da9a6544463f73fed03cfac"
+    },
+    "qwen4-35b-a3b": {
+      "repo": "austinfalk/qwen4-35b-a3b-m1-max",
+      "commit": "635bf6ca1bf3a6b99dfce23e7faa0c980593f1a6",
+      "launch_sha256": "1d411e7a3fdbfb49d0e99f0689d119519f13bb1a121f386a8353def29601ae91"
+    }
+  },
+  "qualification": {
+    "speed": {
+      "verdict": "gain",
+      "note": "Pooled noise, 7 control runs against 2: Qwen4 greedy +15.4% (95% 1.114-1.156, paired by prompt) and thinking-default +19.8% (1.179-1.211); c4 +19.0%, decode at 61K depth +15.0%, 30K prefill +4.2%. Inkling neutral pooled. Two flagged losses stay unconfirmed and were not rerun: Qwen4 follow_p3k_s -15.6% resting on one run, Inkling p30k. The prefill-chunk ladder costs about 2% on long prefill, carried as a trade.",
+      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "~/.deep-mountain/preserved-2026-12-12/r2-2026-12-11/board.md", "windows r2q-s and r2i-s, ledger rows 119-122, pooled by gpool.py"]
+    },
+    "numerics": {
+      "verdict": "trade",
+      "note": "KLD against each build's own numerics-only band, reference R2: Qwen4 PASS-band on both packs (long movement 1.28e-02 inside a 2.18e-02 band, perplexity 10.0497 against 10.0506, +0.009%); Inkling TRADE on both packs, accepted by the user 2026-12-11. Against the original weights Qwen4 reads KLD 2.57e-02 short and 2.84e-02 long, top-1 92.6% and 91.3%, unchanged from the build before.",
+      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "windows r2q-k and r2i-k, kldcompare with REF=R2"]
+    },
+    "gates": {
+      "verdict": "trade",
+      "note": "graded, followtools, odd, the 110K, 206K and 255K needles, mem and gpu all PASS on both models, all three needle follow-ups included. One longctx row fails per pack: ARC eviction, new in the upstream base, evicts a one-shot long document before reused prefixes. Accepted as a trade by the user 2026-12-11 with that cause stated; no patch. One sampled graded miss on Inkling (1 of 32 on this build, 287 of 288 overall).",
+      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "~/.deep-mountain/preserved-2026-12-12/r2-2026-12-11/board.md", "windows r2q-lg, r2q-g, r2i-g, r2q-sg, r2i-sg"]
+    },
+    "soak": {
+      "verdict": "pass",
+      "note": "872 pi and OpenCode requests over two phases, 0 errors, 0 wrong-model answers, 0 malformed tool calls, 0 loops; cached first-token median 0.70 s with one client and 1.08 s with two. 0 GPU faults in 360,658 sampled tokens, a floor count: the soak's 197,276 completion tokens plus a 163,382-token fault probe. No window log reports a fault and every gpu gate passed.",
+      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "soak/r2-soak-p1-part1.jsonl and soak/r2-soak-p2-part1.jsonl", "window r7ndrv-1, the fault probe"]
+    },
+    "sandbox": {
+      "verdict": "pass",
+      "note": "The server boots and serves under the strict no-network profile: ready in 13.3 s, Metal on, 62-65 tok/s decode, a vision request answered. Egress from a child under the same profile is refused (DNS rc 6, TCP rc 7); loopback stays allowed and the key is still enforced there (401 without it). 0 kernel Sandbox deny lines from the server's pid, so no startup step tried the network. The profile limits network egress only: files and IPC stay allowed.",
+      "evidence": ["~/.deep-mountain/bench/CARDS-2026-12-11-R2.md", "window r2-sbx", "serve/config/mlx-serve.sb"]
+    }
+  }
+}
