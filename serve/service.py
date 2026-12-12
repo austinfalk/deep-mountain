@@ -175,7 +175,15 @@ def fetch_recipe(name, entry, cache):
         if pin and cached(git, pin):
             commit = pin
         else:
-            subprocess.run(git + ["fetch", "-q", "--depth", "1", url, pin or "HEAD"], check=True,
+            # A pin is fetched into a ref of its own. FETCH_HEAD alone leaves the objects unreachable, so
+            # `git gc --prune=now` on the cache would drop them and the next install would need the network
+            # again; a ref is what makes the offline repeat hold. HEAD is not pinned, so it takes no ref.
+            # Reaching here with the ref already there means the cache did not hold the whole recipe, and git
+            # negotiates from refs: the ref goes first, or the remote is told we have what we are missing.
+            want = [f"+{pin}:refs/pins/{pin}"] if pin else ["HEAD"]
+            if pin:
+                subprocess.run(git + ["update-ref", "-d", f"refs/pins/{pin}"], capture_output=True)
+            subprocess.run(git + ["fetch", "-q", "--depth", "1", url] + want, check=True,
                            capture_output=True, text=True)
             commit = subprocess.run(git + ["rev-parse", "FETCH_HEAD^{commit}"], check=True, capture_output=True,
                                     text=True).stdout.strip()

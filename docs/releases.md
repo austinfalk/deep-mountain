@@ -154,8 +154,10 @@ answers with another commit. It skips the fetch once the cache holds that
 commit as a commit of its own with `recipe.json` readable at it, and not
 before: a cache that holds less is fetched again, so a pin the fetch refuses
 stays refused however often the install is re-run, and an interrupted fetch
-heals. A pinned install therefore repeats without the network and lands the
-same recipe every time. `sudo sh serve/verify.sh` prints each recipe the
+heals. A pinned fetch lands in a ref of its own, so pruning the cache does
+not cost it those objects. A pinned install therefore repeats without the
+network and lands the same recipe every time. `sudo sh serve/verify.sh`
+prints each recipe the
 installed plan read against the pins, so a machine behind the release says
 so, and an `install.sh` away from it.
 

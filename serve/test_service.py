@@ -313,6 +313,18 @@ class Plan(Base):
         self.registry["recipes"][B]["commit"] = "FETCH_HEAD"
         self.assertIn("could not read recipe.json", self.problems())
 
+    def test_a_pinned_cache_survives_git_gc_so_the_offline_repeat_holds(self):
+        """The objects a pin fetched are reachable from a ref of their own, not only from FETCH_HEAD, so pruning
+        the cache does not quietly cost the install its network-free repeat."""
+        for n in (A, B):
+            self.registry["recipes"][n]["commit"] = self.rev(n)
+        pin = self.registry["recipes"][B]["commit"]
+        self.plan()
+        cache = self.p["recipes"] / f"{B}.git"
+        subprocess.run(["git", "-C", str(cache), "gc", "-q", "--prune=now"], check=True, capture_output=True)
+        shutil.rmtree(self.git_base)  # no remote left: only the cache can answer
+        self.assertEqual(self.plan()["recipes"][B]["commit"], pin)
+
     def test_an_interrupted_fetch_heals_on_the_next_run(self):
         """A cache holding the pinned commit without the recipe at it is a fetch that did not finish. The
         shortcut needs recipe.json readable, so the next run fetches again rather than failing for good."""
