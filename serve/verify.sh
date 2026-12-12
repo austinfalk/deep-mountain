@@ -135,25 +135,28 @@ done
 # With the limits per model, mlx-serve logs the pair a model's activation sets
 # when it differs from the last pair logged:
 # `[buffer-limits] ID: max_ops_per_buffer=N (setting) max_mb_per_buffer=N (setting)`.
-# The requests above alternate models, so each model's last line since the
-# server started (its `mlx-serve VERSION (...)` line; launchd appends to the
-# log) shows the pair it sets.
+# mlx-serve sets a model's pair when it admits a request for it, and logs the
+# pair unless the same model set the same pair last. The requests above name a
+# different model each, so each model's last line since the server started
+# (log_since_boot) is the one its own request produced, whatever is resident.
 if [ "$SERVE_ENV_MODE" = per-model ] && [ "$switched" -gt 0 ]; then
-	start=$(grep -n 'mlx-serve [0-9][^ ]* (' "$MLX_SERVE_LOG" 2>/dev/null | tail -1 | cut -d: -f1)
-	run=$(tail -n +"${start:-1}" "$MLX_SERVE_LOG" 2>/dev/null)
-	while read -r i ops mb; do
-		[ -n "$i" ] || continue
-		o='[0-9]+ [(]default[)]'; [ "$ops" = - ] || o="$ops [(]setting[)]"
-		m='[0-9]+ [(]default[)]'; [ "$mb" = - ] || m="$mb [(]setting[)]"
-		if printf '%s\n' "$run" | grep -F "[buffer-limits] $i: " | tail -1 \
-			| grep -Eq "^.*[[]buffer-limits[]] $i: max_ops_per_buffer=$o max_mb_per_buffer=$m"; then
-			pass "$i sets its command-buffer limits ($ops, $mb)"
-		else
-			fail "$i's last [buffer-limits] line since the server started is not its settings: does the build carry the per-model buffer-limits patch?"
-		fi
-	done <<LIMITS
+	if ! run=$(log_since_boot "$MLX_SERVE_LOG"); then
+		fail "no mlx-serve start line in $MLX_SERVE_LOG, so an older boot's [buffer-limits] lines cannot be told from this boot's"
+	else
+		while read -r i ops mb; do
+			[ -n "$i" ] || continue
+			o='[0-9]+ [(]default[)]'; [ "$ops" = - ] || o="$ops [(]setting[)]"
+			m='[0-9]+ [(]default[)]'; [ "$mb" = - ] || m="$mb [(]setting[)]"
+			if printf '%s\n' "$run" | grep -F "[buffer-limits] $i: " | tail -1 \
+				| grep -Eq "^.*[[]buffer-limits[]] $i: max_ops_per_buffer=$o max_mb_per_buffer=$m"; then
+				pass "$i sets its command-buffer limits ($ops, $mb)"
+			else
+				fail "$i's last [buffer-limits] line since the server started is not its settings: does the build carry the per-model buffer-limits patch?"
+			fi
+		done <<LIMITS
 $SERVE_LIMITS
 LIMITS
+	fi
 fi
 
 step "Tailscale daemon"

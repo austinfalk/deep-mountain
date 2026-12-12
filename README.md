@@ -3,8 +3,9 @@
 The shared tooling for a private, fast local LLM server on an M1 Max with
 64 GB. [`serve/`](serve/README.md) installs one
 [mlx-serve](https://github.com/ddalcu/mlx-serve) service that serves
-Qwen4-35B-A3B and Inkling 2 Mini. Each request's `model` field picks the
-model, and one model is resident at a time. pi is the primary client. It
+Qwen4-35B-A3B and Inkling 2 Mini, each as a plain and a Spellbreaker
+pack. Each request's `model` field picks the pack, and one pack is
+resident at a time. pi is the primary client. It
 reaches the server's OpenAI-compatible API over Tailscale with an API key.
 
 ## The goal

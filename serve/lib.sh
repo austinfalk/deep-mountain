@@ -185,6 +185,17 @@ http_code() {
 	fi
 }
 
+# log_since_boot FILE: mlx-serve's log from its last start, which it opens
+# with `mlx-serve VERSION (...)`. launchd appends across restarts, so a check
+# on what this boot logged has to start there; a version is not always a
+# number, so only its shape is matched. Returns 1, and nothing, when the log
+# holds no start line, which an older boot's lines must not pass for.
+log_since_boot() {
+	_n=$(grep -nE '^mlx-serve [^ ]+ \(' "$1" 2>/dev/null | tail -1 | cut -d: -f1)
+	[ -n "$_n" ] || return 1
+	tail -n +"$_n" "$1"
+}
+
 # The tailnet URL clients reach the server at, from LLM_HTTPS_PORT.
 endpoint_url() {
 	_h=$(endpoint_host)

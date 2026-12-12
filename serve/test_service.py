@@ -43,6 +43,12 @@ BASE_ARGS = {"--ctx-size": "262144", "--kv-quant": "8", "--warmup-full": None}
 A, B = "inkling-2-mini", "qwen4-35b-a3b"
 
 
+def facts_of(text):
+    """What verify.sh gets from `service.py facts`, as a dict: sh, and so shlex, reads each NAME='VALUE' as one
+    word, a value that spans lines included."""
+    return dict(w.split("=", 1) for w in shlex.split(text))
+
+
 def serve_json(**over):
     s = {"schema": "deep-mountain/serve/v1", "build": BUILD, "env": "none", "args": {}, "default": "beta",
          "models": {"alpha": {"recipe": A, "pack": "local/Alpha-8bit", "name": "Alpha", "input": ["text"],
@@ -269,6 +275,17 @@ class Plan(Base):
                                 capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(pl["recipes"][B]["commit"], tagged)  # the commit, not the tag object
 
+    def test_the_recipes_it_serves_have_to_pin_one_engine(self):
+        """One process runs one engine. serve.json's build names a folder under ~/.mlx-serve/builds, not a pin, and
+        args settles the launch flags, so without this a half-updated pair of recipes installs without a word."""
+        self.plan()  # the fixtures agree, field for field
+        other = recipe(B, dict(BASE_ARGS))
+        other["engine"]["commit"] = "c" * 40  # the same tag and patches, another commit
+        other["launch_sha256"] = CR.launch_sha256(other)
+        self.publish(B, other)
+        self.assertIn("the recipes pin different engines", self.problems())
+        self.assertFalse(self.p["plist"].exists())
+
     def test_it_refuses_a_recipe_that_fails_its_check_or_is_withdrawn_or_another_model_s(self):
         bad = recipe(B, dict(BASE_ARGS))
         bad["launch"]["args"]["--kv-quant"] = "4"  # launch_sha256 no longer matches
@@ -370,20 +387,47 @@ class Env(Base):
             self.render(serve_json(env="per-model"))
         self.assertEqual(self.p["settings"].read_text(), "{not json")
 
+    def test_two_models_a_recipe_serve_packs_one_level_deep_and_share_the_recipe_s_limits(self):
+        """serve.json serves a plain and an uncensored pack of each model, each a folder directly under
+        ~/.mlx-serve/models. The fixtures above are one model a recipe, two levels deep, so nothing else here
+        pins a one-level pack or two served models on one recipe, whose settings the recipe gives them both."""
+        base = serve_json()["models"]
+        s = serve_json(env="per-model", models={
+            "alpha": {**base["alpha"], "pack": "Alpha-8bit"},
+            "alpha-sb": {**base["alpha"], "pack": "Alpha-SB-8bit", "name": "Alpha uncensored"},
+            "beta": {**base["beta"], "pack": "Beta-8bit"},
+            "beta-sb": {**base["beta"], "pack": "Beta-SB-8bit", "name": "Beta uncensored"}})
+        want = {i: str(self.p["models"] / m["pack"]) for i, m in s["models"].items()}
+        for pack in want.values():
+            Path(pack).mkdir(parents=True)
+            (Path(pack) / "config.json").write_text("{}")
+        self.assertEqual({i: m["pack"] for i, m in self.plan(s)["models"].items()}, want)
+        self.render(s)
+        self.assertEqual({e.name: os.readlink(e) for e in self.p["served"].iterdir()}, want)
+        limits = {"max_ops_per_buffer": 100, "max_mb_per_buffer": 1000000}
+        self.assertEqual(json.loads(self.p["settings"].read_text()),
+                         {str(self.p["served"] / "alpha"): limits, str(self.p["served"] / "alpha-sb"): limits,
+                          str(self.p["served"] / "beta"): {}, str(self.p["served"] / "beta-sb"): {}})
+        self.assertTrue(all(l.startswith("ok") for l in svc.installed(self.home)), svc.installed(self.home))
+        f = facts_of(svc.facts(self.home))
+        self.assertEqual(f["SERVE_LIMITS"],
+                         "beta - -\nalpha 100 1000000\nalpha-sb 100 1000000\nbeta-sb - -")
+        self.assertEqual(f["SERVE_IDS"], "beta alpha alpha-sb beta-sb")
+
     def test_facts_give_verify_the_limits_each_load_should_log(self):
         self.render(serve_json(env="per-model"))
-        f = dict(line.split("=", 1) for line in svc.facts(self.home).splitlines())
-        self.assertEqual(shlex.split(f["SERVE_LIMITS"]), ["alpha 100 1000000"])
-        self.assertEqual(shlex.split(f["SERVE_IDS"]), ["beta alpha"])
-        self.assertEqual(shlex.split(f["SERVE_COMMAND"]), [" ".join(self.job()["ProgramArguments"][4:])])
-        self.assertEqual(shlex.split(f["SERVE_ENV_MODE"]), ["per-model"])
+        f = facts_of(svc.facts(self.home))
+        self.assertEqual(f["SERVE_LIMITS"], "beta - -\nalpha 100 1000000")  # - : the build's own default
+        self.assertEqual(f["SERVE_IDS"], "beta alpha")
+        self.assertEqual(facts_of(svc.facts(self.home))["SERVE_LIMITS"], f["SERVE_LIMITS"])
+        self.assertEqual(f["SERVE_COMMAND"], " ".join(self.job()["ProgramArguments"][4:]))
+        self.assertEqual(f["SERVE_ENV_MODE"], "per-model")
 
 
 class Listed(Base):
     def test_verify_compares_the_list_the_default_first_and_the_rest_in_any_order(self):
         self.render()
-        f = dict(line.split("=", 1) for line in svc.facts(self.home).splitlines())
-        want = shlex.split(f["SERVE_LISTED"])[0]
+        want = facts_of(svc.facts(self.home))["SERVE_LISTED"]
         self.assertEqual(want, "beta:262144 alpha:262144")
         for order in (["beta", "alpha"],):
             data = json.dumps({"data": [{"id": i, "context_length": 262144} for i in order]})
@@ -540,6 +584,18 @@ class Lib(unittest.TestCase):
                 with self.subTest(change=change):
                     rc, out, err = self.sh(stubs, {**ok, **change})
                     self.assertEqual(out.strip(), want, err)
+
+    def test_log_since_boot_starts_at_the_last_start_line_whatever_the_version_is(self):
+        """launchd appends to the log across restarts, so verify.sh reads this boot's [buffer-limits] lines from
+        the last start line on. A build's version is not always a number, and a log with no start line at all
+        must give nothing rather than every boot it holds."""
+        log = Path(self.home) / "mlx-serve.log"
+        log.write_text("mlx-serve 26.12.2 (MLX 0.33.0)\nold boot\n"
+                       "mlx-serve main-b0e52437-r7-pmenvladpin (MLX 0.33.0)\nthis boot\n")
+        rc, out, err = self.sh(f'log_since_boot "{log}"')
+        self.assertEqual((rc, out), (0, "mlx-serve main-b0e52437-r7-pmenvladpin (MLX 0.33.0)\nthis boot\n"), err)
+        log.write_text("mlx-serve started, and said so in another shape\nold boot\n")
+        self.assertEqual(self.sh(f'log_since_boot "{log}"')[:2], (1, ""))
 
     def test_curl_hdr_keeps_the_header_off_curl_s_command_line(self):
         rc, out, err = self.sh('curl() { printf "args: %s\\n" "$*"; cat; }; curl_hdr "Authorization: Bearer s3cret" -s http://x/')
