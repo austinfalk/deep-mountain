@@ -1,8 +1,8 @@
 # deep-mountain
 
 The shared tooling for a private, fast local LLM server on an M1 Max with
-64 GB. The setup it builds toward is one
-[mlx-serve](https://github.com/ddalcu/mlx-serve) process that serves
+64 GB. [`serve/`](serve/README.md) installs one
+[mlx-serve](https://github.com/ddalcu/mlx-serve) service that serves
 Qwen4-35B-A3B and Inkling 2 Mini. Each request's `model` field picks the
 model, and one model is resident at a time. pi is the primary client. It
 reaches the server's OpenAI-compatible API over Tailscale with an API key.
@@ -55,7 +55,8 @@ and the noise and evidence that qualified them.
   daemon, hardening (SSH, pf firewall rules and power), the battery
   watchdog, and one mlx-serve LaunchAgent that serves every model
   [`serve/serve.json`](serve/serve.json) lists, each launched as its recipe
-  says. `uninstall.sh` removes what `install.sh` set up.
+  says. A health check restarts the server after a lost GPU context.
+  `uninstall.sh` removes the server and what `harden.sh` installed.
 - [`schema/recipe.v1.json`](schema/recipe.v1.json) defines `recipe.json`,
   and `scripts/check-recipe.py` checks it. The recipe's `launch_sha256`
   hashes its engine, weights and launch. Every ledger row records it, and

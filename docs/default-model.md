@@ -4,8 +4,10 @@ This file and `scripts/check-default-model.py`, which checks both
 models' ledgers against it, live in deep-mountain, the harness both model
 repos share (inkling-2-mini-m1-max and qwen4-35b-a3b-m1-max).
 
-The question: which model the clients (OpenCode, pi) get by default on
-this M1 Max. Speed is decided here, from each model's best-config runs.
+The question: which model the clients (pi, OpenCode) get by default on
+this M1 Max. The answer sets the `default` of
+[`serve/serve.json`](../serve/serve.json), the model the server loads at
+start. Speed is decided here, from each model's best-config runs.
 Accuracy, refusals and memory are decided in each repo's own docs and are
 not repeated here.
 
