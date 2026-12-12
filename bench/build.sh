@@ -88,6 +88,11 @@ EOF
 ) || die "build not started"
 eval "$vars"
 [ -n "$tag" ] || { tag=$pin_tag; commit=$pin_commit; }
+# TAG names a build folder (dev-src-TAG) and starts the version a build reports,
+# so it takes what the recipe schema allows engine.tag; --tag is not schema-checked.
+case $tag in
+'' | *[!A-Za-z0-9._+-]*) die "a TAG takes letters, digits, dots, pluses, dashes and underscores, not '$tag'" ;;
+esac
 case $commit in
 '' | *[!0123456789abcdef]*) die "COMMIT is a full lowercase 40-digit SHA, not $commit" ;;
 esac
@@ -122,21 +127,35 @@ own_tree() { # TREE: git clean only runs where TREE is a checkout of its own
 }
 
 check_out_pin() { # TREE, an own_tree: the pinned commit, fetched if it is not there, checked out, the tree clean
-	# A tag fetch that works says the pin's TAG is a tag upstream, and --force
-	# makes the local tag follow one upstream moved, so the check below reports
-	# the move instead of the fetch failing. No such tag: TAG is a branch, the
-	# pin is its COMMIT alone, and the commit is fetched by its SHA, as a model
-	# repo's scripts/check-patch.sh fetches one. A remote that does not answer
-	# fails the fetch too: a tree that has the commit then builds it unchecked,
-	# still the pinned source, and the fetch's reason goes in the build's log.
+	# A tag fetch that works says TAG is a tag upstream, and --force makes the
+	# local tag follow one upstream moved, so the check below reports the move
+	# instead of the fetch failing. It also fails for three other reasons, which
+	# TAG naming the version the build reports makes worth telling apart: TAG is
+	# a branch, upstream has no such ref at all, or the remote did not answer.
 	if git -C "$1" fetch -q --force --depth 1 origin tag "$tag" 2>>"$log"; then
 		_at=$(git -C "$1" rev-parse "refs/tags/$tag^{commit}") || die "no tag $tag in $1"
-		[ "$_at" = "$commit" ] ||
-			die "$tag is commit $_at in $1, not the pinned $commit. Upstream moved the tag, or COMMIT is not the one it names: read what changed before you move the pin"
-	elif ! git -C "$1" cat-file -e "$commit^{commit}" 2>/dev/null; then
-		git -C "$1" fetch -q --depth 1 origin "$commit" ||
-			die "could not fetch $commit, the commit $tag pins, from $pin_git"
+	else
+		# A tag the tree already holds is what there is to check when the remote
+		# does not answer, so it is checked, as it was before the fetch.
+		_at=$(git -C "$1" rev-parse -q --verify "refs/tags/$tag^{commit}") || _at=
+		if [ -z "$_at" ]; then
+			_rc=0
+			git -C "$1" ls-remote --exit-code --heads origin "$tag" >/dev/null 2>>"$log" || _rc=$?
+			# Exit 2 is "no matching ref": the remote answered, and TAG is not a
+			# branch either, so it is a typo or a ref deleted since the pin. Any
+			# other failure is a remote that did not answer, and then the pinned
+			# commit a tree already holds is still the pinned source: build it,
+			# with both failures' reasons in the build's log.
+			[ "$_rc" -ne 2 ] ||
+				die "upstream has no tag or branch $tag ($pin_git): the pin names neither, so the build would report a version upstream does not know"
+		fi
 	fi
+	[ -z "$_at" ] || [ "$_at" = "$commit" ] ||
+		die "$tag is commit $_at in $1, not the pinned $commit. Upstream moved the tag, or COMMIT is not the one it names: read what changed before you move the pin"
+	# The pin is a commit, so the commit is what the build needs, tag or not.
+	git -C "$1" cat-file -e "$commit^{commit}" 2>/dev/null ||
+		git -C "$1" fetch -q --depth 1 origin "$commit" ||
+		die "could not fetch $commit, the commit $tag pins, from $pin_git"
 	# Back to the pin as committed. Build outputs, which git ignores, stay.
 	{ git -C "$1" checkout -q -f "$commit" && git -C "$1" clean -q -f -d; } ||
 		die "could not check out $commit in $1"

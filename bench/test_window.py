@@ -939,9 +939,37 @@ class Build(Fixture):
         self.assertEqual(self.version("dev-series1-cand"), f"mlx-serve work-dev-series1-cand (candidate {self.c3})")
         self.assertTrue((self.d / ".mlx-serve" / "dev-src-work" / ".git").is_dir())
 
-    def test_a_remote_that_does_not_answer_builds_the_pin_unchecked_and_logs_why(self):
-        """With upstream unreachable, a tree that already has the pinned commit builds that commit without the
-        moved-tag check, and the build's log carries the fetch's reason instead of dropping it."""
+    def test_a_tag_upstream_has_as_neither_tag_nor_branch_is_refused(self):
+        """A pin whose TAG upstream has neither as a tag nor as a branch is a typo, or a tag deleted since the
+        pin: the build refuses, rather than building the pinned commit under a name upstream does not know. TAG
+        is the version the build reports, so a wrong one would label the build and its ledger rows."""
+        self.assertEqual(self.build().returncode, 0)
+        self.fresh_log()
+        self.recipe(engine={"tag": "v9.9"}, settings={"bin": "~/.mlx-serve/builds/9.9-x/mlx-serve"})
+        r = self.build()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("upstream has no tag or branch v9.9", r.stderr)
+        self.assertIsNone(self.version("9.9-x"))
+        self.assertFalse([c for c in self.calls() if c.startswith("zig")])
+        self.assertFalse(self.lock.exists())
+
+    def test_an_unreachable_remote_still_refuses_a_local_tag_that_disagrees(self):
+        """With upstream unreachable, the tag the tree already holds is all there is to check, so it is checked:
+        a build under a tag the tree holds at another commit refuses, as it does with upstream reachable."""
+        self.assertEqual(self.build().returncode, 0)
+        self.assertEqual(self.build("--stock", "--tag", "v2.0", self.c2, "two").returncode, 0)
+        self.fresh_log()
+        self.up.rename(self.d / "upstream-gone")
+        r = self.build("--stock", "--tag", "v2.0", self.c1, "bad")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"v2.0 is commit {self.c2} in {self.d / '.mlx-serve' / 'dev-src-v2.0'}, not the pinned {self.c1}",
+                      r.stderr)
+        self.assertIsNone(self.version("dev-series1-bad"))
+        self.assertFalse(self.lock.exists())
+
+    def test_a_remote_that_does_not_answer_builds_a_pin_its_local_tag_agrees_with(self):
+        """With upstream unreachable and the tree's own tag agreeing with the pin, the build goes on from that
+        commit, and the build's log carries the failed fetch's reason instead of dropping it."""
         self.assertEqual(self.build().returncode, 0)
         self.up.rename(self.d / "upstream-gone")
         r = self.build("offline")
@@ -982,6 +1010,7 @@ class Build(Fixture):
             ("a candidate before production", ("cand",), {}, "build production first"),
             ("a flag with no NAME", ("--stock",), {}, "--mlx, --stock and --tag build a candidate: give it a NAME"),
             ("a NAME with a slash", ("a/b",), {}, "a NAME takes letters"),
+            ("a TAG with a slash", ("--tag", "feature/x", "0" * 40, "n"), {}, "a TAG takes letters"),
             ("a diff that is not there", ("cand", "gone.diff"), {}, "no such diff: gone.diff"),
             ("a folder not named for the tag", (), {"settings": {"bin": "~/.mlx-serve/builds/other/mlx-serve"}},
              "a build there would report other, which is not v1.0's"),
