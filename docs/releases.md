@@ -128,23 +128,29 @@ and `sudo sh serve/verify.sh` passes.
 The user decides when to release, after the change is qualified. A change to
 [`serve/serve.json`](../serve/serve.json) or a new pin in
 [`recipes.json`](../recipes.json) therefore lands on main before the release
-that records it, and `scripts/check-release.py` is strict at the two moments
-that mean something rather than on every commit:
+that records it. `scripts/check-release.py` has three runs, and the one on
+every commit fails on nothing but the manifests themselves and the pins. The
+two that hold a manifest to a whole tree or to a machine run at release time
+and on the machine that serves:
 
 | When | What it holds | Command |
 |---|---|---|
 | Every commit, in CI and `check.sh` | Each manifest on its own: its schema, its name and date, every block complete and consistent, no personal path and no token. And that `recipes.json` pins every recipe. | `python3 scripts/check-release.py` |
-| Cutting a release | That `releases/<name>.json` records `serve.json` and `recipes.json` as main holds them. The name must be the newest manifest. | `python3 scripts/check-release.py --cut <name>` |
+| Cutting a release | That `releases/<name>.json` records `serve.json` and `recipes.json` as this checkout holds them, so run it on the commit you release. The name must be the newest manifest. | `python3 scripts/check-release.py --cut <name>` |
 | On the machine that serves | That the newest manifest is what the installed `launch.json` reads, the engine binary's own sha256 and each pinned recipe's `engine` block included. | `python3 scripts/check-release.py --installed` |
 
 The run on every commit prints one `info` line saying whether main is the
-newest release or is ahead of it, and in how many places. It never fails on
-that line, and `--cut <name>` names the differences.
+newest release or differs from it, and in how many places. It never fails on
+that line, and `--cut <name>` names the differences. It says "differs"
+because the differences read the same in both directions: main is usually
+ahead, and a manifest drafted before the tree it records is behind.
 
 What this costs: between releases, nothing in the repo proves that main is
 installable. The offline run reads nothing outside the repo, so it cannot
 tell whether a pinned commit exists either. `--installed` is the check that
-answers both, on the machine that serves.
+answers both, on the machine that serves. A `serve.json` that will not parse
+is now caught by `serve/test_service.py`, which `check.sh` runs, rather than
+here.
 
 ## Cutting one
 

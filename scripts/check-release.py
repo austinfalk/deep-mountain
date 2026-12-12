@@ -346,10 +346,13 @@ def check(dirpath=RELEASES, registry=None):
     """FAIL lines for every releases/*.json in dirpath, each read on its own, and for a recipes.json that reads
     HEAD (this checkout's unless given). This is what check.sh and CI run on every commit, which is why it holds no
     manifest to serve.json: a config change lands before the release that records it, and the user decides when to
-    release."""
+    release. The pin lines do not depend on releases/ parsing, so an empty releases/ does not hide them."""
+    try:
+        registry = json.loads(SVC.REGISTRY.read_text(encoding="utf-8")) if registry is None else registry
+        pins = [f"FAIL recipes.json: {m}" for m in check_pins(registry)]
+    except (OSError, ValueError) as e:
+        pins = [f"FAIL recipes.json: {e}"]
     files = sorted(Path(dirpath).glob("*.json"))
-    if not files:
-        return [f"FAIL {dirpath}: holds no release manifest"]
     fails = []
     for f in files:
         try:
@@ -358,17 +361,19 @@ def check(dirpath=RELEASES, registry=None):
             fails.append(f"FAIL {f.name}: {e}")
             continue
         fails += [f"FAIL {f.name}: {m}" for m in check_one(rel, f.stem, dirpath)]
-    if newest(dirpath) is None:
-        return fails + [f"FAIL {dirpath}: no manifest names a release"]
-    if registry is None:
-        registry = json.loads(SVC.REGISTRY.read_text(encoding="utf-8"))
-    return fails + [f"FAIL recipes.json: {m}" for m in check_pins(registry)]
+    if not files:
+        fails.append(f"FAIL {dirpath}: holds no release manifest")
+    elif newest(dirpath) is None:
+        fails.append(f"FAIL {dirpath}: no manifest names a release")
+    return fails + pins
 
 
 def ahead_line(rel, serve=None, registry=None):
-    """One info line for the offline run: whether this checkout is the release rel records, or is past it. It never
-    fails the run, because main is allowed ahead of the newest release, and it never raises: a serve.json or
-    recipes.json that cannot be read is check-recipe.py's and the service's to fail on."""
+    """One info line for the offline run: whether this checkout is the release rel records, or differs from it. It
+    never fails the run, because main is allowed ahead of the newest release, and it never raises: a serve.json or
+    recipes.json that cannot be read is check-recipe.py's and the service's to fail on. It says `differs` and not
+    `is ahead`, because the differences are the same either way: main is usually ahead, and a manifest written
+    before the tree it records is behind."""
     try:
         serve, registry = tree_now(serve, registry)
     except (OSError, ValueError) as e:
@@ -376,7 +381,7 @@ def ahead_line(rel, serve=None, registry=None):
     drift = check_tree(rel, serve, registry)
     if not drift:
         return f"info main is releases/{rel['name']}.json: serve.json and recipes.json are what it records"
-    return (f"info main is ahead of releases/{rel['name']}.json in {len(drift)} place(s), which python3 "
+    return (f"info main differs from releases/{rel['name']}.json in {len(drift)} place(s), which python3 "
             f"scripts/check-release.py --cut {rel['name']} names")
 
 
@@ -384,8 +389,15 @@ def check_cut(name, dirpath=RELEASES, serve=None, registry=None):
     """FAIL lines for cutting releases/NAME.json: everything the offline run checks, and that manifest against
     serve.json and recipes.json (this checkout's unless given). The release being cut is the newest manifest: a
     release records the tree it is cut from, so this is where that strictness is, rather than on every commit."""
-    serve, registry = tree_now(serve, registry)
     fails = check(dirpath, registry)
+    try:
+        serve, registry = tree_now(serve, registry)
+    except (OSError, ValueError) as e:
+        return fails + [f"FAIL {name}: serve.json or recipes.json cannot be read ({type(e).__name__}), so this "
+                        "release was not held to them"]
+    if version(name) is None:
+        return fails + [f"FAIL {name}: no release is named that: a release name is vYY.MM.DD of its date, with .N "
+                        "from 1 for a second release that day"]
     if not (Path(dirpath) / f"{name}.json").is_file():
         return fails + [f"FAIL {name}: releases/{name}.json is not here, so there is no manifest to cut"]
     last = newest(dirpath)
@@ -437,7 +449,7 @@ def check_installed(rel, record, cache=None):
         expect(not bad, f"{n} is the release's recipe at {short(want.get('commit'))}",
                f"{n}: " + "; ".join(bad) + f": {install}")
         # Whether the install resolved that commit from the pin or from HEAD is how it was told, not what it
-        # serves: a recipe's bytes are a function of its commit, and recipes.json pinning it is check_tree's rule.
+        # serves: a recipe's bytes are a function of its commit, and recipes.json pinning it is check_pins's rule.
         # So it is said, not failed on, and a record from before the field carried it says nothing either way.
         if not bad and got.get("pinned") is not True:
             was = "resolved HEAD to it" if "pinned" in got else "was written before the record carried the pin"

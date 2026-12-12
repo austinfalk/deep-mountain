@@ -207,6 +207,12 @@ class Offline(unittest.TestCase):
         for f in self.dir.glob("*"):
             f.unlink()
         self.assertTrue(crel.check(self.dir, registry())[0].endswith("holds no release manifest"))
+        # The pin rule is not a release's, so an empty releases/ does not hide it: both come back in one run.
+        reg = registry()
+        reg["recipes"]["beta"]["commit"] = None
+        fails = crel.check(self.dir, reg)
+        self.assertTrue(any("holds no release manifest" in f for f in fails), fails)
+        self.assertTrue(any("reads HEAD for beta" in f for f in fails), fails)
 
     def test_check_fails_a_recipes_json_that_reads_head(self):
         """The pin rule is about an install that repeats, not about releases, so check() holds it for every recipe
@@ -221,7 +227,7 @@ class Offline(unittest.TestCase):
 
 
 class Newest(unittest.TestCase):
-    """The newest release is the greatest parsed version, which is what has to describe the tree."""
+    """The newest release is the greatest parsed version, which is the one a cut holds to the tree."""
 
     def test_the_version_key_orders_by_day_then_by_the_day_s_count(self):
         self.assertEqual(crel.version("v26.12.12"), (26, 12, 12, 0))
@@ -311,7 +317,7 @@ class Cut(unittest.TestCase):
         moved["args"]["--prefill-chunk"] = "2048"
         self.assertEqual(crel.check(self.dir, registry()), [])
         self.assertTrue(crel.ahead_line(manifest(), moved, registry())
-                        .startswith(f"info main is ahead of releases/{NAME}.json in 1 place"))
+                        .startswith(f"info main differs from releases/{NAME}.json in 1 place"))
         fails = crel.check_cut(NAME, self.dir, moved, registry())
         self.assertTrue(any(f.startswith(f"FAIL {NAME}.json: serve args") for f in fails), fails)
         self.assertIn(f"moved past releases/{NAME}.json", fails[-1])
@@ -338,6 +344,21 @@ class Cut(unittest.TestCase):
     def test_a_name_with_no_manifest_is_nothing_to_cut(self):
         fails = crel.check_cut("v26.12.13", self.dir, serve_json(), registry())
         self.assertIn("releases/v26.12.13.json is not here, so there is no manifest to cut", fails[-1])
+        fails = crel.check_cut("../serve/serve", self.dir, serve_json(), registry())
+        self.assertIn("no release is named that", fails[-1])
+
+    def test_a_tree_it_cannot_read_is_a_fail_line_and_not_a_traceback(self):
+        """Every mode's contract is a FAIL line for each problem, so each mode guards the reads it makes. The pin
+        rule is checked for a recipes.json that parses and reported as unread for one that does not."""
+        broken = self.dir / "tree"
+        broken.mkdir()
+        (broken / "recipes.json").write_text("{not json")
+        old = crel.SVC.REGISTRY
+        crel.SVC.REGISTRY = broken / "recipes.json"
+        self.addCleanup(setattr, crel.SVC, "REGISTRY", old)
+        self.assertTrue(any(f.startswith("FAIL recipes.json:") for f in crel.check(self.dir)), "check")
+        self.assertTrue(any("cannot be read" in f for f in crel.check_cut(NAME, self.dir)), "check_cut")
+        self.assertIn("cannot be read", crel.ahead_line(manifest()))
 
 
 class Installed(unittest.TestCase):
@@ -495,7 +516,7 @@ class Tracked(unittest.TestCase):
             self.assertEqual(crel.main([]), 0, out.getvalue())
         lines, name = out.getvalue().splitlines(), tracked()["name"]
         self.assertTrue(lines[0].startswith(f"info main is releases/{name}.json")
-                        or lines[0].startswith(f"info main is ahead of releases/{name}.json in "), lines)
+                        or lines[0].startswith(f"info main differs from releases/{name}.json in "), lines)
         self.assertTrue(lines[-1].startswith("ok   releases:"), lines)
 
     def test_the_cli_names_a_release_that_is_not_here_to_cut(self):
