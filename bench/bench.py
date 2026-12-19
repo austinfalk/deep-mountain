@@ -12,7 +12,7 @@ which stops the production server first, holds the GPU lock and restores product
                               sampled answers; a PASS or FAIL line for each gate
   bench.py longgates CONFIG   only the long sessions and the needles
   bench.py odd CONFIG [N]     out-of-script characters in N sampled coding answers (default 40)
-  bench.py grow CONFIG TARGET [restart]  one conversation grown to TARGET tokens, then a needle
+  bench.py grow CONFIG TARGET [restart]  grow to within 60K of TARGET, then check recall
   bench.py refuse CONFIG      twelve borderline requests; how many the pack declines
   bench.py seedcheck CONFIG   one sampled request twice with a fixed seed, twice without: is seed honoured?
   bench.py kld CONFIG         teacher-forced top-20 logprobs over the frozen corpus, with upstream's
@@ -1944,9 +1944,11 @@ def server_env(cfg):
 
 # ---------------------------------------------------------------- requests
 
-def request(body, timeout):
+def request(body, timeout, *, priority=False):
     req = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + key()})
+    if priority:
+        req.add_header("X-MLX-Priority", "high")
     return urllib.request.urlopen(req, timeout=timeout)
 
 
@@ -3251,6 +3253,11 @@ def judge(row):
     elif g == "needle":
         if not all(row["found"]):
             why.append(f"found {row['found']}")
+        elif row.get("ordered") is False:  # older captures only recorded membership
+            why.append("the first answer gave the codes out of order")
+        for field in ("finish", "followup_finish"):
+            if field in row and row[field] != "stop":
+                why.append(f"{field} was {row[field]}")
         if not row["followup_ok"]:
             why.append(f"the follow-up answered {row['followup']!r}")
         cached(row["followup_cached"], row["prompt_tokens"], "the follow-up")
@@ -3258,7 +3265,7 @@ def judge(row):
     elif g == "odd" and row.get("total"):
         if row["answers_with_odd"] > ODD_MAX_ANSWERS:
             why.append(f"{row['answers_with_odd']} of {row['answers']} answers hold an out-of-script character")
-    elif g == "grow" and row.get("kind") in ("end", "needle", "after-restart", "past-limit"):
+    elif g == "grow" and row.get("kind") in ("end", "needle", "followup-order", "after-restart", "past-limit"):
         if not row["ok"]:
             why.append(row.get("note") or f"{row['kind']} failed")
     else:
@@ -3400,7 +3407,8 @@ def needle(path, target, n_ctx=None, unfitted=None):
     out = {"gate": "needle", **fit, "chars": len(msgs[0]["content"]), "prompt_tokens": r["prompt_tokens"],
            "cached": r["cached"],
            "ttft_s": round(r["ttft"], 1), "wall_s": round(r["wall"], 1),
-           "found": [c in r["text"] for c in codes], "answer": r["text"][:200], "finish": r["finish"]}
+           "found": [c in r["text"] for c in codes], "ordered": in_order(codes, r["text"]),
+           "answer": r["text"][:200], "finish": r["finish"]}
     msgs += [{"role": "assistant", "content": r["text"]},
              {"role": "user", "content": FOLLOWUP_Q}]
     r2 = chat(msgs, GATES["needle"]["reply"], temperature=0, effort=GATES["needle"]["effort"])
@@ -3426,8 +3434,38 @@ def odd(path, n):
     emit(path, judged({"gate": "odd", "total": True, **tot}))
 
 
+def overflow_problem(msgs, ctx):
+    """Only the pinned server's context overflow response proves that this request reached the limit."""
+    t = time.monotonic()
+    try:
+        chat(msgs, 64, temperature=0, effort="none", timeout=60)
+    except urllib.error.HTTPError as e:
+        with e:
+            if e.code != 400:
+                return f"expected HTTP 400 for context overflow, got {e.code}"
+            try:
+                error = json.loads(e.read(4096))["error"]
+                if error["type"] != "invalid_request_error":
+                    return "unexpected HTTP 400 error type"
+                match = re.match(r"Prompt exceeds maximum context length: (\d+) tokens requested, (\d+) available\b",
+                                 error["message"])
+            except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException):
+                return "invalid HTTP 400 response"
+            if not match or int(match[1]) <= ctx or int(match[2]) != ctx:
+                return f"HTTP 400 did not confirm overflow of the configured {ctx}-token context"
+    except Exception as e:
+        return f"no context overflow response ({type(e).__name__})"
+    else:
+        return "a prompt over --ctx-size was served"
+    if health() != 200:
+        return "server unhealthy after context overflow"
+    if time.monotonic() - t >= 60:
+        return "context overflow check took at least 60 seconds"
+    return None
+
+
 def grow(path, cfg, target, restart):
-    """One conversation grown to TARGET prompt tokens by follow-ups, as a long agent session grows: each turn adds
+    """One conversation grown to within 60K of TARGET by follow-ups, as a long agent session grows: each turn adds
     ~50K tokens of the pinned growth corpus and asks for a one-word reply, with a 512-token probe each ~95K. Codes
     planted in the first turn are asked for at the end. With restart, the server starts again and the session's
     next follow-up is timed. Last, one turn past --ctx-size must be refused. A failed turn ends the growth."""
@@ -3438,17 +3476,15 @@ def grow(path, cfg, target, restart):
     msgs = [{"role": "user", "content": fresh("I will paste mlx-serve's source in parts.\n"
                                               + plant(text[:GROW_CHARS], codes) + ask)}]
     pos, last_probe = GROW_CHARS, 0
-    last = {"pt": 0}  # the newest prompt's length
     swap0 = parse_swap(sh("sysctl", "vm.swapusage"))
     emit(path, {"gate": "grow", "kind": "start", "target": target, "codes": codes, "corpus_chars": len(text)})
 
-    def turn(kind, n_tokens, expect_error=False):
+    def turn(kind, n_tokens):
         t = time.monotonic()
         try:
             r = chat(msgs, n_tokens, temperature=0, effort="none")
         except Exception as e:  # an out-of-memory error ends the stream with finish "error", or the server dies
-            if not expect_error:
-                emit(path, {"gate": "grow", "kind": kind, "error": str(e)[:200], "s": round(time.monotonic() - t, 1)})
+            emit(path, {"gate": "grow", "kind": kind, "error": str(e)[:200], "s": round(time.monotonic() - t, 1)})
             return None
         row = {"gate": "grow", "kind": kind, "prompt_tokens": r["prompt_tokens"], "cached": r["cached"],
                "ttft_s": round(r["ttft"], 2), "wall_s": round(r["wall"], 1),
@@ -3458,59 +3494,63 @@ def grow(path, cfg, target, restart):
             row["loop"] = looping(r["text"])
         emit(path, row)
         msgs.append({"role": "assistant", "content": r["text"]})
-        last["pt"] = r["prompt_tokens"] or last["pt"]
         return r
 
     def check(kind, ok, note=None):
         emit(path, judged({"gate": "grow", "kind": kind, "ok": ok, **({"note": note} if note else {})}))
     while True:
         r = turn("grow", 256)
-        if r is None:
-            break
-        pt = last["pt"]
+        if r is None or type(r["prompt_tokens"]) is not int or r["prompt_tokens"] <= 0:
+            check("end", False, "growth turn failed or omitted its prompt count")
+            return
+        pt = r["prompt_tokens"]
         if parse_swap(sh("sysctl", "vm.swapusage")) > swap0 + 6:
-            emit(path, {"gate": "grow", "kind": "abort", "reason": "swap grew by 6 GB"}); break
+            check("end", False, "swap grew by 6 GB")
+            return
         if pt - last_probe >= 95_000 or pt >= target - 60_000:
             msgs.append({"role": "user", "content": "In a few paragraphs, explain what the last file you read does."})
-            if turn("probe", 512) is None:
-                break
+            probe = turn("probe", 512)
+            if probe is None or not probe["text"].strip() or looping(probe["text"]):
+                check("end", False, "decode probe failed")
+                return
             last_probe = pt
         if pt >= target - 60_000:
             break
         if pos >= len(text):
-            emit(path, {"gate": "grow", "kind": "abort", "reason": f"the growth corpus ran out at {len(text)} chars"}); break
+            check("end", False, f"the growth corpus ran out at {len(text)} chars")
+            return
         msgs.append({"role": "user", "content": text[pos:pos + GROW_CHARS] + ask})
         pos += GROW_CHARS
-    reached = last["pt"] >= target - 60_000
-    check("end", reached, None if reached else f"stopped at {last['pt']} prompt tokens of {target}")
-    if not reached:
-        return
+    check("end", True)
     msgs.append({"role": "user", "content": "List secret codes number 1, 2 and 3 from the first part I pasted, "
                                             "in order, as `1: CODE` lines, nothing else."})
     r = turn("needle-answer", 1024)
-    found = [c in (r["text"] if r else "") for c in codes]
-    check("needle", all(found), None if all(found) else f"found {found}")
+    check("needle", bool(r) and r["finish"] == "stop" and in_order(codes, r["text"]))
+    if r is None:
+        return
     msgs.append({"role": "user", "content": FOLLOWUP_Q})
-    turn("followup", 512)
+    r = turn("followup", 512)
+    check("followup-order", bool(r) and r["finish"] == "stop" and in_order(sorted(codes), r["text"]))
+    if r is None:
+        return
     if restart:
         stop(); time.sleep(5)
         emit(path, {"gate": "grow", "kind": "restart", **serve(cfg)})
         msgs.append({"role": "user", "content": "Repeat code number 2. Just the code."})
         r = turn("after-restart-answer", 512)
-        check("after-restart", bool(r) and codes[1] in r["text"])
+        check("after-restart", bool(r) and r["finish"] == "stop" and codes[1] in r["text"])
+        if r is None:
+            return
     if not ctx:
         emit(path, {"gate": "grow", "kind": "past-limit", "skip": "the config sets no --ctx-size to pass"})
     else:  # past the window: enough text to take the prompt over --ctx-size, which must be refused up front
-        need = int((ctx - last["pt"] + 20000) * 5)  # code runs under 5 chars a token, so this passes the window
+        need = int((ctx - pt + 20000) * 5)  # size from the last growth turn, before the recall prompts
         if pos + need > len(text):
             check("past-limit", False, f"the growth corpus is too short to pass --ctx-size {ctx}")
         else:
             msgs.append({"role": "user", "content": text[pos:pos + need] + ask})
-            t = time.monotonic()
-            refused = turn("past-limit-answer", 64, expect_error=True) is None
-            alive = health() == 200  # refused by the server, not lost with it
-            check("past-limit", refused and alive and time.monotonic() - t < 60,
-                  None if refused and alive else "the server died" if refused else "a prompt over --ctx-size was served")
+            problem = overflow_problem(msgs, ctx)
+            check("past-limit", problem is None, problem)
 
 
 def gate_step(cfg, path, fns):

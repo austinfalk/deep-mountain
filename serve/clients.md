@@ -19,7 +19,10 @@ rewrite requests or put a proxy in between.
 ## What you need
 
 - The server set up and verified ([README](README.md), steps 1-7).
-- A Tailscale login that the tailnet policy grants, by default the server's.
+- A device with access to the endpoint under the existing tailnet policy.
+  Keep existing device restrictions. SSH and SCP below are optional and
+  require separate access. If unavailable, use the password manager and
+  merge the generated provider settings into your managed client configs.
 - A way to read the key on the server, `~/.config/llm-server/api-key`: a
   password manager's CLI, or SSH over the tailnet.
 - The client configs `install.sh` wrote on the server, in
@@ -89,7 +92,7 @@ Why each setting is there:
   so the key stays in its file.
 - `compat`: pi guesses these from the URL and knows only hosted services.
   With them, pi sends `reasoning_effort`, and `--thinking off` reaches the
-  server as `thinking=false`.
+  server as `reasoning_effort=none` on all four packs.
 - `thinkingLevelMap`: each of pi's levels to the model's own effort word,
   from `serve.json`. pi offers a level only when the map names it.
 - `contextWindow` is the server's `--ctx-size`; `maxTokens` 32768 is the

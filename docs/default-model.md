@@ -4,20 +4,17 @@ This file and `scripts/check-default-model.py`, which checks both
 models' ledgers against it, live in deep-mountain, the harness both model
 repos share (inkling-2-mini-m1-max and qwen4-35b-a3b-m1-max).
 
-The question: which model the clients (pi, OpenCode) get by default on
-this M1 Max. The answer sets the `default` of
-[`serve/serve.json`](../serve/serve.json), the model the server loads at
-start. Speed is decided here, from each model's best-config runs.
-Accuracy, refusals and memory are decided in each repo's own docs and are
-not repeated here.
+The server loads plain Qwen4 by default, as configured in
+[`serve/serve.json`](../serve/serve.json). The comparison below is
+pending. An empty table gives no measured verdict and the check exits
+with status 1. Accuracy, refusals and memory are covered in the model repos.
 
 ## What a row needs to count
 
 A number enters the comparison only as a row of the table below, and
 only when all of these hold:
 
-- both models ran on mlx-serve v26.12.2: the binary's folder starts
-  `26.12.2`;
+- both models ran the exact build named in `serve/serve.json`;
 - both harnesses ran the same panel: identical `THINKDEF` prompts and
   `PREFILL_CHARS` at the rows' harness commits;
 - the workload sends both models the same requests at matched efforts:
@@ -35,7 +32,7 @@ only when all of these hold:
 | `metric` | one of the metrics below |
 | `unit` | the metric's unit below |
 | `value` | the median over the rows, as the check recomputes it, to one decimal |
-| `build` | the folder of the server binary, such as `26.12.2-stock` |
+| `build` | the folder of the server binary |
 | `pack` | the folder of the model pack |
 | `effort` | the effort the workload sends: `default` (none sent) for every metric below |
 | `harness` | the harness commit the rows record, 12 characters: a deep-mountain commit for rows that record `harness_repo` `deep-mountain`, else one of the model repo, whose own `bench/` older rows ran |

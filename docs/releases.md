@@ -152,6 +152,26 @@ answers both, on the machine that serves. A `serve.json` that will not parse
 is now caught by `serve/test_service.py`, which `check.sh` runs, rather than
 here.
 
+## Checking an upstream change before building
+
+With local copies of the engine and both recipe repositories, run
+
+```sh
+python3 scripts/check-upstream.py ENGINE_DIR --onto FULL_COMMIT
+```
+
+The recipe checkouts default to siblings of this repo. Pass
+`--recipes DIR` for another parent directory. The check reads the
+newest release's pinned commits directly from Git, compares each engine
+and launch digest, and hashes each patch and their concatenation in
+release order. It replays the patches in a temporary Git index at
+the engine pin and then at the proposed commit. Omit `--onto` to check
+only the pin. All objects must already be available locally.
+
+A failure identifies the first patch that blocks the ordered replay.
+Inspect upstream changes before porting that patch. A clean replay
+still needs a build, output checks and benchmarks.
+
 ## Cutting one
 
 1. Pin each recipe's commit in `recipes.json`.

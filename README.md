@@ -17,8 +17,8 @@ meets all four bars:
 |---|---|---|
 | Speed | Decode, prefill and follow-ups, with speculative decoding, as close to each model's bandwidth limit as measured | speed runs, `probe` |
 | Accuracy | KLD, top-1 agreement and perplexity against the original weights, within a measured numerics band | `kldref` and `kld` capture, `kldcompare` scores, `instrument` measures the band |
-| Gates | The full 262,144-token context, needles and vision | `gates`, `longgates`, `grow`. The bench has no vision gate yet |
-| Stability | A soak under client-shaped load ends with no failed request, GPU fault or crash | The bench has no soak step yet |
+| Gates | The full 262,144-token context, needles and vision | `gates`, `longgates`, `grow` and the [standalone vision smoke test](bench/README.md#vision-and-model-switches) |
+| Stability | A soak under client-shaped load ends with no failed request, GPU fault or crash | [Standalone soak](bench/README.md#a-soak) and the server and GPU logs |
 
 Every decision rests on measurement. The rule is that each arm is judged
 against noise measured on its own setup (its pack, build, launch and

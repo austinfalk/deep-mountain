@@ -29,7 +29,7 @@
 # the tag is one upstream, its commit is checked against the pin, so a tag
 # that moved fails the build. The Zig tarball and the staged libllama are
 # checked against the recipe; under --tag, whose deps the recipe does not pin,
-# the tree keeps the Zig it was cloned with and libllama goes unchecked. A
+# a matching Zig pin still applies, but libllama goes unchecked. A
 # build loads every core, so it takes the GPU lock and refuses while a window
 # or another GPU job holds it.
 set -eu
@@ -172,8 +172,12 @@ $patches
 EOF
 }
 
+same_zig() {
+	grep -qxF "ZIG_VERSION=\"\${ZIG_VERSION:-$zig_version}\"" "$1/scripts/fetch-zig.sh"
+}
+
 fetch_zig() { # TREE: the pinned Zig, checked, where upstream's fetch-zig.sh stages it
-	grep -qxF "ZIG_VERSION=\"\${ZIG_VERSION:-$zig_version}\"" "$1/scripts/fetch-zig.sh" ||
+	same_zig "$1" ||
 		die "$tag's scripts/fetch-zig.sh pins another Zig than the recipe's $zig_version: update engine.deps.zig"
 	if [ "$(cat "$1/.zig-toolchain/.version" 2>/dev/null)" = "$zig_version" ] && [ -x "$1/.zig-toolchain/zig" ]; then
 		return 0
@@ -236,7 +240,10 @@ lay_out_build() {
 # out beside OUT, then moved into place, so a failed build leaves the last one
 # whole. A candidate's folder records the SERIES it was built for.
 build() {
-	[ $pinned = no ] || fetch_zig "$1"
+	# An existing production binary can be newer than the toolchain in its source tree.
+	if [ "$pinned" = yes ] || same_zig "$1"; then
+		fetch_zig "$1"
+	fi
 	# MLX skips its build while its stamp matches the submodules' commits, which
 	# a diff does not change: with --mlx the stamp goes before and after, so the
 	# next build makes MLX from clean sources again.

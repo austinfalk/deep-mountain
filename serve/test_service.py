@@ -136,6 +136,19 @@ class Tracked(unittest.TestCase):
         serve, registry = json.loads(svc.SERVE_JSON.read_text()), json.loads(svc.REGISTRY.read_text())
         self.assertEqual(svc.check_serve(serve, registry), [])
 
+    def test_off_sends_the_non_reasoning_effort_for_every_served_pack(self):
+        catalog = json.loads(svc.SERVE_JSON.read_text())
+        files = svc.client_files({**catalog, "clients": catalog["models"], "ctx": 262144}, "https://example.com")
+        pi = json.loads(files["pi-models.json"])["providers"]["tailnet"]["models"]
+        oc = json.loads(files["opencode.json"])["providers"]["tailnet"]["models"]
+        self.assertEqual({m["id"] for m in pi}, set(catalog["models"]))
+        for m in pi:
+            with self.subTest(model=m["id"]):
+                self.assertEqual(m["thinkingLevelMap"]["off"], "none")
+                efforts = oc[m["id"]]["capabilities"]["reasoning"]["effort"]
+                self.assertIn("none", efforts)
+                self.assertNotIn("off", efforts)
+
     def test_bench_restores_and_reads_the_service_this_installs(self):
         """bench/window.sh boots production out and back in by its label, plist and port, and bench.py reads the
         key from the key file."""
