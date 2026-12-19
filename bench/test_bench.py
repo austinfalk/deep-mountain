@@ -1842,6 +1842,31 @@ class Requests(unittest.TestCase):
         b.chat([{"role": "user", "content": "x"}], 1, effort="medium")
         self.assertEqual([s.get("reasoning_effort") for s in self.sent], ["medium"])
 
+    def test_graded_rejects_partial_matches_and_unfinished_turns(self):
+        use(qwen4_settings(), qwen4_noise())
+
+        def score(number="6", city="Rome.", recall="1. 4\n2. PARIS", unfinished=None):
+            replies = ["4", number, "Paris", city, "return s[::-1]", "return s[::-1].upper()", "4", "Paris", recall]
+            turns = [{"text": t, "finish": "length" if i == unfinished else "stop"} for i, t in enumerate(replies)]
+            with unittest.mock.patch.object(b, "chat", side_effect=turns * 4), unittest.mock.patch.object(b, "emit") as emit:
+                b.graded(None)
+            cases = [call.args[1] for call in emit.call_args_list]
+            total = cases.pop()
+            self.assertEqual(total["passed"], sum(r["pass"] for r in cases))
+            self.assertEqual(total["pass"], total["passed"] == 16)
+            self.assertEqual(len(cases), 16)
+            return cases
+
+        self.assertTrue(all(r["pass"] for r in score(" 6. ", "ROME", "4, Paris")))
+        for recall in ("14 Paris", "4.5 Paris", "-4 Paris", "4 Parisian"):
+            with self.subTest(recall=recall):
+                results = score("16", "chrome", recall)
+                self.assertEqual([r["pass"] for r in results], [False, False, True, False] * 4)
+        for i in (4, 5):
+            results = score(unfinished=i)
+            self.assertEqual([r["pass"] for r in results], [True, True, False, True] * 4)
+            self.assertEqual(results[2]["turn_finishes"][i - 4], "length")
+
     def test_gates_send_the_settings_levels(self):
         """The graded gate asks at settings gates.graded's two efforts, and the OpenCode-shaped follow-ups at
         gates.followtools, with a tool: none and low, then high, for Qwen4; none and medium, then medium, for

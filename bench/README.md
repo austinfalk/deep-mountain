@@ -195,7 +195,7 @@ gates timed against them say `bounds provisional`.
 
 | Gate | Passes when |
 |---|---|
-| `graded` | all 16 cases pass, at settings' two `gates.graded` efforts |
+| `graded` | All 16 cases pass at the two `gates.graded` efforts. Every turn must finish with `stop`. The last reply must give the requested number or city alone (a final period is allowed), show the requested code operations, or recall both answers as distinct words or numbers. The code case asks for just the function on the first turn. |
 | `followtools`, `longctx` and `needle` follow-ups | `cached` is at least the previous turn's prompt less 64 tokens, and the first token comes within 2 s plus 1 s for each 25K tokens of prompt |
 | `longctx` cold sessions | `cached` is at most 64: the nonce leaves nothing to restore |
 | `needle` | every code is found, and the follow-up names the right one: it asks for all three codes in alphabetical order, and the three are drawn so that their alphabetical order is neither the order they were planted in nor its reverse, so a reply that echoes the list either way round fails. Four of the six orders remain, so one fixed permutation still answers about one row in four, against one in three before, and a run's three needle rows must all pass. It passes only when all three codes appear, their **last** appearances in alphabetical order, so a reply that restates the list before answering it still passes; the row records the wanted order as `followup_want`. Both turns go at settings' `gates.needle.effort`: a follow-up at another effort would miss the cache. A needle that needs more of `gate.txt` than there is fails without sending anything |
