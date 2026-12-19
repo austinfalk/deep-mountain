@@ -202,7 +202,7 @@ gates timed against them say `bounds provisional`.
 | `odd` | at most 1 answer holds an out-of-script character |
 | `mem` | the gate before it wrote at most 256 MiB to swap |
 | `gpu` | the GPU wrote no fault report (`gpuEvent-*.ips` in DiagnosticReports) while the step ran, as a speed run reads them for its `GPU_FAULT` flag. A fault most often ends the step with a failed generation, so a step that fails prints this line too, and a speed run that fails names the fault in its log |
-| `grow` | the session reaches TARGET, every code is found, the code survives the restart, and the turn past `--ctx-size` is refused within 60 s |
+| `grow` | the session reaches at least TARGET minus 60,000 prompt tokens in whole turns, returns the planted codes in order then alphabetically and recalls the second code after an optional restart. The oversized prompt must receive the engine's HTTP 400 context error with the configured limit and the server must stay healthy, all within 60 s |
 
 The long sessions and the needles fit the context the server serves,
 `/props` `default_generation_settings.n_ctx`, read once it is up: each
@@ -706,6 +706,111 @@ stop` in that model repo, `rm -r ~/.mlx-serve/window.lock`, and start
 production with `launchctl bootstrap gui/$(id -u)
 ~/Library/LaunchAgents/com.llmserver.mlx-serve.plist`.
 
+## Screening a busy server
+
+Before a long soak, check whether a cached turn can interrupt a cold prompt.
+On a running bench server started with `bench.py serve CONFIG`, use its
+listed model id and a new output file. Stop it with `bench.py stop` afterwards.
+
+```sh
+python3 deep-mountain/bench/mixed.py --model MODEL_ID --out FILE --priority --rounds 2
+```
+
+Each round primes a fresh conversation for each trial. It times a follow-up
+alone, then another while a separate request reads 48,000 characters of the
+gate corpus. With `--priority` it also sends a follow-up with
+`X-MLX-Priority: high` on loopback, reversing the order every other round.
+Only the overlapping follow-up in that arm gets the header. Adjust
+`--cold-chars`, `--tail-chars` and `--delay` (seconds). Compare actual
+uncached token counts in `tail` across trials.
+
+To repeat a successful screen on a fresh server, keep the same options
+and corpus, choose a new output file and add `--match FILE` pointing at
+the first run. It reuses the recorded seed and stops on a mismatch in
+the trial settings, message digests, prompt lengths or cached counts.
+Inspect the saved row for `unmatched_` fields. Each round and arm gets
+separate session prefixes. Use `--seed` alone to investigate a failed
+screen. Reusing a seed on a warm server can turn a cold prompt into a hit.
+
+JSON lines record client first-token and completion seconds (`ttft`,
+`wall`), the measured start offset, whether the follow-up streamed first
+and time until both finished (`pair_s`). Overlap means the follow-up
+started before the cold stream's first token. These timings include queueing.
+They cannot isolate GPU time. A wrong model or answer, extra reasoning,
+missing usage, lost prefix, warm cold prompt or missed overlap stops the
+screen and leaves the failed row. The `faults` list distinguishes the
+expected integer surrounded by extra text from other answer mismatches.
+Both fail. The screen keeps neither prompts nor generated text.
+A pass only qualifies a candidate for
+more testing. Check representative coding workloads, full context and
+reference accuracy before changing a recipe.
+
+Use `--recall high` or `--recall none` in place of `--priority` for a
+two-chat isolation check. Each chat starts with a different six-digit
+label. The test checks the initial reply, both overlapping replies and
+a cached turn on each chat afterwards. The effort stays fixed across
+the whole conversation because changing it can change the prompt prefix.
+An unexpected label in the answer or reasoning is a failure. Only exact
+visible answers become assistant history. Run each arm on a fresh server,
+matching seeds and corpus. The check can detect a crossed label but
+cannot rule out every form of state corruption.
+
+## Diagnosing a Metal timeout
+
+The optional [Metal diagnostic patch](experiments/metal-status.patch)
+targets MLX `266a9bd01453` in the pinned engine. From a model checkout
+with this harness, build it separately with a fresh candidate name.
+
+```sh
+sh deep-mountain/bench/build.sh --mlx metal-status deep-mountain/bench/experiments/metal-status.patch
+```
+
+Use the printed path as the bench config's `bin`. Neither recipe applies
+this patch. It requests Metal's
+[encoder execution status](https://developer.apple.com/documentation/metal/mtlcommandbuffererroroption/encoderexecutionstatus)
+while retaining the original command buffer's unretained-resource policy.
+Logging and labels change timing. Exclude all diagnostic runs from speed
+comparisons.
+
+Look for `[dm-metal]` in that server's log. The first three buffers,
+buffers taking at least 250 ms from submission to callback and every
+failed buffer get a line. Group by process and buffer ID. `ms` includes
+queue and callback delays. `gpu_ms` is Metal's GPU interval when available,
+or -1. `encoded_bytes` is MLX's accounting for that buffer. It cannot
+measure DRAM traffic. `last` names the last primitive encoded on that
+buffer. A buffer can contain many operations. That name alone cannot
+identify a faulty kernel.
+
+On failure, compare the numeric error code and any encoder states with
+the macOS GPU report and the surrounding scheduler events. Metal's
+encoder states are unknown (0), completed (1), affected (2), pending (3)
+and faulted (4). A discarded buffer may be a victim of recovery. An
+empty encoder list leaves attribution unresolved. Preserve the first
+failure before restarting. Compare the same prompts on fresh processes
+with the normal settings, `--no-batched-decode`, and both `--no-mtp`
+and `--no-pld` together. Disabling MTP alone can leave prompt lookup
+active.
+
+## Vision and model switches
+
+Start a single-resident bench server with `bench.py serve CONFIG`. Use
+the listed model IDs in request order. A single `--model` tests just
+that pack. To check a switch and a return, use a fresh output file and run
+
+```sh
+python3 deep-mountain/bench/vision.py --model FIRST --model SECOND --model FIRST --out FILE
+```
+
+Stop the bench server with `bench.py stop` afterwards. Each visit sends
+two PNGs with the same question about the left half. Swapping the red and
+blue halves must change the answer. Each response must name the requested
+model, leave only that model loaded and finish cleanly with one color and
+no reasoning or calls. The first failure stops the test and leaves its
+row. The output includes context length and client timings. A switch can
+include loading weights. This smoke test covers image input, spatial
+ordering and routing. It does not measure OCR or general visual accuracy.
+Like the soak, it runs separately from the built-in window steps.
+
 ## A soak
 
 `soak.py` loads a running server the way its clients do, for a request
@@ -736,6 +841,11 @@ server `bench.py serve` started; memory peaks, swap writes and other
 processes' CPU every 10 minutes and over the run; and last, one line per
 model and client. `--base URL` soaks another server, such as a stub, with
 no process or log to watch; it sends that server the API key.
+
+The summary reports nearest-rank p95 and maximum time to first token and
+completion for successful follow-ups. It also separates first-token times
+for cache hits with at most 4,096 new tokens. Include the sample counts
+and error count when comparing runs.
 
 ## Watching the sources
 
@@ -786,7 +896,10 @@ a candidate of the same series: another model's, or an older `dev-NAME`
 folder, is refused, so its instrument checks and ledger rows keep their
 binary. `--mlx` rebuilds MLX for a diff to it, `--stock` leaves
 out the recipe's patches, and `--tag TAG COMMIT` builds another upstream tag
-or branch at COMMIT, whose Zig and libllama the recipe does not pin. A build holds the GPU
+or branch at COMMIT. When upstream names the same Zig version, the recipe's
+verified toolchain replaces a stale copy in the candidate tree. Other Zig
+versions use the cloned toolchain. The recipe does not verify another
+commit's libllama. A build holds the GPU
 lock, so it refuses while a window runs.
 
 ## Once per machine

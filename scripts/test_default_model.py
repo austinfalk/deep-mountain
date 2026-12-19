@@ -13,7 +13,7 @@ spec.loader.exec_module(cdm)
 
 SOURCE = 'THINK = ["a", "b"]\nTHINKDEF = THINK + ["c"]\nPREFILL_CHARS = {"p3k": 10600, "p10k": 36500, "p30k": 108000}\n'
 HEAD = "| " + " | ".join(cdm.COLUMNS) + " |\n|" + "---|" * len(cdm.COLUMNS) + "\n"
-SETUP = {"inkling": ("26.12.2-r6", "Inkling-2-Mini"), "qwen4": ("26.12.2-stock", "Qwen4-35B-A3B-8bit")}
+SETUP = {"inkling": (cdm.BUILD, "Inkling-2-Mini"), "qwen4": (cdm.BUILD, "Qwen4-35B-A3B-8bit")}
 
 
 def ledger_row(model, t, rate, window, **kw):
@@ -49,6 +49,11 @@ class Check(unittest.TestCase):
         """The doc in this checkout has the header the check reads, and its rows parse."""
         cdm.table(cdm.DOC.read_text(encoding="utf-8"))
 
+    def test_no_verdict_without_rows_or_with_a_different_build(self):
+        self.assertIn("no comparison rows", self.fails([])[0])
+        rows = [dict(BEST[0], build=cdm.BUILD + "-other"), BEST[1]]
+        self.assertTrue(any("both models run mlx-serve" in why for why in self.fails(rows)))
+
     def test_rows_that_hold(self):
         self.assertEqual(self.fails(BEST), [])
         self.assertEqual(self.fails(BEST + CONFIRM), [])
@@ -61,7 +66,7 @@ class Check(unittest.TestCase):
         for change, why in (({"unit": "tok/s"}, "unit tok/s, not chars/s"), ({"value": "206.0"}, "the rows' median is 205.0"),
                             ({"n": "2"}, "n 2; 3 or more"), ({"n": "4"}, "3 ledger rows of prod"),
                             ({"harness": "fff"}, "0 ledger rows"), ({"effort": "low"}, "effort low"),
-                            ({"build": "26.12.1-stock"}, "both models run mlx-serve 26.12.2"),
+                            ({"build": "26.12.1-stock"}, f"both models run mlx-serve {cdm.BUILD}"),
                             ({"metric": "thinkdef_med"}, "metric one of"), ({"role": "h2h"}, "role one of")):
             got = self.fails([{**BEST[0], **change}, BEST[1]])
             self.assertTrue(any(why in f for f in got), (change, got))
@@ -144,8 +149,8 @@ class Check(unittest.TestCase):
             self.assertIn("no THINKDEF and PREFILL_CHARS in bench/bench.py at abc123def456", out.getvalue())
             doc.write_text("## The comparison\n\n" + HEAD + "\n<!-- end of comparison -->\n")
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(cdm.main(["--doc", str(doc)]), 0)
-            self.assertIn("0 row(s) hold", out.getvalue())
+                self.assertEqual(cdm.main(["--doc", str(doc)]), 1)
+            self.assertIn("FAIL no comparison rows", out.getvalue())
 
     def test_a_row_bench_py_excluded_is_void_here_too(self):
         """bench.py exclude records a row beside the ledger, in LEDGER.excluded.jsonl, by its name and time; the
@@ -208,6 +213,7 @@ class HarnessCheckout(unittest.TestCase):
             d = Path(t)
             script = (HERE / "check-default-model.py").read_text()
             commits = {"deep-mountain": git_repo(d / "dm", {"bench/bench.py": SOURCE,
+                                                            "serve/serve.json": json.dumps({"build": cdm.BUILD}),
                                                             "scripts/check-default-model.py": script})}
             for m in cdm.MODELS:
                 commits[m] = git_repo(d / m, {"bench/bench.py": SOURCE, "README.md": m})

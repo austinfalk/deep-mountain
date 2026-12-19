@@ -923,6 +923,18 @@ class Build(Fixture):
                       r.stderr)
         self.assertIsNone(self.version("dev-series1-bad"))
 
+    def test_another_tag_with_the_same_zig_pin_refreshes_a_stale_clone(self):
+        self.assertEqual(self.build().returncode, 0)
+        stamp = self.d / ".mlx-serve" / "builds" / "src" / ".zig-toolchain" / ".version"
+        stamp.write_text("old\n")
+        self.fresh_log()
+        r = self.build("--stock", "--tag", "v2.0", self.c2, "two")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(stamp.read_text().strip(), "old")
+        candidate = self.d / ".mlx-serve" / "dev-src-v2.0" / ".zig-toolchain" / ".version"
+        self.assertEqual(candidate.read_text().strip(), "0.17.0")
+        self.assertEqual(len([c for c in self.calls() if c.startswith("curl")]), 1)
+
     def test_a_commit_on_a_branch_is_a_pin_like_any_other(self):
         """engine.tag may name a branch upstream rather than a tag, with engine.commit a commit no tag contains:
         production and a candidate both build that commit, fetched by its SHA since a depth-1 clone of the branch

@@ -3,6 +3,7 @@
 import contextlib, io, json, shutil, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -83,6 +84,28 @@ class FakeSampler:
         return {"mean": 0.3, "peak": 0.4, "top": [["clang", 1.0]]}
 
 
+class Summary(unittest.TestCase):
+    def test_late_hits_misses_and_large_additions_have_separate_denominators(self):
+        row = dict(kind="request", model="m", client="pi", session=1, prev_prompt=1000,
+                   cached=950, prompt_tokens=5046, wrong_model=False, bad_calls=[], odd_chars=0, looping=False)
+        rows = [dict(row, ttft_s=i, wall_s=i+1) for i in range(1, 21)]
+        rows += [dict(row, cached=0, ttft_s=50, wall_s=51), dict(row, prompt_tokens=5047, ttft_s=70, wall_s=71),
+                 dict(row, error="timeout")]
+        line, = soak.summary(rows)
+        self.assertIn("1 errors", line)
+        self.assertIn("1 of 22 follow-ups", line)
+        self.assertIn("first token n=22 p95 50.00 s max 70.00 s", line)
+        self.assertIn("completion n=22 p95 51.00 s max 71.00 s", line)
+        self.assertIn("<=4096 new tokens first token n=20 p95 19.00 s max 20.00 s", line)
+
+    def test_zero_reuse_is_a_miss_even_for_a_short_prompt(self):
+        row = dict(kind="request", model="m", client="pi", session=1, prev_prompt=20, cached=None,
+                   prompt_tokens=30, wrong_model=False, bad_calls=[], odd_chars=0, looping=False, ttft_s=2, wall_s=4)
+        line, = soak.summary([row])
+        self.assertIn("1 of 1 follow-ups", line)
+        self.assertIn("cached first token median -", line)
+
+
 class Soak(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
@@ -106,7 +129,8 @@ class Soak(unittest.TestCase):
         (self.d / "out" / "corpus" / "gate.txt").write_text("=== a.zig ===\nconst x = 1;\n")
         (self.d / "reports").mkdir()
         Stub.seen, Stub.reports, Stub.on_post, FakeSampler.sections = [], self.d / "reports", None, 0
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        with patch("socket.getfqdn", return_value="localhost"):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)

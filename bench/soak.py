@@ -25,7 +25,7 @@ gpuEvent reports, the server's death, error lines in its log (not the lines that
 swap writes and other processes' CPU (bench.py's Sampler) every 10 minutes and over the whole run. It stops at the
 budget, at --minutes, when the server dies, or after ERRORS_IN_A_ROW failed requests. It ends with one line per
 model and client. --base URL soaks another server, such as a stub for a dry run, with no process or log to watch."""
-import argparse, collections, glob, json, random, re, statistics, subprocess, sys, threading, time
+import argparse, collections, glob, json, math, random, re, statistics, subprocess, sys, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -156,11 +156,11 @@ class Watch:
                 self.emit({"kind": "watch_error", "error": repr(e)[:200]})
 
 
-def stream(body):
+def stream(body, *, priority=False):
     """One streamed request: content, reasoning, tool calls, finish, usage, the model that answered, timings. Raises
     on an error event, a finish of error or none, LIMIT_S in all, or IDLE_S with no byte."""
     t0, tf, text, reasoning, calls, usage, finish, served = time.monotonic(), None, [], [], {}, {}, None, None
-    with bench.request(body, IDLE_S) as r:
+    with bench.request(body, IDLE_S, priority=priority) as r:
         for raw in r:
             if time.monotonic() - t0 > LIMIT_S:
                 raise bench.StreamError(f"over {LIMIT_S} s")
@@ -442,10 +442,17 @@ class Worker(threading.Thread):
                     open_.append(s)
 
 
+def latency(rows, key):
+    """Nearest-rank p95 and maximum. Include the count so small samples are visible."""
+    values = sorted(r[key] for r in rows)
+    if not values:
+        return "n=0"
+    return f"n={len(values)} p95 {values[math.ceil(0.95 * len(values)) - 1]:.2f} s max {values[-1]:.2f} s"
+
+
 def summary(rows):
     """One line per model and client: requests, errors, answers from another model, follow-ups that re-read their
-    session, malformed tool calls, out-of-script characters, looping text, and the median first token on a cached
-    follow-up."""
+    session, malformed tool calls, out-of-script characters, looping text, and follow-up latency including the slow tail."""
     out = []
     by = collections.defaultdict(list)
     for r in rows:
@@ -454,14 +461,16 @@ def summary(rows):
     for (model, client), rs in sorted(by.items()):
         ok = [r for r in rs if not r.get("error")]
         follow = [r for r in ok if r.get("prev_prompt") and r.get("session")]
-        miss = [r for r in follow if (r["cached"] or 0) < r["prev_prompt"] - bench.CACHE_SLACK]
-        hit = [r["ttft_s"] for r in follow if r not in miss]
+        hits = [r for r in follow if r["cached"] and r["cached"] >= r["prev_prompt"] - bench.CACHE_SLACK]
+        small = [r for r in hits if r["prompt_tokens"] is not None and 0 <= r["prompt_tokens"] - r["cached"] <= 4096]
         out.append(f"{model} {client}: {len(rs)} requests, {len(rs) - len(ok)} errors, "
-                   f"{sum(r['wrong_model'] for r in ok)} from another model, {len(miss)} of {len(follow)} follow-ups "
+                   f"{sum(r['wrong_model'] for r in ok)} from another model, {len(follow) - len(hits)} of {len(follow)} follow-ups "
                    f"re-read their session, {sum(len(r['bad_calls']) for r in ok)} malformed tool calls, "
                    f"{sum(1 for r in ok if r['odd_chars'])} answers with odd characters, "
                    f"{sum(r['looping'] for r in ok)} looping; cached first token median "
-                   + (f"{statistics.median(hit):.2f} s" if hit else "-"))
+                   + (f"{statistics.median(r['ttft_s'] for r in hits):.2f} s" if hits else "-")
+                   + f"; follow-up first token {latency(follow, 'ttft_s')}, completion {latency(follow, 'wall_s')}"
+                   + f"; cached with <=4096 new tokens first token {latency(small, 'ttft_s')}")
     return out
 
 

@@ -23,7 +23,7 @@ VOID = {"ON_BATTERY", "VIDEO_ENCODING", "BACKUP_RUNNING", "IO_BUSY", "CPU_BUSY",
 # The workloads the Inkling harness sends its one recorded panel effort to (its AT_PANEL_EFFORT); the rest send none.
 STRING_EFFORT_WORKLOADS = ("greedy", "t1", "edit", "conc", "follow", "depth")
 MAX_LOAD1 = 4.0  # bench.py's void(): a row started above this load average is void too
-BUILD = "26.12.2"  # the mlx-serve release both models run: a binary's folder starts with it
+BUILD = json.loads((DM / "serve" / "serve.json").read_text())["build"]
 # The drift of one setup between windows: Inkling 2 Mini's c2 and c4 aggregates, about 3.7% (the Inkling repo's
 # ledger). Best rows of two models that differ by less on a metric need a confirmation window for it.
 DRIFT_BAR = 0.037
@@ -110,6 +110,8 @@ def series(row):
 
 def check(rows, ledgers, sources):
     """FAIL lines for the comparison rows, against ledgers {model: [row]} and sources {(model, commit): text}."""
+    if not rows:
+        return ["no comparison rows, so no measured default-model verdict"]
     fails, chosen = [], {}
     for c in rows:
         where = f"{c['model']} {c['role']} {c['metric']}"
@@ -122,7 +124,7 @@ def check(rows, ledgers, sources):
             fails.append(f"{where}: unit {c['unit']}, not {unit}")
         if c["effort"] != "default":
             fails.append(f"{where}: effort {c['effort']}; the comparison's workloads send none (default)")
-        if not c["build"].startswith(BUILD):
+        if c["build"] != BUILD:
             fails.append(f"{where}: build {c['build']}; both models run mlx-serve {BUILD}")
         if not c["n"].isdigit() or int(c["n"]) < MIN_N[c["role"]]:
             fails.append(f"{where}: n {c['n']}; {MIN_N[c['role']]} or more")

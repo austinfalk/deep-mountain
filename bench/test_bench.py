@@ -3178,7 +3178,11 @@ class H(BaseHTTPRequestHandler):
         for e in events:
             self.wfile.write(b"data: " + json.dumps(e).encode() + b"\n\n")
         self.wfile.write(b"data: [DONE]\n\n")
-HTTPServer(("127.0.0.1", port), H).serve_forever()
+# Avoid a reverse DNS lookup during server_bind consuming the test's startup timeout.
+from unittest.mock import patch
+with patch("socket.getfqdn", return_value="localhost"):
+    server = HTTPServer(("127.0.0.1", port), H)
+server.serve_forever()
 """
 
 
@@ -3625,6 +3629,50 @@ class Gates(unittest.TestCase):
 
     def test_failed_needles_and_odd_fail(self):
         self.assertEqual(self.summary(FAILING), {"needle": False, "odd": False})
+
+    def test_needle_needs_ordered_complete_replies(self):
+        row = next(r for r in PASSING if r["gate"] == "needle")
+        for change in ({"ordered": False}, {"finish": "length"}, {"followup_finish": "length"}):
+            self.assertEqual(self.summary([{**row, **change}]), {"needle": False})
+
+    def test_overflow_needs_the_expected_http_error_for_the_configured_context(self):
+        def refusal(requested=201, available=200, status=400):
+            message = f"Prompt exceeds maximum context length: {requested} tokens requested, {available} available"
+            body = json.dumps({"error": {"type": "invalid_request_error", "message": message}})
+            return urllib.error.HTTPError("http://example.invalid", status, "", {}, io.BytesIO(body.encode()))
+
+        with unittest.mock.patch.object(b, "health", return_value=200) as health, \
+                unittest.mock.patch.object(b, "chat") as chat:
+            chat.side_effect = refusal()
+            self.assertIsNone(b.overflow_problem([], 200))
+            for bad in (ConnectionResetError(), TimeoutError(), b.StreamError("failed"), refusal(status=500),
+                        refusal(200), refusal(201, 190), None):
+                chat.side_effect = bad
+                self.assertTrue(b.overflow_problem([], 200))
+            health.return_value = None
+            chat.side_effect = refusal()
+            self.assertTrue(b.overflow_problem([], 200))
+
+    def test_growth_rejects_echoed_followup_and_probe_failure(self):
+        def run(replies):
+            rows = []
+            with unittest.mock.patch.object(b, "corpus", return_value="lines\n" * 100), \
+                    unittest.mock.patch.object(b, "new_codes", return_value=["BBB", "AAA", "CCC"]), \
+                    unittest.mock.patch.object(b, "sh", return_value=""), \
+                    unittest.mock.patch.object(b, "emit", side_effect=lambda path, r: rows.append(r)), \
+                    unittest.mock.patch.object(b, "chat", side_effect=replies):
+                b.grow(None, {"argv": []}, 100000, False)
+            return {r["kind"]: r["pass"] for r in rows if "pass" in r}
+
+        ok = dict(text="OK", prompt_tokens=50000, cached=0, ttft=1, wall=2, decode=1, tokens=2, finish="stop")
+        codes = dict(ok, text="BBB AAA CCC")
+        self.assertEqual(run([dict(ok, prompt_tokens=None)]), {"end": False})
+        self.assertEqual(run([dict(ok, prompt_tokens=30000)]), {"end": False})
+        self.assertEqual(run([ok, ConnectionResetError()]), {"end": False})
+        self.assertEqual(run([ok, dict(ok, text="")]), {"end": False})
+        self.assertEqual(run([ok, dict(ok, text="repeat " * 100)]), {"end": False})
+        self.assertEqual(run([ok, ok, codes, codes]), {"end": True, "needle": True, "followup-order": False})
+        self.assertTrue(run([ok, ok, codes, dict(ok, text="AAA BBB CCC")])["followup-order"])
 
     def test_summary_lines(self):
         lines = [line for _, _, line in b.gate_summary([b.judged(dict(r)) for r in PASSING + UNCACHED])]

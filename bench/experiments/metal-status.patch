@@ -1,0 +1,99 @@
+--- a/lib/mlx-src/mlx/backend/metal/device.cpp
++++ b/lib/mlx-src/mlx/backend/metal/device.cpp
+@@ -1,6 +1,10 @@
+ // Copyright © 2023-2024 Apple Inc.
+
+ #include <cstdlib>
++#include <chrono>
++#include <atomic>
++#include <cstdio>
++#include <cstring>
+ #include <sstream>
+
+ #include <fmt/format.h>
+@@ -338,6 +342,14 @@
+
+ } // namespace
+
++// Diagnostic build only. Preserve unretained references and scheduling.
++static MTL::CommandBuffer* diagnostic_buffer(MTL::CommandQueue* queue) {
++  auto desc = NS::TransferPtr(MTL::CommandBufferDescriptor::alloc()->init());
++  desc->setRetainedReferences(false);
++  desc->setErrorOptions(MTL::CommandBufferErrorOptionEncoderExecutionStatus);
++  return queue->commandBuffer(desc.get());
++}
++
+ CommandEncoder::CommandEncoder(
+     Device& d,
+     int index,
+@@ -352,7 +364,7 @@
+   // Sets created later are attached in commit().
+   residency_sets_.attach_new_sets(queue_.get(), sets_attached_);
+   debug_set_stream_queue_label(queue_.get(), index);
+-  buffer_ = NS::RetainPtr(queue_->commandBufferWithUnretainedReferences());
++  buffer_ = NS::RetainPtr(diagnostic_buffer(queue_.get()));
+ }
+
+ CommandEncoder::~CommandEncoder() {
+@@ -575,6 +587,35 @@
+   // Metal locks a command buffer's residency at commit time, so attach any
+   // sets created since the last commit first.
+   residency_sets_.attach_new_sets(queue_.get(), sets_attached_);
++  static std::atomic<unsigned long long> sequence{0};
++  const auto seq = sequence.fetch_add(1, std::memory_order_relaxed);
++  const auto submit = std::chrono::steady_clock::now();
++  buffer_->addCompletedHandler(
++      [seq, submit, ops = buffer_ops_, bytes = buffer_sizes_,
++       waits = wait_events_.size(), signals = signal_events_.size()](MTL::CommandBuffer* cb) {
++        const auto elapsed = std::chrono::duration<double, std::milli>(
++            std::chrono::steady_clock::now() - submit).count();
++        const bool failed = cb->status() == MTL::CommandBufferStatusError;
++        if (!failed && elapsed < 250.0 && seq > 2) return;
++        auto pool = new_scoped_memory_pool();
++        const auto* label = cb->label();
++        const char* tag = label ? label->utf8String() : nullptr;
++        auto* error = failed ? cb->error() : nullptr;
++        auto* info = error ? error->userInfo() : nullptr;
++        auto* entries = info && MTL::CommandBufferEncoderInfoErrorKey
++            ? info->object<NS::Array>(MTL::CommandBufferEncoderInfoErrorKey) : nullptr;
++        const auto count = entries ? entries->count() : 0;
++        const double gpu_start = cb->GPUStartTime(), gpu_end = cb->GPUEndTime();
++        const double gpu_ms = gpu_start > 0 && gpu_end >= gpu_start ? (gpu_end-gpu_start)*1000 : -1;
++        std::fprintf(stderr, "[dm-metal] id=%llu failed=%d code=%ld ms=%.2f gpu_ms=%.2f ops=%d encoded_bytes=%zu waits=%zu signals=%zu last=%s encoders=%lu\n",
++            seq, int(failed), error ? long(error->code()) : 0L, elapsed, gpu_ms, ops,
++            size_t(bytes), size_t(waits), size_t(signals), tag && std::strncmp(tag,"dm:",3)==0 ? tag+3 : "unknown", (unsigned long)count);
++        for (NS::UInteger i=0; i<count; ++i) {
++          auto* entry = entries->object<MTL::CommandBufferEncoderInfo>(i);
++          if (entry) std::fprintf(stderr, "[dm-metal] id=%llu encoder=%lu state=%ld\n",
++              seq, (unsigned long)i, long(entry->errorState()));
++        }
++      });
+   buffer_->addCompletedHandler(
+       [&error_ = error_,
+        wait_events = std::move(wait_events_),
+@@ -614,7 +655,7 @@
+         }
+       });
+   buffer_->commit();
+-  buffer_ = NS::RetainPtr(queue_->commandBufferWithUnretainedReferences());
++  buffer_ = NS::RetainPtr(diagnostic_buffer(queue_.get()));
+   buffer_ops_ = 0;
+   buffer_sizes_ = 0;
+ }
+--- a/lib/mlx-src/mlx/backend/metal/eval.cpp
++++ b/lib/mlx-src/mlx/backend/metal/eval.cpp
+@@ -42,6 +42,14 @@
+     }
+
+     debug_set_primitive_buffer_label(command_buffer, arr.primitive());
++    char tag[64] = "dm:";
++    const char* op_name = arr.primitive().name();
++    for (int i = 0; op_name && op_name[i] && i < 59; ++i) {
++      char c = op_name[i];
++      tag[3+i] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++                  (c >= '0' && c <= '9') || c == '_') ? c : '_';
++    }
++    command_buffer->setLabel(NS::String::string(tag, NS::ASCIIStringEncoding));
+     arr.primitive().eval_gpu(arr.inputs(), outputs);
+   }
+   std::unordered_set<std::shared_ptr<array::Data>> buffers;
