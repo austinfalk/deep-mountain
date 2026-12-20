@@ -1,0 +1,197 @@
+{
+  "schema": "deep-mountain/release/v1",
+  "name": "v26.12.20",
+  "date": "2026-12-20",
+  "serve": {
+    "schema": "deep-mountain/serve/v1",
+    "build": "main-513700ca-b0154b3f",
+    "env": "per-model",
+    "args": {
+      "--max-resident-models": "3",
+      "--prefill-chunk": "4096",
+      "--prefix-cache-mem": "8GB"
+    },
+    "default": "qwen4-35b-a3b",
+    "models": {
+      "qwen4-35b-a3b": {
+        "recipe": "qwen4-35b-a3b",
+        "pack": "Qwen4-35B-A3B-8bit",
+        "name": "Qwen4 35B A3B",
+        "input": [
+          "text",
+          "image"
+        ],
+        "thinking": {
+          "off": "none",
+          "minimal": "low",
+          "low": "low",
+          "medium": "high",
+          "high": "high",
+          "xhigh": "xhigh"
+        }
+      },
+      "qwen4-35b-a3b-spellbreaker": {
+        "recipe": "qwen4-35b-a3b",
+        "pack": "Qwen4-35B-A3B-Spellbreaker-8bit",
+        "name": "Qwen4 35B A3B Spellbreaker",
+        "input": [
+          "text",
+          "image"
+        ],
+        "thinking": {
+          "off": "none",
+          "minimal": "low",
+          "low": "low",
+          "medium": "high",
+          "high": "high",
+          "xhigh": "xhigh"
+        }
+      },
+      "inkling-2-mini": {
+        "recipe": "inkling-2-mini",
+        "pack": "Inkling-2-Mini-8bit",
+        "name": "Inkling 2 Mini",
+        "input": [
+          "text",
+          "image"
+        ],
+        "thinking": {
+          "off": "none",
+          "minimal": "minimal",
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": "xhigh",
+          "max": "max"
+        }
+      },
+      "inkling-2-mini-spellbreaker": {
+        "recipe": "inkling-2-mini",
+        "pack": "Inkling-2-Mini-Spellbreaker-8bit",
+        "name": "Inkling 2 Mini Spellbreaker",
+        "input": [
+          "text",
+          "image"
+        ],
+        "thinking": {
+          "off": "none",
+          "minimal": "minimal",
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": "xhigh",
+          "max": "max"
+        }
+      }
+    }
+  },
+  "recipes": {
+    "inkling-2-mini": {
+      "repo": "austinfalk/inkling-2-mini-m1-max",
+      "commit": "0d657e09937c7c3fccfc2babf6c562f44f07bef8",
+      "launch_sha256": "8804ce28ec6816f171a10efdcafb2cb64f1e8189203dbc4a097d62b20c6eab32"
+    },
+    "qwen4-35b-a3b": {
+      "repo": "austinfalk/qwen4-35b-a3b-m1-max",
+      "commit": "43864606325732e8404d8ead3c4290503456b9de",
+      "launch_sha256": "07eca236a2ae724535151ff20ede2b27507ef263f73bb0e2caf5dceadc58c3f0"
+    }
+  },
+  "engine": {
+    "name": "mlx-serve",
+    "git": "https://github.com/ddalcu/mlx-serve.git",
+    "tag": "main",
+    "commit": "513700ca3f578a6a2d286e13109abe123c199a60",
+    "patches": [
+      {
+        "path": "patches/inkling2-m1.patch",
+        "sha256": "80aecfa4bcb53b949fef89afe07249b2327ec172e9a116618669a20400444fcb"
+      },
+      {
+        "path": "patches/inkling2-m1-speed.patch",
+        "sha256": "fe9476475ab83547b89dd173c11c31d4465aa5cf67439eb9c01bf58411ebd820"
+      },
+      {
+        "path": "patches/per-model-buffer-limits.patch",
+        "sha256": "c2936332bf284d6b657bbcce15e34538d7660893e46bd9d786d1efefc27b9270"
+      },
+      {
+        "path": "patches/prefill-chunk-ceiling.patch",
+        "sha256": "7bd24329a0220776831feda1ba7ba70166bfa840873c10bdb778b1f61c7228d1"
+      },
+      {
+        "path": "patches/restore-lien.patch",
+        "sha256": "8df96ac60918bb8091b91ab8246e1985ce512e8ce1f0e9c3e981e6b2f3669927"
+      },
+      {
+        "path": "patches/qwen4-tool-opener.patch",
+        "sha256": "0842452a8000b919aad334133062ec65d3bbead6f12b416ffe7d9b948fa68ba6"
+      }
+    ],
+    "deps": {
+      "zig": {
+        "version": "0.17.1",
+        "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"
+      },
+      "libllama": {
+        "version": "b13435",
+        "sha256": "af3eea9ca23bff3c5d7734c76315e8833f15a90889405ca9750de575337f6310"
+      }
+    },
+    "patches_sha256": "b0154b3f093e263574e68119e3abe800ddfce71b9690d554f28fcbf13e03a717",
+    "binary_sha256": "94fa33e3d825ea747fd0d07445a839bc11b2d243c06a443c273cc5c00859927d"
+  },
+  "launch": {
+    "ctx": 262144,
+    "args": {
+      "--ctx-size": "262144",
+      "--kv-quant": "8",
+      "--max-resident-models": "3",
+      "--prefill-chunk": "4096",
+      "--prefix-cache-mem": "8GB",
+      "--warmup-full": null
+    }
+  },
+  "qualification": {
+    "speed": {
+      "verdict": "neutral",
+      "note": "Qwen4 exact answers per minute moved from 39.23 to 39.37 with one client and 42.07 to 43.44 with four. Five clean processes per arm and client count across two windows. Both widened confidence intervals include no change. No claim of a decode gain.",
+      "evidence": [
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/RATES.md",
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/ledger.jsonl"
+      ]
+    },
+    "numerics": {
+      "verdict": "pass",
+      "note": "Compared with archived original weights on unambiguous shared keys. Qwen4 top-choice agreement changed by +0.058 and -0.089 percentage points on short and long slices. Perplexity increased 0.0147% and 0.0183%, within measured calibration. Inkling results were unchanged.",
+      "evidence": [
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/REVIEW.md",
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/PROGRESS.md"
+      ]
+    },
+    "gates": {
+      "verdict": "pass",
+      "note": "Both regular models returned the expected token at 262144 and rejected 262145. The 262112 cases finished normally. Qwen4 retrieved all three values near half context. All 40 graded conversations and 18 file exchanges passed. All four model routes and cancellation were checked. No new GPU reports or swap writes during these checks.",
+      "evidence": [
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/PROGRESS.md",
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/ledger.jsonl"
+      ]
+    },
+    "soak": {
+      "verdict": "pass",
+      "note": "Two Qwen4 agents completed 58 requests with 67 tool calls, no request errors and 48 of 48 follow-ups retaining the prefix within 64 tokens. No GPU reports, server crash or new swap writes. A cached follow-up still waited 95.63 seconds for a first token.",
+      "evidence": [
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/CONCURRENCY.md",
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/PROGRESS.md"
+      ]
+    },
+    "sandbox": {
+      "verdict": "pass",
+      "note": "The service sandbox rejected network-outbound permission and the models endpoint returned 401 without authorization. Authenticated text and image checks succeeded on both regular models.",
+      "evidence": [
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/ledger.jsonl",
+        "~/.deep-mountain/bench/qwen4/studies/2026-12-20-six/PROGRESS.md"
+      ]
+    }
+  }
+}
