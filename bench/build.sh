@@ -108,7 +108,6 @@ version_of() { "$1" --version 2>/dev/null | awk 'NR == 1 && $1 == "mlx-serve" {p
 
 need_tools() { # what upstream's Brewfile and build-mlx.sh need
 	command -v cmake >/dev/null || die "cmake is missing: brew install cmake"
-	[ -f "$(brew --prefix webp)/lib/libwebp.dylib" ] || die "webp is missing: brew install webp"
 	xcrun -sdk macosx metal --version >/dev/null 2>&1 ||
 		die "the Metal compiler is missing: xcodebuild -downloadComponent MetalToolchain"
 }
@@ -207,22 +206,29 @@ check_llama() { # TREE
 lay_out_build() {
 	_s=$1 _o=$2 _v=$3 _log=$4
 	b=$_o/mlx-serve
-	webp=$(brew --prefix webp)/lib
 	# Each install_name_tool change voids a signature, with a warning on
 	# stderr; everything is signed again after.
 	{
 		mkdir -p "$_o/lib" &&
 			cp "$_s/zig-out/bin/mlx-serve" "$_s/LICENSE" "$_s/LICENSE-APACHE-2.0" "$_s/NOTICE" "$_o/" &&
-			cp "$_s"/lib/mlx/lib/*.dylib "$_s/lib/mlx/lib/mlx.metallib" "$_s/lib/llama/lib/libllama.dylib" \
-				"$webp/libwebp.dylib" "$webp/libsharpyuv.dylib" "$_o/lib/" &&
+			cp "$_s"/lib/mlx/lib/*.dylib "$_s/lib/mlx/lib/mlx.metallib" "$_s/lib/llama/lib/libllama.dylib" "$_o/lib/" &&
 			install_name_tool -change @rpath/libmlxc.dylib @executable_path/lib/libmlxc.dylib \
 				-change @rpath/libmlx.dylib @executable_path/lib/libmlx.dylib \
-				-change @rpath/libllama.dylib @executable_path/lib/libllama.dylib \
-				-change "$(otool -L "$b" | awk '/libwebp/ {print $1}')" @executable_path/lib/libwebp.dylib "$b" &&
-			install_name_tool -change @rpath/libmlx.dylib @loader_path/libmlx.dylib "$_o/lib/libmlxc.dylib" &&
-			install_name_tool -change "$(otool -L "$_o/lib/libwebp.dylib" | awk '/libsharpyuv/ {print $1}')" \
-				@loader_path/libsharpyuv.dylib "$_o/lib/libwebp.dylib"
+				-change @rpath/libllama.dylib @executable_path/lib/libllama.dylib "$b" &&
+			install_name_tool -change @rpath/libmlx.dylib @loader_path/libmlx.dylib "$_o/lib/libmlxc.dylib"
 	} 2>>"$_log" || die "could not lay out the build: see $_log"
+	# Only older engine pins link WebP. Preserve their portable layout for rollback builds.
+	links=$(otool -L "$b") || die "cannot inspect the linked libraries in $b"
+	webp_link=$(printf '%s\n' "$links" | awk '/\/libwebp(\.[0-9]+)*\.dylib / {print $1; exit}')
+	if [ -n "$webp_link" ]; then
+		webp=$(brew --prefix webp)/lib
+		{
+			cp "$webp/libwebp.dylib" "$webp/libsharpyuv.dylib" "$_o/lib/" &&
+				install_name_tool -change "$webp_link" @executable_path/lib/libwebp.dylib "$b" &&
+				install_name_tool -change "$(otool -L "$_o/lib/libwebp.dylib" | awk '/libsharpyuv/ {print $1}')" \
+					@loader_path/libsharpyuv.dylib "$_o/lib/libwebp.dylib"
+		} 2>>"$_log" || die "could not bundle WebP: see $_log"
+	fi
 	# The build's own search paths point back into the source tree, which from
 	# here resolve outside the build folder. Keep only the folder's lib/.
 	otool -l "$b" | awk '$1 == "path" {print $2}' | grep -v -x '@executable_path/lib' | while read -r r; do

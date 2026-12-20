@@ -3320,28 +3320,40 @@ def graded(path):
     and without a ~2K-token system prompt: 16 cases. Earlier assistant turns are the model's own replies."""
     sysp_text = ("You are a helpful assistant. Reference material for this session follows; use it only if asked.\n\n"
                  + corpus()[:7000])
+
+    def short(text, answer):
+        return text.strip().casefold() in (answer, answer + ".")
+
+    def recalled(text):
+        # Allow a numbered list or prose, but neither 14 nor 4.5 recalls the integer 4.
+        return bool(re.search(r"(?<![\w.+-])4(?!\w|[.,]\d)", text) and re.search(r"\bparis\b", text, re.I))
+
     chats = {
-        "3+3 after 2+2": (["What is 2+2? Answer with just the number.", "And 3+3?"], lambda a: "6" in a),
-        "Italy after France": (["What is the capital of France? One word.", "And Italy?"], lambda a: "rome" in a.lower()),
-        "code follow-up": (["Write a Python function that reverses a string.",
+        "3+3 after 2+2": (["What is 2+2? Answer with just the number.", "And 3+3?"], lambda a: short(a, "6")),
+        "Italy after France": (["What is the capital of France? One word.", "And Italy?"], lambda a: short(a, "rome")),
+        "code follow-up": (["Write a Python function that reverses a string. Reply with just the function.",
                             "Now change it so it also uppercases the result. Just the code."],
                            lambda a: "upper()" in a and ("[::-1]" in a or "reversed" in a)),
         "recall two answers": (["What is 2+2? Answer with just the number.", "What is the capital of France? One word.",
                                 "What were your two previous answers? List both."],
-                               lambda a: "4" in a and "paris" in a.lower()),
+                               recalled),
     }
     passed = n = 0
     for effort in GATES["graded"]:
         for sysp in (False, True):
             for name, (turns, ok) in chats.items():
                 msgs = [{"role": "system", "content": sysp_text}] if sysp else []
+                finishes = []
                 for u in turns:
                     msgs.append({"role": "user", "content": u})
                     r = chat(msgs, 1024 if effort == GATES["graded"][1] else 256, effort=effort)
+                    finishes.append(r["finish"])
                     msgs.append({"role": "assistant", "content": r["text"]})
-                good = ok(r["text"]); passed += good; n += 1
+                good = all(f == "stop" for f in finishes) and ok(r["text"])
+                passed += good; n += 1
                 emit(path, {"gate": "graded", "effort": effort, "system": sysp, "chat": name, "pass": good,
-                            "answer": re.sub(r"\s+", " ", r["text"])[:160], "finish": r["finish"]})
+                            "answer": re.sub(r"\s+", " ", r["text"])[:160], "finish": r["finish"],
+                            "turn_finishes": finishes})
     emit(path, judged({"gate": "graded", "passed": passed, "of": n}))
 
 
