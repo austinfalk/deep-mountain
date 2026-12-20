@@ -18,9 +18,9 @@ release. The strict `--installed` check reports omitted routes as differences.
    Use the pinned model revisions for preparation. Keep the previous build,
    weights and settings available for rollback.
 3. Follow the installation and host checks at the tagged revision from
-   the machine's model checkout. For an authorized upgrade, run
-   `sh deep-mountain/serve/install.sh --all` if the tag supports selection.
-   Earlier installers serve the entire catalog automatically. Run
+   the machine's model checkout. If the tag supports selection, run
+   `sh deep-mountain/serve/install.sh --all` on both fresh installs and
+   upgrades. Earlier installers serve the entire catalog automatically. Run
    `sudo sh deep-mountain/serve/verify.sh` while logged in.
 4. From the tagged Deep Mountain directory run
    `python3 scripts/check-release.py --installed`. Inspect every skipped

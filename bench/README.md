@@ -260,12 +260,14 @@ and losses. See [the implementation](bench.py) for pairing and rounding.
   interval must clear 1. A mechanism target must improve beyond its MDE.
 - A throughput loss is indicated when the median loss exceeds the largest
   of 3%, the MDE and 1.5 recorded steps, or the interval falls entirely
-  below 0.97. It counts on target, when both tests hold, beyond 1.5 loss
-  bars or when at least two other metrics show losses.
+  below 0.97. Count every target loss. Count all off-target losses when
+  two or more off-target metrics lose. A single off-target loss counts
+  if it meets both tests or exceeds 1.5 times its loss bar.
 - `KEEP` means gain without a counted loss. `TRADE` means both and requires
   an accepted, documented tradeoff. `REJECT` means loss without gain.
-  `CONFIRM` calls for more runs on a weak off-target loss. `NEUTRAL`
-  establishes neither. `NONE` supplies no verdict.
+  `CONFIRM` calls for more runs when the only loss is a single weak
+  off-target loss, even if a target gained. `NEUTRAL` establishes neither
+  gain nor loss. `NONE` supplies no verdict.
 - A verdict can cover only the judged metrics. Resolve missing, ambiguous
   or split series before relying on an omitted target. A speed verdict
   alone cannot qualify a release.

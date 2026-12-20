@@ -137,18 +137,37 @@ class Tracked(unittest.TestCase):
         serve, registry = json.loads(svc.SERVE_JSON.read_text()), json.loads(svc.REGISTRY.read_text())
         self.assertEqual(svc.check_serve(serve, registry), [])
 
-    def test_off_sends_the_non_reasoning_effort_for_every_served_pack(self):
-        catalog = json.loads(svc.SERVE_JSON.read_text())
+    def assert_client_efforts(self, catalog):
         files = svc.client_files({**catalog, "clients": catalog["models"], "ctx": 262144}, "https://example.com")
         pi = json.loads(files["pi-models.json"])["providers"]["tailnet"]["models"]
         oc = json.loads(files["opencode.json"])["providers"]["tailnet"]["models"]
         self.assertEqual({m["id"] for m in pi}, set(catalog["models"]))
+        self.assertEqual(set(oc), set(catalog["models"]))
         for m in pi:
             with self.subTest(model=m["id"]):
-                self.assertEqual(m["thinkingLevelMap"]["off"], "none")
+                thinking = catalog["models"][m["id"]]["thinking"]
+                self.assertEqual(m["thinkingLevelMap"], thinking)
                 efforts = oc[m["id"]]["capabilities"]["reasoning"]["effort"]
-                self.assertIn("none", efforts)
-                self.assertNotIn("off", efforts)
+                self.assertCountEqual(efforts, set(thinking.values()))
+
+    def test_clients_use_each_listed_models_effort_map(self):
+        self.assert_client_efforts(json.loads(svc.SERVE_JSON.read_text()))
+
+    def test_clients_allow_high_only_and_model_specific_efforts(self):
+        catalog = serve_json()
+        catalog["models"]["alpha"]["thinking"] = {"high": "strong"}
+        catalog["models"]["beta"]["thinking"] = {"off": "off", "medium": "full", "high": "full"}
+        self.assertEqual(svc.check_serve(catalog, {"recipes": {A: {}, B: {}}}), [])
+        self.assert_client_efforts(catalog)
+
+    def test_released_packs_still_map_off_to_none(self):
+        released = json.loads((ROOT / "releases" / "v26.12.20.json").read_text())["serve"]
+        packs = {m["pack"] for m in released["models"].values()}
+        for model in json.loads(svc.SERVE_JSON.read_text())["models"].values():
+            if model["pack"] in packs:
+                with self.subTest(pack=model["pack"]):
+                    self.assertEqual(model["thinking"].get("off"), "none")
+                    self.assertNotIn("off", model["thinking"].values())
 
     def test_bench_restores_and_reads_the_service_this_installs(self):
         """bench/window.sh boots production out and back in by its label, plist and port, and bench.py reads the

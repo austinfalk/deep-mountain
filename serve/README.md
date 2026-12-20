@@ -55,9 +55,22 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
    Resolve failures before [connecting clients](clients.md).
 
 After upgrading Tailscale, rerun `sudo sh deep-mountain/serve/tailscale.sh`
-to refresh the daemon. Expect a brief disconnect. To remove the service
-and hardening, run `sudo sh deep-mountain/serve/uninstall.sh`. It lists
-what remains.
+to refresh the daemon. Expect a brief disconnect.
+
+## Before uninstalling
+
+Work from the Mac or arrange a fallback login first. Uninstall removes
+the battery watchdog but leaves power settings in place. On a laptop with
+sleep disabled, set `LLM_DISABLE_SLEEP=no` in the machine's `config.env`
+and rerun `sudo sh deep-mountain/serve/harden.sh` to restore sleep first.
+
+Secure or disable Screen Sharing and Remote Login before proceeding.
+Uninstall removes the firewall restrictions and SSH configuration that
+limit access to the tailnet and require SSH keys. Sharing can remain on.
+
+Then run `sudo sh deep-mountain/serve/uninstall.sh`. It lists what remains,
+including the API key, packs, client files and `launch.json`.
+A reinstall reuses the saved selection. Use `--choose` to change it.
 
 ## Prepare the packs
 
@@ -77,10 +90,14 @@ only for `config.json`. Verify weights against the model's own manifest.
 Each recipe describes one pack. Prepare an additional variant separately
 only if you want to serve it. See [release limitations](../docs/releases.md#what-a-release-does-not-pin).
 
-1. In each required model repository, use the recipe revision printed
-   above and initialize its submodule. Use a separate checkout if needed
-   to keep the machine checkout on the intended Deep Mountain revision.
-2. Follow the model README to build and prepare its pack. Before running
+1. Keep the machine checkout on the intended Deep Mountain revision.
+   When a recipe pin differs from the model checkout's commit, prepare
+   that recipe in a separate checkout at the printed revision. Initialize
+   its submodule with `git submodule update --init`.
+2. Use the pinned README only for the engine build and pack preparation.
+   Its submodule can target an older service. Ignore any server setup
+   instructions there, including those printed by a converter. Run all
+   `serve/` commands from the machine checkout. Before running
    `sh deep-mountain/bench/build.sh`, check that `src` in the recipe's
    bench settings points to a dedicated build tree. A rebuild forces a
    checkout and cleans untracked files there. **Preserve local work first.**
@@ -111,7 +128,7 @@ then repeat the inventory from the machine checkout.
 
 ## Choose models
 
-After joining the tailnet, run from the model checkout as the serving user.
+After joining the tailnet, run from the machine checkout as the serving user.
 The guard skips older installers that ignore options.
 
 ```sh
@@ -135,10 +152,12 @@ because menu numbers can change.
 
 The installer saves the selection in `launch.json` on this Mac, including
 when upgrading from the earlier full installation. New catalog entries
-stay off until selected. A changed default is always included. If an ID
-is retired, choose again. A missing selected pack stops the plan before
-changing served links or restarting the service. Prepare the pack or
-run `--choose` again.
+stay off until selected. A changed default is always included.
+
+If the menu shows **No longer listed**, pressing Enter retries the retired
+IDs and fails. Enter the numbers you want to keep, `none` or `all`.
+A missing selected pack stops the plan before changing served links or
+restarting the service. Prepare the pack or run `--choose` again.
 
 Changing the selection can restart the server. Removing an extra removes
 its served link and generated client entry. The weights stay on disk.
@@ -152,6 +171,8 @@ pin tracks the default branch during development and fails repository checks.
 Selected models share an engine and patch set. Adding a model requires a compatible
 recipe, a distinct pack and an entry in `models`. The current client format
 expects text, optional images and a reasoning map that includes `high`.
+Map each supported level to the effort the model accepts. Include `off`
+only if the model supports disabling reasoning.
 
 | Field | Effect |
 |---|---|
@@ -191,8 +212,9 @@ only its request.
 
 ## Harden
 
-Turn on FileVault first (`sudo fdesetup enable`) and keep the recovery key
-it prints. Turn on Screen Sharing, which is how you log in after a restart. In
+Turn on FileVault first (`sudo fdesetup enable`) and store the recovery key
+off the Mac. Plan for local unlock after a restart before relying on
+Screen Sharing. The server runs in the serving user's login session. In
 System Settings > General > Sharing > **Screen Sharing**, allow only your
 account, and turn off **VNC viewers may control screen with password**. If
 you use Screen Sharing over the local network, reconnect over
