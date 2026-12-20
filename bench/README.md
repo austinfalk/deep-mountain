@@ -493,7 +493,7 @@ do it when you plan the window), or *(not yet)*.
 | Record the server's speculative-decoding lines, the granted cache budget, provenance (binary, libraries, pack identity, both commits and their dirty flags, the launch hash), its `MLX_SERVE_*` environment and the full `pmset -g therm` in each row | done |
 | A fresh `--prefix-cache-disk` folder for each run, deleted after | *(not yet)* |
 | Pair sampled prompts across runs and give a bootstrap interval | done: `bench.py compare`. Pairing is by prompt only: the panel sends no `seed`, and `seedcheck:` tells whether mlx-serve would honour one |
-| A workload for each client's request profile (OpenCode, pi), each taken from mlx-serve's own request log line during a real session. Today only the `followtools` gate declares a tool, and no workload returns a tool result | *(not yet)* |
+| Replay captured OpenCode and pi requests with `soak.py`, and grade synthetic file reads with `tool_roundtrip.py` | [Tool checks](#checking-a-tool-call-and-its-result) |
 
 Until the client workloads exist, test a change to client behaviour by hand.
 Work on a real task in one OpenCode or pi session past 64K tokens of context.
@@ -735,6 +735,26 @@ running: once that pid is gone, run `python3 deep-mountain/bench/bench.py
 stop` in that model repo, `rm -r ~/.mlx-serve/window.lock`, and start
 production with `launchctl bootstrap gui/$(id -u)
 ~/Library/LaunchAgents/com.llmserver.mlx-serve.plist`.
+
+## Checking a tool call and its result
+
+The `followtools` gate measures cache reuse with tools declared. To check
+whether a model actually calls the right tool and uses the result, run
+this screen against a running bench server with a listed model ID, a
+supported effort and a new output path.
+
+```sh
+python3 deep-mountain/bench/tool_roundtrip.py --model MODEL_ID --effort low --out FILE
+```
+
+Three requests name a synthetic file directly. Three ask for a file
+identified in an earlier turn. Only a single completed `read_file` call
+with an ID and the exact path receives a fresh six-digit value. The
+harness never opens the requested file. The same model must return only
+that value with a normal stop. The output records timings, token counts
+and failure categories without retaining message text or arguments.
+Any failed exchange gives a nonzero exit. This is a correctness check.
+The random result makes it unsuitable for matched speed comparisons.
 
 ## Screening a busy server
 
