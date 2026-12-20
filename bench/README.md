@@ -214,6 +214,36 @@ a long session's `cold_s` are times to the first token.
 
 ## The method
 
+### Comparing captures across a change in byte labels
+
+Older engines rendered incomplete UTF-8 tokens with a replacement
+character. Newer engines report each fragment as escaped bytes. Keep the
+original files. If `kldcompare` reports that token labels differ, run this
+diagnostic from a model repo with the engine source staged.
+
+```sh
+python3 deep-mountain/bench/kld_overlap.py REFERENCE CONTROL CANDIDATE \
+    --corpus CORPUS --chars 6000
+```
+
+Use the three captures for the same part and the frozen corpus root
+used for collection. The long part uses `--chars 100000`. The candidate
+must reconstruct the source bytes. Each older capture must match its
+token labels directly or after decoding each byte fragment separately.
+The old labels cannot establish which incomplete bytes they replaced.
+
+The report gives the common position count and the number excluded
+because any of the three prediction lists has ambiguous keys. It scores
+both builds against the reference and measures movement from control to
+candidate on that same subset. Perplexities use every scored position,
+in reference, control, candidate order. With `--chunk FILE`, pass the
+control engine's alternate prefill chunk capture from the instrument.
+The diagnostic includes that capture in the same mask, reports its KL
+against the control, and appends its perplexity as the fourth value.
+This diagnostic cannot establish
+full-distribution equivalence. The release instrument still requires its
+own comparison.
+
 ### The instrument check
 
 Before a build's numbers decide anything, its instrument needs checking. A

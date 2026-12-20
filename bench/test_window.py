@@ -769,7 +769,7 @@ BUILD_SHIMS = {
     "cp": 'if [ "$1" = -Rc ]; then shift; set -- -R "$@"; fi\nexec /bin/cp "$@"',
     "xcrun": ":", "cmake": ":", "install_name_tool": ":", "codesign": ":",
     "brew": 'echo "$STATE/webp"',
-    "otool": 'if [ "$1" = -L ]; then printf "%s:\\n\\t@executable_path/lib/libwebp.dylib (x)\\n" "$2"; fi',
+    "otool": 'if [ "$1" = -L ]; then printf "%s:\\n\\t@executable_path/lib/%s (x)\\n" "$2" "${LINKED_LIB:-libwebp.dylib}"; fi',
     "curl": 'while [ $# -gt 1 ]; do [ "$1" = -o ] && o=$2; shift; done\nexec /bin/cp "$STATE/zig.tar.xz" "$o"',
 }
 UNLOGGED.add("cp")
@@ -849,6 +849,16 @@ class Build(Fixture):
 
     def fresh_log(self):
         (self.d / "log").unlink(missing_ok=True)
+
+    def test_engine_without_webp_needs_no_brew_or_webp_files(self):
+        self.env["LINKED_LIB"] = "libmlx.dylib"
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lib = self.d / ".mlx-serve" / "builds" / "1.0-model" / "lib"
+        self.assertTrue((lib / "libmlx.dylib").is_file())
+        self.assertFalse((lib / "libwebp.dylib").exists())
+        self.assertFalse((lib / "libsharpyuv.dylib").exists())
+        self.assertFalse(any(c.startswith("brew ") for c in self.calls()))
 
     def test_production_builds_the_pin_into_its_folder(self):
         """With no NAME it builds the recipe's tag, checked to be its commit, with the recipe's patches, Zig and
