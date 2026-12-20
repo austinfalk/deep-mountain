@@ -1,6 +1,6 @@
 {
   "schema": "deep-mountain/serve/v1",
-  "build": "main-b0e52437-r7-pmenvladpin",
+  "build": "main-513700ca-b0154b3f",
   "env": "per-model",
   "args": {
     "--max-resident-models": "3",

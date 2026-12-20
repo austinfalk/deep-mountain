@@ -1,7 +1,7 @@
 {
   "schema": "deep-mountain/recipes/v1",
   "recipes": {
-    "inkling-2-mini": {"repo": "austinfalk/inkling-2-mini-m1-max", "commit": "f8ff227ff66542f646ef88622ba80a646b2b3f32"},
-    "qwen4-35b-a3b": {"repo": "austinfalk/qwen4-35b-a3b-m1-max", "commit": "635bf6ca1bf3a6b99dfce23e7faa0c980593f1a6"}
+    "inkling-2-mini": {"repo": "austinfalk/inkling-2-mini-m1-max", "commit": "40439897588f901886038a12673e6cbcbf5bff9c"},
+    "qwen4-35b-a3b": {"repo": "austinfalk/qwen4-35b-a3b-m1-max", "commit": "1a6d3b7d6200cf7c88c2f35c38c7c8598a3da285"}
   }
 }
