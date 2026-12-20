@@ -5,7 +5,7 @@ are a config.json. Nothing here starts a server, loads a job or reads the networ
 
   python3 serve/test_service.py
 """
-import copy, importlib.util, json, os, plistlib, re, shlex, shutil, subprocess, sys, tempfile, unittest
+import copy, importlib.util, io, json, os, plistlib, re, shlex, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -114,7 +114,8 @@ class Base(unittest.TestCase):
                               capture_output=True, text=True).stdout.strip()
 
     def plan(self, serve=None):
-        return svc.plan(serve or serve_json(), self.registry, self.home)
+        catalog = serve or serve_json()
+        return svc.plan(catalog, self.registry, self.home, list(catalog["models"]))
 
     def installed(self, serve=None):
         return svc.installed(self.home, serve or serve_json(), self.registry)
@@ -181,6 +182,120 @@ class Tracked(unittest.TestCase):
             edit(s)
             with self.subTest(want=want):
                 self.assertTrue(any(want in e for e in svc.check_serve(s, registry)), svc.check_serve(s, registry))
+
+
+class Selection(Base):
+    def setUp(self):
+        super().setUp()
+        self.catalog = serve_json(env="per-model")
+        for attr, data in (("SERVE_JSON", self.catalog), ("REGISTRY", self.registry)):
+            path = self.tmp / attr
+            path.write_text(json.dumps(data))
+            patch = mock.patch.object(svc, attr, path)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def cli(self, cmd, *args, answer="", status=0):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(answer)), mock.patch.object(sys, "stdout", stdout), \
+                mock.patch.object(sys, "stderr", stderr):
+            rc = svc.main([cmd, "--home", str(self.home), *args])
+        self.assertEqual(rc, status, stderr.getvalue())
+        return stdout.getvalue(), stderr.getvalue()
+
+    def apply(self, *args, **kw):
+        return self.cli("render", "--endpoint", "https://example.com", *args, **kw)
+
+    def test_fresh_install_needs_only_the_default_and_its_recipe(self):
+        (self.p["models"] / "local/Alpha-8bit/config.json").unlink()
+        shutil.rmtree(self.git_base / "o" / f"{A}.git")
+        menu, _ = self.cli("models")
+        self.assertIn("missing", menu)
+        self.assertIn("default", menu)
+        self.assertFalse(self.p["state"].exists())
+        self.apply()
+        pl = json.loads(self.p["launch"].read_text())
+        self.assertEqual(list(pl["models"]), ["beta"])
+        self.assertEqual(list(pl["recipes"]), [B])
+        self.assertFalse((self.p["recipes"] / f"{A}.git").exists())
+        self.assertEqual(facts_of(svc.facts(self.home))["SERVE_IDS"], "beta")
+        self.assertTrue(all(l.startswith("ok") for l in self.installed(self.catalog)))
+        self.assertEqual(self.apply(), ("", ""))
+
+    def test_existing_install_keeps_routes_until_explicitly_replaced(self):
+        self.render(self.catalog)
+        before = svc.server_stamp(self.home)
+        self.assertEqual(json.loads(self.cli("plan")[0])["models"].keys(), self.catalog["models"].keys())
+        self.assertEqual(self.apply("--default-only")[1], "")
+        self.assertNotEqual(svc.server_stamp(self.home), before)
+        self.assertFalse((self.p["served"] / "alpha").is_symlink())
+        self.assertTrue((self.p["models"] / "local/Alpha-8bit/config.json").exists())
+        self.assertEqual(list(json.loads(self.p["settings"].read_text())), [str(self.p["served"] / "beta")])
+        for f in self.p["clients"].iterdir():
+            self.assertNotIn("alpha", f.read_text())
+        self.assertEqual(self.apply(), ("", ""))
+        self.apply("--models", "alpha")
+        self.assertEqual(svc.server_stamp(self.home), before)
+        self.assertEqual(self.apply("--all"), ("", ""))
+        self.assertEqual(self.apply(), ("", ""))
+
+    def test_missing_or_invalid_choices_never_replace_the_previous_plan(self):
+        self.apply()
+        before = self.p["launch"].read_bytes()
+        stamp = svc.server_stamp(self.home)
+        (self.p["models"] / "local/Alpha-8bit/config.json").unlink()
+        for ids, message in (("alpha", "alpha: no pack"), ("bogus", "unknown model"), ("alpha,", "empty model")):
+            self.assertIn(message, self.apply("--models", ids, status=1)[1])
+        (self.p["models"] / "org/Beta-8bit/config.json").unlink()
+        self.assertIn("required default", self.apply("--default-only", status=1)[1])
+        self.assertEqual(before, self.p["launch"].read_bytes())
+        self.assertEqual(stamp, svc.server_stamp(self.home))
+
+    def test_picker_handles_defaults_numbers_cancellation_and_saved_choices(self):
+        pick = lambda answer, **kw: self.cli("models", "--choose", answer=answer, **kw)
+        self.assertEqual(pick("\n")[0], "beta\n")
+        self.assertEqual(pick("1\n")[0], "beta,alpha\n")
+        self.assertEqual(pick("all\n")[0], "beta,alpha\n")
+        self.assertIn("cancelled", pick("", status=1)[1])
+        self.assertIn("invalid selection", pick("2\n", status=1)[1])
+        self.apply("--all")
+        ids, menu = pick("\n")
+        self.assertEqual(ids, "beta,alpha\n")
+        self.assertIn("[x]", menu)
+        self.assertEqual(pick("none\n")[0], "beta\n")
+
+    def test_catalog_growth_does_not_silently_add_packs(self):
+        self.apply()
+        for i in range(18):
+            self.catalog["models"][f"variant-{i}"] = dict(self.catalog["models"]["beta"], pack=f"Variant-{i}")
+        svc.SERVE_JSON.write_text(json.dumps(self.catalog))
+        self.assertEqual(self.apply(), ("", ""))
+        self.assertEqual(self.cli("models", "--choose", answer="1, 19\n")[0], "beta,alpha,variant-9\n")
+        self.assertEqual(len(self.cli("models", "--choose", answer="all\n")[0].split(",")), 20)
+        self.assertTrue(all(l.startswith("ok") for l in self.installed(self.catalog)))
+
+    def test_retired_id_and_changed_default_require_reconciliation(self):
+        self.apply("--all")
+        self.catalog["default"] = "alpha"
+        self.assertTrue(any("required default" in l for l in self.installed(self.catalog)))
+        del self.catalog["models"]["beta"]
+        svc.SERVE_JSON.write_text(json.dumps(self.catalog))
+        self.assertIn("unknown model", self.apply(status=1)[1])
+        self.apply("--default-only")
+        self.assertTrue(all(l.startswith("ok") for l in self.installed(self.catalog)))
+        self.p["launch"].write_text("{")
+        self.assertIn("previous selection", self.apply(status=1)[1])
+        self.p["started"].write_text("previous")
+        self.p["launch"].unlink()
+        self.assertIn("previous launch.json is missing", self.apply(status=1)[1])
+        self.apply("--default-only")
+
+    def test_same_recipe_variant_must_match_its_own_pack(self):
+        self.apply()
+        self.catalog["models"]["beta"]["pack"] = "Different"
+        self.assertTrue(any("should serve" in l for l in self.installed(self.catalog)))
+        self.catalog["models"]["beta"]["recipe"] = A
+        self.assertTrue(any("requires recipe" in l for l in self.installed(self.catalog)))
 
 
 class Plan(Base):
@@ -496,7 +611,7 @@ class Env(Base):
         self.assertEqual(json.loads(self.p["settings"].read_text()),
                          {str(self.p["served"] / "alpha"): limits, str(self.p["served"] / "alpha-sb"): limits,
                           str(self.p["served"] / "beta"): {}, str(self.p["served"] / "beta-sb"): {}})
-        self.assertTrue(all(l.startswith("ok") for l in self.installed()), self.installed())
+        self.assertTrue(all(l.startswith("ok") for l in self.installed(s)), self.installed(s))
         f = facts_of(svc.facts(self.home))
         self.assertEqual(f["SERVE_LIMITS"],
                          "beta - -\nalpha 100 1000000\nalpha-sb 100 1000000\nbeta-sb - -")
@@ -566,13 +681,15 @@ class Pins(Base):
         self.assertIn(f"FAIL  {B} is in the recorded plan and no longer a recipe in recipes.json: "
                       "run sh deep-mountain/serve/install.sh", self.installed())
 
-    def test_a_recipe_serve_json_serves_that_the_record_never_read_fails(self):
-        """Every other line in installed() compares the record with what it rendered, so a machine a whole model
-        behind would report all-ok if these lines walked the record alone."""
+    def test_only_a_selected_recipe_missing_from_the_record_fails(self):
         self.render()
         serve = serve_json()
         serve["models"]["gamma"] = {**serve["models"]["beta"], "recipe": "gamma", "pack": "local/Gamma-8bit"}
-        self.assertIn("FAIL  gamma is a recipe serve.json serves and the recorded plan never read: "
+        self.assertTrue(all(l.startswith("ok") for l in self.installed(serve)))
+        pl = json.loads(self.p["launch"].read_text())
+        del pl["recipes"][A]
+        self.p["launch"].write_text(json.dumps(pl))
+        self.assertIn(f"FAIL  {A} is a recipe serve.json serves and the recorded plan never read: "
                       "run sh deep-mountain/serve/install.sh", self.installed(serve))
 
     def test_a_record_that_names_no_recipes_fails(self):
@@ -607,11 +724,10 @@ class Installed(Base):
         self.assertTrue(r.stdout.startswith("FAIL  no plan recorded"), r.stdout + r.stderr)
         self.render()
         r = run("installed", "--home", str(self.home))
-        # The CLI reads this checkout's recipes.json, not the scratch registry the plan was rendered from, so
-        # while the checkout pins a commit the only FAILs here are pin lines, and the status is their number.
+        # The scratch IDs are absent from the real checkout's catalog.
         fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
         self.assertEqual((r.returncode, r.stderr), (len(fails), ""))
-        self.assertTrue(all("not the pinned" in l for l in fails), fails)
+        self.assertTrue(any("selected model alpha is no longer" in l for l in fails), fails)
         r = run("paths", "--home", "/h")
         self.assertIn("MLX_SERVE_LABEL=com.llmserver.mlx-serve\n", r.stdout)
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the machine's software, then the model server: one mlx-serve
-# LaunchAgent that serves every model serve.json lists, behind the API key, on
+# LaunchAgent that serves the default and selected extras, behind the API key, on
 # the tailnet. Run as your normal user, since Homebrew refuses root and
 # mlx-serve runs in your login session, where macOS gives it the GPU. From the
 # model repo's top level:
@@ -12,12 +12,21 @@
 # the server. Safe to re-run: the server restarts only when what it runs
 # changed, and the endpoint is checked again.
 set -eu
+usage="usage: sh deep-mountain/serve/install.sh [--list-models | --choose | --models ID,... | --default-only | --all]"
+case "$#:${1:-}" in
+	0:|1:--list-models|1:--choose|1:--default-only|1:--all|2:--models) ;;
+	1:--help|1:-h) printf '%s\n' "$usage"; exit 0 ;;
+	*) printf '%s\n' "$usage" >&2; exit 2 ;;
+esac
 SERVE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=serve/lib.sh
 . "$SERVE/lib.sh"
 need_user
 check_user
 [ "$(id -un)" = "$LLM_USER" ] || die "run this as $LLM_USER (LLM_USER), who owns the server and its key"
+if [ "${1:-}" = --list-models ]; then
+	exec python3 "$SERVE/service.py" models --home "$LLM_HOME"
+fi
 command -v brew >/dev/null 2>&1 || die "Homebrew is not installed: https://brew.sh"
 
 step "This machine"
@@ -52,6 +61,7 @@ tmutil addexclusion "$LLM_HOME/.mlx-serve" 2>/dev/null || true
 EP=$(endpoint_url) || EP=
 if [ -z "$EP" ]; then
 	printf '\nNext: join the tailnet with\n    sudo sh deep-mountain/serve/tailscale.sh\nthen run this script again to start the server.\n'
+	[ "$#" -eq 0 ] || info "No model selection saved yet. Repeat your options after joining."
 	exit 0
 fi
 case $LLM_HTTPS_PORT in
@@ -60,6 +70,13 @@ esac
 tailscale status --json | plutil -extract CertDomains.0 raw -o - - >/dev/null 2>&1 \
 	|| die "HTTPS certificates are off for this tailnet: turn them on in the admin console's DNS page (README.md, step 1)"
 service_paths
+
+# Prompt before taking the GPU lock. Unattended first installs use the default.
+# A normal rerun reads the last rendered selection under the lock.
+if [ "${1:-}" = --choose ] || { [ "$#" -eq 0 ] && [ -t 0 ] && [ ! -e "$LAUNCH_JSON" ]; }; then
+	ids=$(python3 "$SERVE/service.py" models --home "$LLM_HOME" --choose) || die "no model selection applied"
+	set -- --models "$ids"
+fi
 
 step "API key"
 if [ ! -s "$KEY_FILE" ]; then
@@ -79,7 +96,7 @@ step "Server"
 # Held until this script ends, so no bench window or build starts beside the
 # restart and the load.
 gpu_lock
-changed=$(python3 "$SERVE/service.py" render --home "$LLM_HOME" --endpoint "$EP") \
+changed=$(python3 "$SERVE/service.py" render --home "$LLM_HOME" --endpoint "$EP" "$@") \
 	|| die "nothing was started: fix what is above, then re-run sh deep-mountain/serve/install.sh"
 printf '%s\n' "$changed" | sed -n 's/^\([a-z]*\) \(.*\)/        \1: \2/p'
 mkdir -p "$(dirname "$MLX_SERVE_LOG")"
