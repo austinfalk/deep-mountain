@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The mlx-serve service: one LaunchAgent that serves every model serve.json lists, each from its recipe.
+"""The mlx-serve service: one LaunchAgent for the default model and this Mac's selected extras.
 
 serve.json holds the choices that are the machine's, not a recipe's: the build, how the recipes' environment applies,
 the process-wide flags the recipes disagree on, the default model, and for each model its recipe and pack. Each
@@ -8,8 +8,9 @@ it pins none, which is the development setting. Standard library only.
 
   python3 serve/service.py check                       serve.json against recipes.json; reads nothing else
   python3 serve/service.py paths --home DIR            the service's paths and names, as sh assignments
-  python3 serve/service.py plan --home DIR             what render would install, as JSON; reads the recipes
-  python3 serve/service.py render --home DIR --endpoint URL
+  python3 serve/service.py models --home DIR [--choose]  list the catalog or prompt for a selection
+  python3 serve/service.py plan --home DIR [--models ID,...]  preview the selected plan, as JSON
+  python3 serve/service.py render --home DIR --endpoint URL [--models ID,...]
                                                        install it under DIR; one `KIND PATH` line a changed file
   python3 serve/service.py installed --home DIR        the installed files against the plan render recorded, and
                                                        the commits it read against recipes.json's pins
@@ -311,17 +312,87 @@ def pack_stamp(pack):
     return h.hexdigest()[:16]
 
 
-def plan(serve, registry, home):
-    """What render installs, from serve.json and each model's recipe. Raises Problems with every reason it cannot."""
+def saved_models(home):
+    """The last render is the machine's selection, including installations predating the picker."""
+    path = paths(home)["launch"]
+    try:
+        record = json.loads(path.read_text())
+        models = record["models"]
+        if not isinstance(models, dict) or not models or record["default"] not in models \
+                or not all(isinstance(m, dict) for m in models.values()):
+            raise ValueError
+        return set(models)
+    except FileNotFoundError:
+        if not path.is_symlink() and not paths(home)["started"].exists():
+            return set()
+        raise Problems("the previous launch.json is missing. Recover it or choose explicitly with --models, "
+                       "--all or --default-only") from None
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Problems(f"cannot read the previous selection from {path}. Inspect it before reinstalling") from None
+
+
+def selected_ids(serve, home, requested=None):
+    """None keeps the previous routes. An explicit list replaces extras. Always include the catalog default."""
+    ids = saved_models(home) if requested is None else set(requested)
+    unknown = ids.difference(serve["models"])
+    if unknown:
+        raise Problems(f"unknown model ID(s): {', '.join(sorted(unknown)) or '(empty)'}. "
+                       "Run install.sh --list-models and choose again with --models or --default-only")
+    default = serve["default"]
+    return [default] + sorted(ids - {default})
+
+
+def model_menu(serve, registry, home, choose):
+    """Keep the menu off stdout when install.sh captures the chosen IDs."""
     errs = check_serve(serve, registry)
     if errs:
         raise Problems("\n".join(errs))
-    bad = sandbox_problem()  # before anything is read or written: a profile that cannot run installs nothing
+    saved = saved_models(home)
+    default = serve["default"]
+    options = sorted(set(serve["models"]) - {default})
+    stream = sys.stderr if choose else sys.stdout
+    packs = paths(home)["models"]
+    for n, i in enumerate([default] + options):
+        m = serve["models"][i]
+        present = (packs / m["pack"] / "config.json").is_file()
+        label = "default" if not n else f"{n}. {'[x]' if i in saved else '[ ]'}"
+        print(f"{label:>8}  {i}  {m['name']}  ({'present' if present else 'missing'})", file=stream)
+        if not choose:
+            r = registry["recipes"][m["recipe"]]
+            print(f"          {m['pack']}  {r['repo']}@{r.get('commit') or 'HEAD'}", file=stream)
+    if saved - set(serve["models"]):
+        print("No longer listed: " + ", ".join(sorted(saved - set(serve["models"]))), file=stream)
+    if not choose:
+        return
+    numbers = {str(n): i for n, i in enumerate(options, 1)}
+    print("The default is required. Choose extras by number (comma-separated), 'all' or 'none'.\n"
+          "Press Enter to keep the marked choices: ", end="", file=stream, flush=True)
+    answer = sys.stdin.readline()
+    if not answer:
+        raise Problems("model selection cancelled")
+    answer = answer.strip()
+    if answer in ("", "none", "all"):
+        requested = {"": None, "none": [], "all": options}[answer]
+    else:
+        try:
+            requested = [numbers[k.strip()] for k in answer.split(",")]
+        except KeyError:
+            raise Problems("invalid selection. Choose only numbers shown in the list") from None
+    print(",".join(selected_ids(serve, home, requested)))
+
+
+def plan(serve, registry, home, requested=None):
+    """Validate the catalog, then resolve only the recipes and packs this machine will serve."""
+    errs = check_serve(serve, registry)
+    if errs:
+        raise Problems("\n".join(errs))
+    ids = selected_ids(serve, home, requested)
+    bad = sandbox_problem()  # a profile that cannot run installs nothing
     if bad:
         raise Problems(bad)
     p = paths(home)
     check = recipe_check()
-    names = sorted({m["recipe"] for m in serve["models"].values()})
+    names = sorted({serve["models"][i]["recipe"] for i in ids})
     recipes, read = {}, {}
     for n in names:
         entry = registry["recipes"][n]
@@ -362,11 +433,12 @@ def plan(serve, registry, home):
             errs.append(f"{build} --version printed {out!r}, not mlx-serve's version line")
     ram = ram_gb()
     models = {}
-    for i in [serve["default"]] + sorted(set(serve["models"]) - {serve["default"]}):
+    for i in ids:
         m = serve["models"][i]
         pack = p["models"] / m["pack"]
         if not (pack / "config.json").is_file():
-            errs.append(f"{i}: no pack at {pack} (no config.json): make it as the {m['recipe']} repo says")
+            hint = "required default" if i == serve["default"] else "prepare it or change the selection with --choose"
+            errs.append(f"{i}: no pack at {pack} (no config.json): {hint}")
         need = recipes[m["recipe"]]["machine"]["memory_gb"]
         if ram is not None and ram + 0.5 < need:
             errs.append(f"{i}: {m['recipe']}'s recipe was measured on {need} GB; this Mac has {ram:.0f} GB")
@@ -557,18 +629,26 @@ def pin_lines(pl, serve, registry):
     reading of whether this machine runs the recipes this checkout names. A recipe recipes.json leaves unpinned is
     the development setting, so it is an ok line that says which HEAD the plan read.
 
-    serve.json says which recipes have to be there. Walking the record alone would report all-ok on a machine that
-    is behind by a whole model, since every other line in installed() compares the record with what it rendered."""
+    Require the catalog default and the recipes behind every selected ID. An unselected catalog entry may
+    have no local recipe cache or pack."""
     # recipes.json and serve.json are this checkout's own files, which check-recipe.py --registry and check_serve
     # hold to their shape; the record was written by an earlier install, so it is read for whatever it holds.
     listed = registry.get("recipes") if isinstance(registry, dict) else None
     listed = listed if isinstance(listed, dict) else {}
-    wanted = {m["recipe"] for m in (serve.get("models") or {}).values()
-              if isinstance(m, dict) and isinstance(m.get("recipe"), str)}
+    catalog = serve["models"]
+    selected = pl["models"]
+    wanted = {catalog[i]["recipe"] for i in selected if i in catalog}
     read = pl.get("recipes")
     if not isinstance(read, dict) or not read:
         return ["FAIL  the recorded plan read no recipes: run sh deep-mountain/serve/install.sh"]
     out = []
+    if pl.get("default") != serve["default"] or serve["default"] not in selected:
+        out.append(f"FAIL  the required default is {serve['default']}: run sh deep-mountain/serve/install.sh")
+    for i, m in selected.items():
+        if i not in catalog:
+            out.append(f"FAIL  selected model {i} is no longer in serve.json: run install.sh --choose")
+        elif m["recipe"] != catalog[i]["recipe"]:
+            out.append(f"FAIL  {i} requires recipe {catalog[i]['recipe']}: run install.sh")
     for n in sorted(set(read) | wanted):
         r, e = read.get(n), listed.get(n)
         got = r.get("commit") if isinstance(r, dict) else None
@@ -580,6 +660,8 @@ def pin_lines(pl, serve, registry):
         elif not isinstance(e, dict):
             out.append(f"FAIL  {n} is in the recorded plan and no longer a recipe in recipes.json: "
                        "run sh deep-mountain/serve/install.sh")
+        elif n not in wanted:
+            out.append(f"FAIL  unused recipe {n} in the recorded plan: run install.sh")
         elif pin is None:
             out.append(f"ok    {n} is not pinned (development): read HEAD at {at}")
         elif got == pin:
@@ -625,6 +707,10 @@ def installed(home, serve, registry):
     except Problems as e:
         out.append(f"FAIL  {e}")
     for i, m in pl["models"].items():
+        if i in serve["models"]:
+            pack = p["models"] / serve["models"][i]["pack"]
+            if str(pack) != m["pack"]:
+                out.append(f"FAIL  {i} should serve {pack}: run install.sh")
         expect((Path(m["pack"]) / "config.json").is_file(), f"{i}'s pack is there", f"{i}'s pack {m['pack']} is gone")
     return out
 
@@ -687,9 +773,16 @@ def main(argv_=None):
     sub.add_parser("listed")
     sb = sub.add_parser("sandboxed")
     sb.add_argument("--pid", required=True, type=int)
-    for c in ("paths", "plan", "render", "installed", "facts", "stamp"):
+    for c in ("paths", "models", "plan", "render", "installed", "facts", "stamp"):
         s = sub.add_parser(c)
         s.add_argument("--home", required=True)
+        if c == "models":
+            s.add_argument("--choose", action="store_true")
+        if c in ("plan", "render"):
+            group = s.add_mutually_exclusive_group()
+            group.add_argument("--models", metavar="ID,...", help="replace optional models with these IDs")
+            group.add_argument("--default-only", action="store_true")
+            group.add_argument("--all", action="store_true", help="select every model in this catalog")
         if c == "render":
             s.add_argument("--endpoint", required=True)
     a = ap.parse_args(argv_)
@@ -719,11 +812,24 @@ def main(argv_=None):
             return 1 if errs else 0
         if a.cmd == "paths":
             sys.stdout.write(sh_paths(a.home))
-        elif a.cmd == "plan":
-            print(json.dumps(plan(serve, registry, a.home), indent=2))
-        elif a.cmd == "render":
-            for line in render(plan(serve, registry, a.home), a.home, a.endpoint):
-                print(line)
+        elif a.cmd == "models":
+            model_menu(serve, registry, a.home, a.choose)
+        elif a.cmd in ("plan", "render"):
+            requested = None
+            if a.models is not None:
+                requested = [i.strip() for i in a.models.split(",")]
+                if not all(requested):
+                    raise Problems("empty model ID. To remove all extras use --default-only")
+            elif a.default_only:
+                requested = []
+            elif a.all:
+                requested = list(serve["models"])
+            pl = plan(serve, registry, a.home, requested)
+            if a.cmd == "plan":
+                print(json.dumps(pl, indent=2))
+            else:
+                for line in render(pl, a.home, a.endpoint):
+                    print(line)
         elif a.cmd == "installed":
             lines = installed(a.home, serve, registry)
             print("\n".join(lines))

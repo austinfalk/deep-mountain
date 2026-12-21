@@ -146,8 +146,8 @@ pf_loaded() {
 json_value() { printf '%s' "$1" | plutil -extract "$2" raw -o - - 2>/dev/null || :; }
 
 # --- the model server -----------------------------------------------------------
-# One mlx-serve LaunchAgent in LLM_USER's login session serves every model
-# serve.json lists. service.py renders it and owns its paths and names:
+# One mlx-serve LaunchAgent in LLM_USER's login session serves the selected
+# models. service.py renders it and owns its paths and names:
 # service_paths sets them (MLX_SERVE_LABEL, LLM_PORT, KEY_FILE, ...).
 service_paths() {
 	_v=$(python3 "$SERVE/service.py" paths --home "$LLM_HOME") || die "python3 $SERVE/service.py paths failed"

@@ -1,14 +1,15 @@
 # Set up the Mac
 
-One mlx-serve LaunchAgent serves the models in [serve.json](serve.json).
+One mlx-serve LaunchAgent serves the default and your chosen extras from
+[serve.json](serve.json).
 Use **one model checkout** for machine administration. Initialize its
 `deep-mountain/` submodule and run the commands below from the model
 repository root. Each checkout has its own [config.env](#settings).
 Running `harden.sh` from a different one can reset sleep and battery settings.
 
 Before changing the Mac, [check pack availability](#prepare-the-packs).
-The installer requires every configured pack, including any variants.
-There is no per-machine subset switch.
+Only the default is mandatory. [Choose extra models](#choose-models)
+when their packs are ready.
 
 ## Steps on a new Mac
 
@@ -43,13 +44,14 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
 4. [Prepare the packs](#prepare-the-packs) and build the engine as the
    serving user. Return to the machine checkout.
 5. **Start the server** with `sh deep-mountain/serve/install.sh` in your
-   login session. On a Mac already connected to the tailnet, the first
+   login session. Press Enter for the default on a fresh install or select
+   extras by number. On a Mac already connected to the tailnet, the first
    install command can reach this step immediately.
 6. [Prepare access and harden](#harden) with
    `sudo sh deep-mountain/serve/harden.sh`.
 7. **Verify** with `sudo sh deep-mountain/serve/verify.sh` while logged in.
    It checks the running plan, sandbox, recipe pins, endpoint and key,
-   asks each model a question and checks host security and power settings.
+   asks each selected model a question and checks host security and power settings.
    Resolve failures before [connecting clients](clients.md).
 
 After upgrading Tailscale, rerun `sudo sh deep-mountain/serve/tailscale.sh`
@@ -68,35 +70,25 @@ limit access to the tailnet and require SSH keys. Sharing can remain on.
 
 Then run `sudo sh deep-mountain/serve/uninstall.sh`. It lists what remains,
 including the API key, packs, client files and `launch.json`.
+A reinstall reuses the saved selection. Use `--choose` to change it.
 
 ## Prepare the packs
 
-Inspect the configuration that **this checkout** will install. The check
-validates the configuration against [the registry](../recipes.json).
-The inventory below also looks for each pack's `config.json`.
+List the catalog before downloading weights. Check that the installer
+supports selection first. Older versions ignore options and can start an
+installation even when passed `--list-models`.
 
 ```sh
-python3 deep-mountain/serve/service.py check
-python3 - <<'PY'
-import json
-from pathlib import Path
-root = Path("deep-mountain")
-service = json.loads((root / "serve/serve.json").read_text())
-recipes = json.loads((root / "recipes.json").read_text())["recipes"]
-for name, model in service["models"].items():
-    recipe = recipes[model["recipe"]]
-    pack = Path.home() / ".mlx-serve/models" / model["pack"]
-    state = "present" if (pack / "config.json").is_file() else "missing"
-    print("*" if name == service["default"] else "-", name, state, model["pack"],
-          recipe["repo"], recipe["commit"] or "HEAD")
-PY
+grep -q -- '--list-models' deep-mountain/serve/install.sh &&
+  sh deep-mountain/serve/install.sh --list-models
 ```
 
-The star marks the default. Verify weights against the model's own manifest.
-A present configuration file alone cannot establish integrity. A recipe
-describes one pack. If another entry uses the same recipe with a different
-pack, arrange that variant separately before proceeding.
-See [release limitations](../docs/releases.md#what-a-release-does-not-pin).
+If the option is absent, use the guide at your pinned submodule revision.
+The list shows the required default, optional model IDs, selected extras
+(`[x]`), pack folders, recipe repositories and revisions. `present` checks
+only for `config.json`. Verify weights against the model's own manifest.
+Each recipe describes one pack. Prepare an additional variant separately
+only if you want to serve it. See [release limitations](../docs/releases.md#what-a-release-does-not-pin).
 
 1. Keep the machine checkout on the intended Deep Mountain revision.
    When a recipe pin differs from the model checkout's commit, prepare
@@ -134,13 +126,53 @@ preparing a fresh one. A build can leave applied recipe patches. Check the
 converter path in the model guide. Finish each pack's own verification,
 then repeat the inventory from the machine checkout.
 
+## Choose models
+
+After joining the tailnet, run from the machine checkout as the serving user.
+The guard skips older installers that ignore options.
+
+```sh
+grep -q -- '--choose' deep-mountain/serve/install.sh &&
+  sh deep-mountain/serve/install.sh --choose
+```
+
+Enter comma-separated numbers for the extras you want to keep. The default
+is always included. Press Enter to keep the marked choices, `none` to clear
+the extras or `all` to select the current catalog. Use IDs for scripts
+because menu numbers can change.
+
+| Option | Effect |
+|---|---|
+| No option | A fresh interactive install offers the menu. A fresh unattended install uses only the default. Later runs keep the last rendered selection. |
+| `--list-models` | Show available models and local pack status without installing anything |
+| `--choose` | Show the menu again |
+| `--models ID1,ID2` | Replace the extras with these model IDs |
+| `--default-only` | Serve just the default |
+| `--all` | Select all entries currently in the catalog |
+
+The installer saves the selection in `launch.json` on this Mac, including
+when upgrading from the earlier full installation. New catalog entries
+stay off until selected. A changed default is always included.
+
+If the menu shows **No longer listed**, pressing Enter retries the retired
+IDs and fails. Enter the numbers you want to keep, `none` or `all`.
+A missing selected pack stops the plan before changing served links or
+restarting the service. Prepare the pack or run `--choose` again.
+
+Changing the selection can restart the server. Removing an extra removes
+its served link and generated client entry. The weights stay on disk.
+Rerun verification and [refresh client settings](clients.md). The exact
+[release comparison](../docs/releases.md) expects the entire release.
+
 ## The server
 
-[service.py](service.py) resolves each recipe at its pinned commit. A null
+[service.py](service.py) resolves each selected recipe at its pinned commit. A null
 pin tracks the default branch during development and fails repository checks.
-All models share an engine and patch set. Adding a model requires a compatible
+Selected models share an engine and patch set. Adding a model requires a compatible
 recipe, a distinct pack and an entry in `models`. The current client format
 expects text, optional images and a reasoning map that includes `high`.
+Map each supported level to the effort the model accepts. Include `off`
+only if the model supports disabling reasoning.
 
 | Field | Effect |
 |---|---|
@@ -150,7 +182,7 @@ expects text, optional images and a reasoning map that includes `high`.
 | `default` | Model loaded at startup, listed first and selected by generated clients |
 | `models` | Each client ID maps to a recipe, pack folder, display name, input types and thinking levels. |
 
-The served directory contains links to the configured packs. An entry for
+The served directory contains links to the selected packs. An entry for
 each link in `model-settings.json` prevents it from inheriting settings
 from the underlying pack. A model can appear in `/v1/models` while unloaded.
 Switching may involve loading weights. Check memory, latency and switching

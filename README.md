@@ -11,8 +11,8 @@ API key. The tested machine is a 64 GB M1 Max.
    Clone it with `git clone --recurse-submodules`. Each model repository
    includes this project as its `deep-mountain/` submodule.
 2. Follow [Set up the Mac](serve/README.md#steps-on-a-new-mac) from the
-   model checkout that holds your machine settings. Check availability of
-   **every configured pack** before downloading weights.
+   model checkout that holds your machine settings. Prepare the default
+   pack and [choose optional models](serve/README.md#choose-models) for this Mac.
 3. [Connect a client](serve/clients.md). Use the default model or choose
    an ID from the authenticated `/v1/models` response.
 
@@ -21,7 +21,7 @@ API key. The tested machine is a 64 GB M1 Max.
 | Task | Source |
 |---|---|
 | Find a model's repository and pinned recipe revision | [recipes.json](recipes.json) |
-| Set the default, enabled model IDs, pack folders and shared launch flags | [serve/serve.json](serve/serve.json) and [service guide](serve/README.md#the-server) |
+| Set the default, available model IDs, pack folders and shared launch flags | [serve/serve.json](serve/serve.json) and [service guide](serve/README.md#the-server) |
 | Prepare weights or change a model's launch | The model repository's README and `recipe.json` ([schema](schema/recipe.v1.json)) |
 | Compare speed, fidelity, context and reliability | [Benchmark guide](bench/README.md) |
 | Reproduce a tested combination or prepare a release | [Releases](releases/) and [release procedure](docs/releases.md) |

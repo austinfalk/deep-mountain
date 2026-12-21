@@ -6,6 +6,10 @@ releases. For reproduction use the tag and the recipe commits it records.
 
 ## Installing a release, and the development setting
 
+For a custom selection use the [machine guide](../serve/README.md#choose-models)
+and `verify.sh`. The following procedure reproduces every route in the
+release. The strict `--installed` check reports omitted routes as differences.
+
 1. In a dedicated model checkout, initialize the `deep-mountain/` submodule.
    Fetch its tags and check out the chosen Deep Mountain tag in that
    submodule. Keep the machine's local `config.env` in the model checkout.
@@ -13,9 +17,10 @@ releases. For reproduction use the tag and the recipe commits it records.
 2. [Prepare every configured pack and the build](../serve/README.md#prepare-the-packs).
    Use the pinned model revisions for preparation. Keep the previous build,
    weights and settings available for rollback.
-3. From the machine's model checkout, follow the [installation and host
-   checks](../serve/README.md#steps-on-a-new-mac). For an authorized upgrade,
-   run `sh deep-mountain/serve/install.sh`, then
+3. Follow the installation and host checks at the tagged revision from
+   the machine's model checkout. If the tag supports selection, run
+   `sh deep-mountain/serve/install.sh --all` on both fresh installs and
+   upgrades. Earlier installers serve the entire catalog automatically. Run
    `sudo sh deep-mountain/serve/verify.sh` while logged in.
 4. From the tagged Deep Mountain directory run
    `python3 scripts/check-release.py --installed`. Inspect every skipped
