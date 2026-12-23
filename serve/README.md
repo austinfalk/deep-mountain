@@ -23,11 +23,14 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
    - In **DNS**, turn on **MagicDNS** and **HTTPS Certificates**.
      Certificates are public, so the machine's tailnet name appears in
      Certificate Transparency logs.
-   - In **Access controls**, paste
-     [`config/tailscale-policy.hujson`](config/tailscale-policy.hujson) if
-     the tailnet has no policy of its own. The file **replaces** the whole
-     policy, so to keep rules you need, add only its grant. For a tagged
-     server, follow the comment at the end of the file and set `LLM_TAG`.
+   - In **Access controls**, keep the existing policy and grant the intended
+     clients TCP access to the server's HTTPS port (`LLM_HTTPS_PORT`, normally
+     443). Keep management access separate. Grants are additive, so check
+     for broader rules that already allow other ports or clients. The
+     [sample policy](config/tailscale-policy.hujson) lets each member's
+     devices reach that member's other devices on **all ports**. Pasting
+     it replaces the whole policy. For a tagged server, review the example
+     at the end of the file and set `LLM_TAG`.
    - In **Settings > Device management**, turn on **Device approval**.
 2. **Install the software** as your normal user with
    `sh deep-mountain/serve/install.sh`. It checks the Mac (Apple Silicon,
@@ -48,14 +51,16 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
    extras by number. On a Mac already connected to the tailnet, the first
    install command can reach this step immediately.
 6. [Prepare access and harden](#harden) with
-   `sudo sh deep-mountain/serve/harden.sh`.
+   `sudo sh deep-mountain/serve/harden.sh`. Review the separate
+   [macOS application firewall](#macos-application-firewall) at the Mac.
 7. **Verify** with `sudo sh deep-mountain/serve/verify.sh` while logged in.
    It checks the running plan, sandbox, recipe pins, endpoint and key,
    asks each selected model a question and checks host security and power settings.
    Resolve failures before [connecting clients](clients.md).
 
 After upgrading Tailscale, rerun `sudo sh deep-mountain/serve/tailscale.sh`
-to refresh the daemon. Expect a brief disconnect.
+to refresh the daemon. Expect a brief disconnect. Recheck the daemon's
+firewall entry and verify HTTPS from a client after the replacement.
 
 ## Before uninstalling
 
@@ -214,9 +219,11 @@ only its request.
 
 Turn on FileVault first (`sudo fdesetup enable`) and store the recovery key
 off the Mac. Plan for local unlock after a restart before relying on
-Screen Sharing. The server runs in the serving user's login session. In
-System Settings > General > Sharing > **Screen Sharing**, allow only your
-account, and turn off **VNC viewers may control screen with password**. If
+Screen Sharing. The server runs in the serving user's login session. If
+you need Screen Sharing, open its details in System Settings > General >
+Sharing. Choose **Only these users**. Add and verify your account before
+removing broader groups. Turn off **Anyone may request permission to
+control screen** and **VNC viewers may control screen with password**. If
 you use Screen Sharing over the local network, reconnect over
 `<machine>.<tailnet>.ts.net` first, because the pf rules drop it.
 
@@ -229,6 +236,34 @@ keys only, from the tailnet only, and the script stops first if
 the lid shut, set `LLM_DISABLE_SLEEP=yes` and run `harden.sh` again. A
 watchdog then shuts the Mac down at 15% battery
 (`LLM_BATTERY_SHUTDOWN_PCT`). This mode was tested on mains power only.
+
+On a dedicated Mac that doesn't receive AirPlay streams, turn off AirPlay
+Receiver in System Settings > General > AirDrop & Continuity.
+
+### macOS application firewall
+
+The [application firewall](https://support.apple.com/guide/mac-help/change-firewall-settings-on-mac-mh11783/mac)
+is separate from the pf rules above. Neither `harden.sh` nor `verify.sh`
+manages its app list. Arrange local access before changing it.
+
+1. In System Settings > Network > Firewall, turn on the firewall. In
+   **Options**, leave **Block all incoming connections** off when using
+   sharing services. Review the allowed apps.
+2. For the daemon installed by `tailscale.sh`, allow incoming connections
+   to `/usr/local/bin/tailscaled`. Use **+** and **⇧⌘G** to enter the path.
+   Keep `mlx-serve` on loopback. It needs no LAN firewall exception.
+3. From an approved client, [check model discovery](clients.md#discover-the-models).
+   Expect HTTP 401 without a key and 200 with the configured model IDs
+   when authenticated. Test a new management connection separately.
+
+On macOS 27.3 with Tailscale 1.106.7, enabling the firewall left local
+health checks working while HTTPS timed out before TLS. Adding the daemon
+to the allow list restored HTTPS. If a client still times out, check
+`tailscale serve status`, the daemon's firewall entry and the client's
+[tailnet grants](https://tailscale.com/docs/reference/syntax/grants).
+Use [policy tests](https://tailscale.com/docs/reference/syntax/policy-file#tests)
+to check each intended address family and keep administration ports
+closed to inference-only clients.
 
 ## Settings
 
