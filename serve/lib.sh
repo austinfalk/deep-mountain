@@ -159,14 +159,23 @@ service_paths() {
 # run that stopped between render and restart, or a key made since the server
 # started, shows here. After service_paths.
 server_current() {
+	_stamp=$(python3 "$SERVE/service.py" stamp --home "$LLM_HOME" 2>/dev/null) || return 1
+	[ -n "$_stamp" ] && [ "$_stamp" = "$(cat "$SERVE_STARTED" 2>/dev/null)" ] || return 1
+	server_ready
+}
+# Only send credentials to the planned job on its dedicated loopback socket.
+server_ready() {
 	job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL" || return 1
-	[ "$(python3 "$SERVE/service.py" stamp --home "$LLM_HOME" 2>/dev/null)" = "$(cat "$SERVE_STARTED" 2>/dev/null)" ] || return 1
 	_pid=$(launchctl print "gui/$LLM_UID/$MLX_SERVE_LABEL" 2>/dev/null | awk '$1 == "pid" {print $3; exit}')
 	[ -n "$_pid" ] || return 1
 	_facts=$(python3 "$SERVE/service.py" facts --home "$LLM_HOME") || return 1
 	eval "$_facts"
 	[ "$(ps -ww -o command= -p "$_pid")" = "$SERVE_COMMAND" ] || return 1
-	[ "$(http_code "http://127.0.0.1:$LLM_PORT/v1/models" "$(key)")" = 200 ]
+	_sockets=$(lsof -nP -a -p "$_pid" -iTCP -sTCP:LISTEN -Fn 2>/dev/null) || return 1
+	[ "$(printf '%s\n' "$_sockets" | sed -n 's/^n//p')" = "$LLM_LISTENER" ] || return 1
+	_models="http://$LLM_LISTENER/v1/models"
+	[ "$(http_code "$_models")" = 401 ] || return 1
+	[ "$(http_code "$_models" "$(key)")" = 200 ]
 }
 # The key is read here and handed to curl on stdin, never printed or put on a
 # command line: any local account can read command lines with ps.
@@ -174,14 +183,14 @@ key() { head -1 "$KEY_FILE" 2>/dev/null; }
 # curl_hdr HEADER CURL-ARGS...
 curl_hdr() {
 	_h=$1; shift
-	printf 'header = "%s"\n' "$_h" | curl -q -K - "$@"
+	printf 'header = "%s"\n' "$_h" | curl -q --noproxy '*' -K - "$@"
 }
 # http_code URL [KEY]
 http_code() {
 	if [ -n "${2:-}" ]; then
 		curl_hdr "Authorization: Bearer $2" -s -o /dev/null -m 20 -w '%{http_code}' "$1"
 	else
-		curl -q -s -o /dev/null -m 20 -w '%{http_code}' "$1"
+		curl -q --noproxy '*' -s -o /dev/null -m 20 -w '%{http_code}' "$1"
 	fi
 }
 

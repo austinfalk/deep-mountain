@@ -10,7 +10,8 @@
 # The first run, before the Mac is on the tailnet, installs the software and
 # stops. Run it again after sudo sh deep-mountain/serve/tailscale.sh to start
 # the server. Safe to re-run: the server restarts only when what it runs
-# changed, and the endpoint is checked again.
+# changed. An administrator publishes the local server separately.
+set +x
 set -eu
 usage="usage: sh deep-mountain/serve/install.sh [--list-models | --choose | --models ID,... | --default-only | --all]"
 case "$#:${1:-}" in
@@ -18,12 +19,18 @@ case "$#:${1:-}" in
 	1:--help|1:-h) printf '%s\n' "$usage"; exit 0 ;;
 	*) printf '%s\n' "$usage" >&2; exit 2 ;;
 esac
+# Refuse elevation before using PATH or loading the checkout.
+install_uid=$(/usr/bin/id -u) || exit 1
+if [ "$install_uid" = 0 ]; then
+	echo "Run install.sh as the serving user, without sudo." >&2
+	exit 1
+fi
+readonly install_uid
 SERVE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=serve/lib.sh
 . "$SERVE/lib.sh"
-need_user
 check_user
-[ "$(id -un)" = "$LLM_USER" ] || die "run this as $LLM_USER (LLM_USER), who owns the server and its key"
+[ "$install_uid" = "$LLM_UID" ] || die "run this as $LLM_USER (LLM_USER), who owns the server and its key"
 if [ "${1:-}" = --list-models ]; then
 	exec python3 "$SERVE/service.py" models --home "$LLM_HOME"
 fi
@@ -125,7 +132,7 @@ crash_looping() { [ "$(runs)" -ge $((${runs0:-1} + 2)) ]; }
 # /health needs no key. It answers 503 while the model loads and 200 once
 # mlx-serve can serve it.
 n=0
-until curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$LLM_PORT/health" 2>/dev/null | grep -qx 200; do
+until curl -q --noproxy '*' -s -o /dev/null -m 5 -w '%{http_code}' "http://$LLM_LISTENER/health" 2>/dev/null | grep -qx 200; do
 	n=$((n + 1))
 	if [ $n -ge 120 ] || crash_looping || ! job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL"; then
 		tail -15 "$MLX_SERVE_LOG" 2>/dev/null | sed 's/^/        log: /'
@@ -134,7 +141,9 @@ until curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$LLM_PORT/he
 	sleep 5
 done
 ok "ready"
-# What it started with, so a later run that finds anything else restarts it.
+# Record the start only after checking the job, listener and authentication.
+server_ready || die "check the running plan, local listener and API key before publishing. See $MLX_SERVE_LOG"
+ok "local model listing returns 401 without the key and 200 with it"
 python3 "$SERVE/service.py" stamp --home "$LLM_HOME" >"$SERVE_STARTED"
 
 step "Health check"
@@ -145,39 +154,12 @@ else
 	ok "every minute, it restarts $MLX_SERVE_LABEL if mlx-serve reports a lost GPU context"
 fi
 
-step "Tailnet HTTPS"
-# As the Tailscale operator (deep-mountain/serve/tailscale.sh), no sudo needed.
-# Serve configures each HTTPS port separately, so after LLM_HTTPS_PORT changes,
-# the old port would keep serving the endpoint, and keep it from anything else.
-tailscale serve --bg --https="$LLM_HTTPS_PORT" "$LLM_PORT" >/dev/null
-if serve_block "$EP" | grep -q " proxy http://127.0.0.1:$LLM_PORT\$"; then
-	ok "tailscale serve: $EP -> 127.0.0.1:$LLM_PORT"
-else
-	die "tailscale serve did not take. See: tailscale serve status"
-fi
-for url in $(serve_urls_to "http://127.0.0.1:$LLM_PORT"); do
-	[ "$url" != "$EP" ] || continue
-	tailscale serve --https="$(url_port "$url")" off >/dev/null \
-		|| die "could not stop serving the endpoint at $url as well: run 'tailscale serve --https=$(url_port "$url") off'"
-	ok "no longer served at $url"
-done
-
-step "Checking"
-# tailscale serve connects from loopback, which mlx-serve exempts from the key
-# unless --api-key-strict is on. The 401 shows that it is.
-code=$(http_code "$EP/v1/models" "$(key)" || :)
-unauth=$(http_code "$EP/v1/models" || :)
-if [ "$code" = 200 ]; then ok "with the key    -> 200"; else bad "with the key    -> $code (want 200)"; fi
-if [ "$unauth" = 401 ]; then ok "without the key -> 401"; else bad "without the key -> $unauth (want 401)"; fi
-[ "$code" = 200 ] && [ "$unauth" = 401 ] \
-	|| die "the endpoint is not healthy. See: $MLX_SERVE_LOG"
-
 facts=$(python3 "$SERVE/service.py" facts --home "$LLM_HOME") || die "no plan recorded: re-run this script"
 eval "$facts"
-printf '\nEndpoint: %s/v1\nModels:   %s (default %s)\nKey:      %s\nClients:  %s (deep-mountain/serve/clients.md)\n\nNext:\n' \
+printf '\nConfigured client URL (unverified): %s/v1\nModels:   %s (default %s)\nKey:      %s\nClients:  %s (deep-mountain/serve/clients.md)\n\nNext:\n' \
 	"$EP" "$SERVE_IDS" "$SERVE_DEFAULT" "$KEY_FILE" "$CLIENTS_DIR"
-if [ -f "$SSHD_DROPIN" ] || launchctl print "system/$L_PF" >/dev/null 2>&1; then
-	printf '    sh deep-mountain/serve/verify.sh\n'
-else
-	printf '    sudo sh deep-mountain/serve/harden.sh\n'
+if [ ! -f "$SSHD_DROPIN" ] && ! launchctl print "system/$L_PF" >/dev/null 2>&1; then
+	printf '    Prepare access and harden the Mac (serve/README.md, step 6).\n'
 fi
+printf '    Have an administrator check or publish the route (serve/README.md, step 7).\n'
+printf '    Run sh deep-mountain/serve/verify.sh before connecting clients.\n'

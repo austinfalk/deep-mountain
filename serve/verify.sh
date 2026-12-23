@@ -47,7 +47,7 @@ else
 fi
 # Funnel would publish the endpoint to the whole internet.
 if printf '%s\n' "$serve" | grep -qi 'funnel on' || ! printf '%s\n' "$serve" | grep -q '(tailnet only)'; then
-	fail "tailscale serve is not tailnet-only: Funnel may be on. Turn it off, then re-run sh deep-mountain/serve/install.sh"
+	fail "tailscale serve is not tailnet-only: Funnel may be on. Have an administrator review publication (serve/README.md, step 7)."
 else
 	pass "tailnet only (no Funnel)"
 fi
@@ -145,7 +145,7 @@ else
 	# Loopback is still allowed, and the key is still required on it.
 	if [ -n "$pid" ]; then
 		expect "a keyless request to the server from inside the sandbox" \
-			"$(under_sandbox /usr/bin/curl -q -s -o /dev/null -m 20 -w '%{http_code}' \
+			"$(under_sandbox /usr/bin/curl -q --noproxy '*' -s -o /dev/null -m 20 -w '%{http_code}' \
 				"http://127.0.0.1:$LLM_PORT/v1/models")" 401
 	else
 		info "no server process: the loopback check inside the sandbox needs one"

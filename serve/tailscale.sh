@@ -62,10 +62,8 @@ step "Tailnet membership"
 if [ "$(backend)" != Running ]; then
 	info "Logging in. Open the URL it prints. If device approval is on, approve"
 	info "the machine in the admin console as well."
-	tailscale up --advertise-tags="$LLM_TAG" --operator="$LLM_USER"
+	tailscale up --advertise-tags="$LLM_TAG"
 fi
-# --operator lets $LLM_USER run `tailscale serve` and friends without sudo.
-tailscale set --operator="$LLM_USER"
 status=$(tailscale status --json)
 tags=
 count=$(json_value "$status" Self.Tags)
@@ -80,7 +78,7 @@ if [ -n "$LLM_TAG" ]; then
 		*" $LLM_TAG "*) ok "joined as $(endpoint_host), tagged $LLM_TAG (tagged devices do not expire)" ;;
 		*) die "joined as $(endpoint_host) but NOT tagged $LLM_TAG, so the tailnet policy will not grant access to it.
 Check the policy's tagOwners, then:
-    sudo tailscale up --advertise-tags=$LLM_TAG --operator=$LLM_USER --force-reauth" ;;
+    sudo tailscale up --advertise-tags=$LLM_TAG --force-reauth" ;;
 	esac
 elif [ -n "$tags" ]; then
 	# autogroup:self, which config/tailscale-policy.hujson grants, leaves out
@@ -89,7 +87,7 @@ elif [ -n "$tags" ]; then
 should be one of your own devices. Either set LLM_TAG in config.env to match
 the policy, or remove the tags by logging in again as yourself, at the Mac (the
 tailnet drops while it does):
-    sudo tailscale up --advertise-tags= --operator=$LLM_USER --force-reauth"
+    sudo tailscale up --advertise-tags= --force-reauth"
 else
 	expiry=$(json_value "$status" Self.KeyExpiry)
 	if [ -n "$expiry" ]; then

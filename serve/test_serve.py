@@ -29,6 +29,24 @@ def lib(*names):
     return dict(zip(names, out.split("\n")))
 
 
+class Installation(unittest.TestCase):
+    def test_no_operator_grant_or_publication(self):
+        self.assertNotIn("--operator", (SERVE / "tailscale.sh").read_text())
+        install = (SERVE / "install.sh").read_text()
+        self.assertNotRegex(install, r"\btailscale\s+(serve|set|up|funnel)\b")
+        self.assertIn('render --home "$LLM_HOME" --endpoint "$EP"', install)
+
+    def test_root_stops_before_loading_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = (SERVE / "install.sh").read_text().replace("/usr/bin/id -u", "echo 0")
+            Path(d, "install.sh").write_text(script)
+            Path(d, "lib.sh").write_text("touch loaded; exit 0")
+            r = subprocess.run(["sh", "install.sh"], cwd=d, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("without sudo", r.stderr)
+            self.assertFalse(Path(d, "loaded").exists())
+
+
 class Templates(unittest.TestCase):
     def test_each_job_runs_and_logs_where_lib_installs(self):
         v = lib("TAILSCALED", "L_TAILSCALED", "P_TAILSCALED", "LLM_SBIN", "LLM_ETC", "LLM_LOGS", "L_WATCHDOG",

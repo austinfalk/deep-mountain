@@ -39,9 +39,8 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
    quit and remove. Before the Mac is on the tailnet it stops there.
 3. **Join the tailnet** with `sudo sh deep-mountain/serve/tailscale.sh`. It runs
    a root-owned copy of `tailscaled` as a system daemon, so the tailnet is up
-   at boot, and makes your account Tailscale's operator, so the model's
-   server needs no sudo to publish itself. The first time, it prints a login
-   URL. Approve the machine on the admin console's **Machines** page, and
+   at boot. It leaves existing operator permissions alone. The first time,
+   it prints a login URL. Approve the machine on the admin console's **Machines** page, and
    **disable key expiry** for it there. A `sudo brew services` tailscaled is
    replaced, and the tailnet drops while it restarts.
 4. [Prepare the packs](#prepare-the-packs) and build the engine as the
@@ -49,11 +48,15 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
 5. **Start the server** with `sh deep-mountain/serve/install.sh` in your
    login session. Press Enter for the default on a fresh install or select
    extras by number. On a Mac already connected to the tailnet, the first
-   install command can reach this step immediately.
+   install command can reach this step immediately. Wait for the local
+   model listing to return 401 without a key and 200 with it. The installer
+   prepares client files but leaves Tailscale routes alone.
 6. [Prepare access and harden](#harden) with
    `sudo sh deep-mountain/serve/harden.sh`. Review the separate
    [macOS application firewall](#macos-application-firewall) at the Mac.
-7. **Verify** as the serving user in the Mac's login session. Run
+7. **[Check or publish the HTTPS route](#publish-the-endpoint)** as an
+   administrator. Skip publication if the route is already correct.
+8. **Verify** as the serving user in the Mac's login session. Run
    `sh deep-mountain/serve/verify.sh` for routine checks. For a new install,
    also [test inference and verify the host](#verification) before
    [connecting clients](clients.md).
@@ -61,6 +64,33 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
 After upgrading Tailscale, rerun `sudo sh deep-mountain/serve/tailscale.sh`
 to refresh the daemon. Expect a brief disconnect. Recheck the daemon's
 firewall entry and verify HTTPS from a client after the replacement.
+
+## Publish the endpoint
+
+From a trusted administrator session on the Mac, inspect
+`tailscale serve status`. Keep an existing tailnet-only root proxy to
+the local server if it is the only route on the configured HTTPS port.
+Stop if Funnel is enabled or another service uses that port.
+
+For a new installation, confirm the local checks in step 5 passed and the
+port is free. With the default settings, run
+`tailscale serve --bg --https=443 8000`. For a custom `LLM_HTTPS_PORT`,
+replace 443 and check the corresponding tailnet grants. Review
+`tailscale serve status` again. [Background Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+persists across restarts.
+
+When changing ports, account for the old route. Only after confirming it
+belongs exclusively to this server, remove it with
+`tailscale serve --https=OLD_PORT off`, substituting its port number.
+Verification requires exactly one URL for this backend. Recheck access
+from an approved client before relying on the new URL.
+
+Earlier versions granted Tailscale operator access to the serving login.
+Review that grant separately on upgrades. Removing it alone cannot restrict
+a macOS administrator. [Tailscale 1.106.7](https://github.com/tailscale/tailscale/blob/v1.106.7/ipn/ipnauth/ipnauth.go#L184-L212)
+also grants administrators write access to the standalone daemon.
+Enforcing separate permissions requires a non-admin serving account
+without operator access. These steps do not migrate the running account.
 
 ## Verification
 
@@ -132,7 +162,10 @@ Secure or disable Screen Sharing and Remote Login before proceeding.
 Uninstall removes the firewall restrictions and SSH configuration that
 limit access to the tailnet and require SSH keys. Sharing can remain on.
 
-Then run `sudo sh deep-mountain/serve/uninstall.sh`. It lists what remains,
+Review `tailscale serve status` first. The administrator uninstall disables
+HTTPS ports whose root proxy targets the model server. Check for other
+services on those ports before running `sudo sh deep-mountain/serve/uninstall.sh`.
+It lists what remains,
 including the API key, packs, client files and `launch.json`.
 A reinstall reuses the saved selection. Use `--choose` to change it.
 
