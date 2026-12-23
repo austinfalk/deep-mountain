@@ -53,14 +53,73 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
 6. [Prepare access and harden](#harden) with
    `sudo sh deep-mountain/serve/harden.sh`. Review the separate
    [macOS application firewall](#macos-application-firewall) at the Mac.
-7. **Verify** with `sudo sh deep-mountain/serve/verify.sh` while logged in.
-   It checks the running plan, sandbox, recipe pins, endpoint and key,
-   asks each selected model a question and checks host security and power settings.
-   Resolve failures before [connecting clients](clients.md).
+7. **Verify** as the serving user in the Mac's login session. Run
+   `sh deep-mountain/serve/verify.sh` for routine checks. For a new install,
+   also [test inference and verify the host](#verification) before
+   [connecting clients](clients.md).
 
 After upgrading Tailscale, rerun `sudo sh deep-mountain/serve/tailscale.sh`
 to refresh the daemon. Expect a brief disconnect. Recheck the daemon's
 firewall entry and verify HTTPS from a client after the replacement.
+
+## Verification
+
+Run these commands from the model checkout. Use a trusted checkout and
+review its local `config.env`, which is shell code. The verifier refuses
+root before loading the shared library or configuration. The installation
+and hardening steps above still have their own privilege requirements.
+
+- `sh deep-mountain/serve/verify.sh` checks the installed plan and recipe
+  pins, running jobs, sandbox, listener, tailnet route, authentication and
+  model listing. It also checks the Tailscale daemon, FileVault status and
+  the battery watchdog when configured. It sends no model prompts.
+- `sh deep-mountain/serve/verify.sh --inference` runs the same checks
+  first. If they pass, it asks each selected model a follow-up question
+  and checks per-model buffer limits when switching. This can load
+  weights and affect other requests. The default model runs last.
+
+Use a dedicated HTTPS endpoint for this server. Before reading the key,
+the verifier requires a single tailnet-only root proxy to the local server,
+checks the listener and confirms the running job matches the installed plan.
+An extra path on that endpoint stops verification. Check
+`tailscale serve status` and review the routes before making changes.
+
+A zero exit status covers the requested checks only. Review any inconclusive
+network probes. Neither command verifies the host firewall or SSH policy.
+
+### Administrator checklist
+
+After setup, after network or security changes, and during release
+qualification, verify the host separately. Keep a local recovery path.
+Run the following read-only system commands directly in a trusted terminal.
+
+```sh
+/usr/bin/sudo /sbin/pfctl -s info
+/usr/bin/sudo /sbin/pfctl -a com.apple/250.llm-server -sr
+/usr/bin/sudo /usr/sbin/lsof -nP -iTCP:22,88,5900 -sTCP:LISTEN
+```
+
+1. Check that pf is enabled. Compare the loaded anchor with
+   [the rules](config/pf-screensharing.conf). For TCP and UDP ports 88
+   and 5900, the tailnet exceptions must precede the blocks.
+2. For each listening sharing port, check that a LAN connection fails
+   and a new connection from an authorized tailnet client succeeds.
+   Check the [application firewall](#macos-application-firewall) separately.
+3. Confirm Remote Login is off and port 22 has no listener if SSH is
+   unused. If SSH is enabled, use the command below with the login name
+   and source address substituted. Repeat for a LAN client and for each
+   tailnet address family. Confirm password and keyboard-interactive
+   authentication are disabled. Compare `denyusers` with the
+   [SSH policy](config/sshd-tailnet-only.conf). The LAN client must be
+   denied and the intended tailnet clients must be eligible for key login.
+
+```sh
+/usr/bin/sudo /usr/sbin/sshd -T -C 'user=LOGIN,host=verify,addr=SOURCE'
+```
+
+Treat missing output or a failed command as an unresolved check. An empty
+listener list can be expected when all three services are off. Confirm
+their state in System Settings.
 
 ## Before uninstalling
 
@@ -271,7 +330,7 @@ Place machine overrides in the model checkout’s local `config.env`.
 
 | Setting | Default | What it sets |
 |---|---|---|
-| `LLM_USER` | whoever ran `sudo` | The account that runs the server and owns its key |
+| `LLM_USER` | current user or original caller under `sudo` | The account that runs the server and owns its key |
 | `LLM_TAG` | empty: one of your devices | A tag, such as `tag:llm-server`, to join as a tagged device |
 | `LLM_DISABLE_SLEEP` | `no` | `yes` keeps a laptop serving with the lid shut |
 | `LLM_BATTERY_SHUTDOWN_PCT` | `15` | Where the watchdog shuts a laptop down |
@@ -298,6 +357,7 @@ Place machine overrides in the model checkout’s local `config.env`.
 
     python3 deep-mountain/serve/test_serve.py
     python3 deep-mountain/serve/test_service.py
+    python3 deep-mountain/serve/test_verify.py
 
 No root, and nothing on the machine changes. The battery watchdog runs with
 stubs in place of `pmset`, `logger` and `shutdown`. The server renders into a
