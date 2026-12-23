@@ -921,20 +921,27 @@ class Lib(unittest.TestCase):
                  'python3() { case $2 in stamp) echo "$STAMP" ;; '
                  'facts) printf "SERVE_COMMAND=%s\n" "\'/b/mlx-serve --model x\'" ;; esac; }; '
                  'ps() { printf "%s\n" "$RUNS"; }; '
-                 'http_code() { printf "%s" "$CODE"; }; key() { :; }; '
-                 'LLM_UID=501 MLX_SERVE_LABEL=l LLM_PORT=8000; '
+                 'lsof() { case " $* " in *" -a -p 42 "*) printf "p42\\nf1\\nn%s\\n" "$LISTENER" ;; esac; }; '
+                 'http_code() { if [ -n "$2" ]; then echo "$CODE"; else echo "$UNAUTH"; fi; }; '
+                 'key() { echo read >&2; echo fixture; }; '
+                 'LLM_UID=501 MLX_SERVE_LABEL=l LLM_PORT=8000 LLM_LISTENER=$EXPECTED; '
                  'server_current && echo current || echo stale')
         with tempfile.TemporaryDirectory() as d:
             started = Path(d) / "started"
             started.write_text("s1\n")
             ok = {"LOADED": "yes", "STAMP": "s1", "RUNS": "/b/mlx-serve --model x", "CODE": "200",
-                  "SERVE_STARTED": str(started)}
+                  "SERVE_STARTED": str(started), "UNAUTH": "401", "EXPECTED": f"{svc.HOST}:{svc.PORT}",
+                  "LISTENER": f"{svc.HOST}:{svc.PORT}"}
             for change, want in (({}, "current"), ({"LOADED": "no"}, "stale"), ({"STAMP": "s2"}, "stale"),
                                  ({"RUNS": "/b/mlx-serve --model old"}, "stale"), ({"CODE": "401"}, "stale"),
+                                 ({"UNAUTH": "200"}, "stale"), ({"LISTENER": ""}, "stale"),
+                                 ({"LISTENER": "*:8000"}, "stale"), ({"LISTENER": ok["LISTENER"] + "\nn*:9000"}, "stale"),
                                  ({"SERVE_STARTED": f"{d}/none"}, "stale")):
                 with self.subTest(change=change):
                     rc, out, err = self.sh(stubs, {**ok, **change})
                     self.assertEqual(out.strip(), want, err)
+                    if "LISTENER" in change or "UNAUTH" in change:
+                        self.assertNotIn("read", err)
 
     def test_log_since_boot_starts_at_the_last_start_line_whatever_the_version_is(self):
         """launchd appends to the log across restarts, so verify.sh reads this boot's [buffer-limits] lines from
@@ -953,6 +960,7 @@ class Lib(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         args, rest = out.split("\n", 1)
         self.assertTrue(args.startswith("args: -q "), "disable user curl settings before passing credentials")
+        self.assertIn("--noproxy *", args)
         self.assertNotIn("s3cret", args)
         self.assertIn('header = "Authorization: Bearer s3cret"', rest)
 

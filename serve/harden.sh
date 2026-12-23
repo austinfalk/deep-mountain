@@ -109,4 +109,4 @@ step "In the Tailscale admin console (cannot be checked from here)"
 info "- the policy from deep-mountain/serve/config/tailscale-policy.hujson is applied"
 info "- Device approval is on"
 
-printf "\nNext, as the serving user, then follow the host checklist in serve/README.md:\n    sh deep-mountain/serve/verify.sh\n"
+printf "\nNext, check or publish the route as an administrator (serve/README.md, step 7).\nThen verify as the serving user and follow the host checklist:\n    sh deep-mountain/serve/verify.sh\n"

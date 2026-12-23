@@ -757,7 +757,8 @@ def facts(home):
 
 def sh_paths(home):
     p = paths(home)
-    v = {"MLX_SERVE_LABEL": LABEL, "HEALTH_LABEL": HEALTH_LABEL, "LLM_PORT": str(PORT), "KEY_FILE": p["key_file"],
+    v = {"MLX_SERVE_LABEL": LABEL, "HEALTH_LABEL": HEALTH_LABEL, "LLM_PORT": str(PORT),
+         "LLM_LISTENER": f"{HOST}:{PORT}", "KEY_FILE": p["key_file"],
          "MLX_SERVE_PLIST": p["plist"], "HEALTH_PLIST": p["health_plist"], "MLX_SERVE_LOG": p["log"],
          "HEALTH_LOG": p["health_log"], "SERVED_DIR": p["served"], "MODEL_SETTINGS": p["settings"],
          "SERVE_STATE": p["state"], "LAUNCH_JSON": p["launch"], "HEALTH_SH": p["health_sh"],
