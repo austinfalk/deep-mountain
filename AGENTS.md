@@ -6,6 +6,7 @@ harness, the machine's setup in serve/ and the repo checks. One
 selected models from `serve/serve.json`, each from its own repo's recipe.
 Each model repo holds this repo as a git submodule at `deep-mountain/`.
 
+- Get explicit approval before merging a pull request or creating a release.
 - Never print or paste an API key or a Hugging Face token. Recipes never
   hold one: serve/ supplies the key at launch.
 - The repository is public. Keep usernames, home paths, email addresses,
