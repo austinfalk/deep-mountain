@@ -952,6 +952,7 @@ class Lib(unittest.TestCase):
         rc, out, err = self.sh('curl() { printf "args: %s\\n" "$*"; cat; }; curl_hdr "Authorization: Bearer s3cret" -s http://x/')
         self.assertEqual(rc, 0, err)
         args, rest = out.split("\n", 1)
+        self.assertTrue(args.startswith("args: -q "), "disable user curl settings before passing credentials")
         self.assertNotIn("s3cret", args)
         self.assertIn('header = "Authorization: Bearer s3cret"', rest)
 

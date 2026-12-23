@@ -32,7 +32,7 @@ if [ -z "${LLM_REPO:-}" ]; then
 	LLM_REPO=$(cd "$SERVE/../.." && pwd)
 	{ [ "$(cd "$LLM_REPO/deep-mountain/serve" 2>/dev/null && pwd)" = "$SERVE" ] \
 		&& grep -Eq '^[[:space:]]*path[[:space:]]*=[[:space:]]*deep-mountain[[:space:]]*$' "$LLM_REPO/.gitmodules" 2>/dev/null; } \
-		|| die "no model repo: run serve/ from a model repo that holds deep-mountain as a submodule, as sudo sh deep-mountain/serve/$(basename "$0")"
+		|| die "no model repo: run serve/ from a model repo that holds deep-mountain as a submodule (see serve/README.md)"
 fi
 
 # --- PATH -------------------------------------------------------------------
@@ -83,7 +83,7 @@ need_root() { [ "$(id -u)" = 0 ] || die "run with sudo: sudo sh $0"; }
 need_user() { [ "$(id -u)" != 0 ] || die "run as your normal user, without sudo"; }
 
 check_user() {
-	[ "$LLM_USER" != root ] || die "LLM_USER resolved to root. Run via sudo from your own account, or set LLM_USER in config.env."
+	[ "$LLM_USER" != root ] || die "LLM_USER resolved to root. Set LLM_USER to the serving account in config.env."
 	[ -n "$LLM_HOME" ] && [ -d "$LLM_HOME" ] || die "no home directory found for user '$LLM_USER'"
 }
 
@@ -174,14 +174,14 @@ key() { head -1 "$KEY_FILE" 2>/dev/null; }
 # curl_hdr HEADER CURL-ARGS...
 curl_hdr() {
 	_h=$1; shift
-	printf 'header = "%s"\n' "$_h" | curl -K - "$@"
+	printf 'header = "%s"\n' "$_h" | curl -q -K - "$@"
 }
 # http_code URL [KEY]
 http_code() {
 	if [ -n "${2:-}" ]; then
 		curl_hdr "Authorization: Bearer $2" -s -o /dev/null -m 20 -w '%{http_code}' "$1"
 	else
-		curl -s -o /dev/null -m 20 -w '%{http_code}' "$1"
+		curl -q -s -o /dev/null -m 20 -w '%{http_code}' "$1"
 	fi
 }
 

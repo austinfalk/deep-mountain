@@ -177,7 +177,7 @@ eval "$facts"
 printf '\nEndpoint: %s/v1\nModels:   %s (default %s)\nKey:      %s\nClients:  %s (deep-mountain/serve/clients.md)\n\nNext:\n' \
 	"$EP" "$SERVE_IDS" "$SERVE_DEFAULT" "$KEY_FILE" "$CLIENTS_DIR"
 if [ -f "$SSHD_DROPIN" ] || launchctl print "system/$L_PF" >/dev/null 2>&1; then
-	printf '    sudo sh deep-mountain/serve/verify.sh\n'
+	printf '    sh deep-mountain/serve/verify.sh\n'
 else
 	printf '    sudo sh deep-mountain/serve/harden.sh\n'
 fi

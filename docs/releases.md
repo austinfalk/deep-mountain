@@ -20,8 +20,12 @@ release. The strict `--installed` check reports omitted routes as differences.
 3. Follow the installation and host checks at the tagged revision from
    the machine's model checkout. If the tag supports selection, run
    `sh deep-mountain/serve/install.sh --all` on both fresh installs and
-   upgrades. Earlier installers serve the entire catalog automatically. Run
-   `sudo sh deep-mountain/serve/verify.sh` while logged in.
+   upgrades. Earlier installers serve the entire catalog automatically.
+   With the current verifier, run
+   `sh deep-mountain/serve/verify.sh --inference` as the serving user,
+   then complete the [administrator checklist](../serve/README.md#administrator-checklist).
+   Older tags may lack this flag and require elevated verification.
+   Review the tagged instructions and code before using those versions.
 4. From the tagged Deep Mountain directory run
    `python3 scripts/check-release.py --installed`. Inspect every skipped
    comparison. Refresh [client settings](../serve/clients.md) and test
