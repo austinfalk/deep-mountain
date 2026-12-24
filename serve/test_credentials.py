@@ -105,6 +105,39 @@ class Credentials(LaunchFixture):
         self.launch()
 
 
+TABLE = """Active Internet connections (including servers)
+Proto Recv-Q Send-Q Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat process:pid state options gencnt flags flags1 usecnt rtncnt fltrs
+"""
+
+
+def socket_row(pid=123, port=svc.PORT, host=svc.HOST, proto="tcp4", state="LISTEN"):
+    peer = f"{host}.43210" if state == "ESTABLISHED" else "*.*"
+    return f"{proto} 0 0 {host}.{port} {peer} {state} 0 0 1024 1024 fixture process:{pid} 0 0 0 0 0 1 0 0\n"
+
+
+class SocketEvidence(unittest.TestCase):
+    def test_exact_pid_and_unique_port(self):
+        good = socket_row()
+        other = socket_row(pid=1123, port=svc.PORT + 1)
+        self.assertTrue(client.sole_listener(TABLE + good + other + socket_row(state="ESTABLISHED"), "123", svc.PORT))
+        for bad in (good, socket_row(pid=1123), socket_row(port=svc.PORT + 1),
+                    socket_row(host="*", pid=456), socket_row(proto="tcp6", host="*", pid=789),
+                    socket_row(host="*", pid=456).replace("*.", "*:", 1), socket_row(pid=456, state="LISTENING"),
+                    socket_row(pid=456, port=65536), socket_row(pid=456, state="UNKNOWN"),
+                    socket_row(pid="?"), socket_row(pid=0), "tcp4 0 0 truncated\n"):
+            with self.subTest(row=bad):
+                self.assertFalse(client.sole_listener(TABLE + good + bad, "123", svc.PORT))
+
+    def test_incomplete_or_unexpected_evidence(self):
+        for bad in ("", TABLE, "unknown header\n" + socket_row(), TABLE + socket_row(pid=1123),
+                    TABLE + socket_row(host="*"), TABLE + socket_row(proto="tcp6"),
+                    TABLE + socket_row(state="ESTABLISHED"), TABLE.replace("process:pid", "pid") + socket_row()):
+            self.assertFalse(client.sole_listener(bad, "123", svc.PORT))
+        result = SimpleNamespace(stdout=TABLE + socket_row(), stderr="partial report")
+        with patch.object(client.subprocess, "run", return_value=result), self.assertRaises(svc.Problems):
+            client.read("/usr/sbin/netstat", "-anv", "-p", "tcp")
+
+
 class Client(LaunchFixture):
     def setUp(self):
         super().setUp()
@@ -120,7 +153,8 @@ class Client(LaunchFixture):
         self.calls = []
         self.pid = 123
         self.restart = False
-        self.sockets = f"n{svc.HOST}:{svc.PORT}"
+        self.sockets = TABLE + socket_row()
+        self.competitor = False
         self.health = b'{"status":"ok"}'
         self.auth = 401
         self.listed = json.dumps({"data": [{"id": i, "context_length": 4096} for i in ("first", "other")]}).encode()
@@ -130,7 +164,8 @@ class Client(LaunchFixture):
             return f"pid = {self.pid}"
         if command == "/bin/ps":
             return "502" if "uid=" in args else " ".join(self.spec["argv"])
-        if command == "/usr/sbin/lsof":
+        if command == "/usr/sbin/netstat":
+            self.assertEqual(args, ("-anv", "-p", "tcp"))
             return self.sockets
         if command == "tailscale":
             if args[0] == "status":
@@ -153,6 +188,9 @@ class Client(LaunchFixture):
         def connect():
             if self.restart:
                 self.pid += 1
+                self.sockets = TABLE + socket_row(pid=self.pid)
+            if self.competitor:
+                self.sockets += socket_row(pid=456, host="*")
         return SimpleNamespace(request=request, getresponse=response, connect=connect, close=lambda: None)
 
     def run_client(self, mode, *, may_read=True):
@@ -200,6 +238,14 @@ class Client(LaunchFixture):
         self.restart = True
         self.assertEqual(self.run_client("https", may_read=False), 1)
 
+    def test_listener_conflict_after_connect_stops_before_key_access(self):
+        self.competitor = True
+        for mode in ("local", "https"):
+            self.sockets = TABLE + socket_row()
+            self.calls.clear()
+            self.assertEqual(self.run_client(mode, may_read=False), 1)
+            self.assertEqual(len(self.calls), 4)
+
     def test_probes_fail_closed_and_bad_responses_stay_private(self):
         self.auth = 302
         self.assertEqual(self.run_client("local", may_read=False), 1)
@@ -215,7 +261,7 @@ class Client(LaunchFixture):
     def test_trial_refuses_https_and_default_client_key(self):
         self.spec["port"] = 18181
         self.spec["argv"][self.spec["argv"].index("--port") + 1] = "18181"
-        self.sockets = f"n{svc.HOST}:18181"
+        self.sockets = TABLE + socket_row(port=18181)
         self.assertEqual(self.run_client("https", may_read=False), 1)
         with patch.object(svc, "CLIENT_KEY", str(self.key)):
             self.assertEqual(self.run_client("local", may_read=False), 1)
