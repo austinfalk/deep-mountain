@@ -142,15 +142,18 @@ including whitespace, with one nonempty bearer token. Never put the
 credential in shell arguments, environment variables, job definitions
 or logs. Check that process listings and logs stay clear during qualification.
 
-For a trial, append `--port "$TRIAL_PORT" --model "$MODEL_ID"` to
-`file-launch` and provision a fresh throwaway credential privately for
-both sides. Trial ports reject the default key path and support only
+For a [restricted trial](#prepare-a-restricted-trial), use its reviewed
+`client.json` as the specification. When checking the command separately
+with `file-launch`, append `--port "$TRIAL_PORT"` for either trial mode.
+Add `--model "$MODEL_ID"` only for a single-model trial. Provision a fresh
+throwaway credential privately for both sides. Trial ports reject the
+default key path and support only
 local checks. They cannot detect a copy of a production key at a different
 path. Keep the original personal key intact for clients and rollback.
 Copying it to the service for cutover requires separate approval.
 
-From an ordinary client login on the serving Mac, check each path
-independently against the reviewed specification.
+From an ordinary client login on the serving Mac, run the local check.
+Check HTTPS separately for a production service only.
 
     time sh deep-mountain/serve/verify.sh --client local "$SPEC" "$CLIENT_KEY_FILE"
     time sh deep-mountain/serve/verify.sh --client https "$SPEC" "$CLIENT_KEY_FILE"
@@ -331,7 +334,9 @@ with sudo to create a protected release.
 
 ## Prepare a restricted trial
 
-This opt-in path prepares a temporary system job for **one model**. The
+This opt-in path prepares a temporary system job for **one model** by default.
+An explicit second mode prepares **the full installed selection** for testing
+model switches. Both modes use one engine, one gate and one trial port. The
 login installer, health job, model selection and client routes stay in
 place. Neither command registers or starts a job. Keep the trial files
 private and outside the checkout. Do not run checkout code as root.
@@ -349,6 +354,25 @@ python3 deep-mountain/serve/trial.py prepare --account "$TRIAL_ACCOUNT" \
   --manifest "$scratch/review.json" --tag first --launcher "$scratch/trial-exec" \
   --out "$scratch/candidate"
 ```
+
+To test switching after checking the individual models, generate a separate
+manifest with `layout.py --hash` and no `--model` arguments. Review it before
+continuing. The selection must include the catalog default and at least one
+other installed model. Check the space needed for the complete release.
+
+```sh
+python3 deep-mountain/serve/trial.py prepare --installed-selection \
+  --account "$TRIAL_ACCOUNT" --manifest "$scratch/all-reviewed.json" \
+  --tag shared --launcher "$scratch/trial-exec" --out "$scratch/shared"
+```
+
+The shared job uses the catalog default and scans its own served directory.
+Check every per-model settings entry and the combined recipe flags. Use
+`trials/shared/` in the procedure below and a fresh disposable credential.
+Keep each earlier trial disabled. In the live check, confirm the full catalog,
+request each model by ID, verify which model answered and switch back to
+the default last. Wait for readiness after each switch. Passing separate
+single-model trials alone does not establish switching or memory behavior.
 
 Review `trial.json` against the pinned recipe, catalog, release contents
 and independently checked launcher. The record includes the expected
@@ -378,6 +402,12 @@ file operations guide](https://developer.apple.com/library/archive/documentation
   `secrets/trial-key` owned by the serving account, mode 0600. Follow the
   [file credential rules](#file-credentials-for-a-separate-system-job).
   Leave the `enabled` marker absent during verification.
+
+Check backup coverage for the release and disposable secrets separately
+before writing either. Use an account that can inspect the protected paths.
+Keep configuration and recovery records backed up. If you exclude a
+reproducible release, retain its reviewed manifest and verified sources.
+Generate a fresh trial credential after a restore.
 
 Run the following from a trusted read-only copy of the verification
 tools under the **serving identity**, in a clean environment. Supply the

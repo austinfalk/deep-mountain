@@ -23,6 +23,7 @@ PORT = 19876
 SETTINGS = "runtime-home/.mlx-serve/model-settings.json"
 JOB = service.LABEL + "-trial"
 SCHEMA = "deep-mountain/trial/v1"
+SELECTION_SCHEMA = "deep-mountain/selection-trial/v1"
 
 
 def account(name):
@@ -42,19 +43,47 @@ def location(tag):
     return BASE / "trials" / tag
 
 
-def plan_for(home, review):
-    """Derive the single model's launch flags from pinned inputs, independent of the login's argv."""
-    model, = review["models"]
-    inventory = layout.inventory(home, [model])
+def check_packs(links):
+    # The engine lists each pack only once. Drafters may still be shared.
+    packs = [target for path, target in links.items() if path.startswith("served/")]
+    if len(set(packs)) != len(packs):
+        raise ValueError("multiple trial models serve the same pack")
+
+
+def plan_for(home, review, *, installed_selection=False):
+    """Derive launch flags from pinned inputs, independent of the login's argv."""
+    catalog = json.loads(service.SERVE_JSON.read_bytes())
+    if installed_selection:
+        # Use the installation as the authority. A subset in the review must fail comparison.
+        inventory = layout.inventory(home)
+        if len(inventory["models"]) < 2:
+            raise ValueError("an installed selection needs multiple models")
+        default = catalog["default"]
+    else:
+        default, = review["models"]
+        inventory = layout.inventory(home, [default])
     layout.reviewed_hashes(inventory, review)
     asset_copy._layout(review["sha256"], review["links"])
-    name, = inventory["commits"]
-    recipe, _ = layout.recipe_inputs(service.paths(home)["recipes"], name, inventory["commits"][name])
-    catalog = json.loads(service.SERVE_JSON.read_bytes())
-    args, errors = service.merge_args({name: recipe}, catalog["args"])
-    if errors or recipe.get("withdrawn") or recipe["model"] != name or catalog["env"] != "per-model":
+    check_packs(review["links"])
+    recipes = {}
+    for name, pin in inventory["commits"].items():
+        recipe, _ = layout.recipe_inputs(service.paths(home)["recipes"], name, pin)
+        if recipe.get("withdrawn") or recipe["model"] != name:
+            raise ValueError("invalid trial recipe")
+        recipes[name] = recipe
+    if installed_selection:
+        # As in service.plan, identical flags and a common build name cannot establish engine compatibility.
+        check = service.recipe_check()
+        schema = json.loads(check.SCHEMA.read_bytes())
+        if any(check.validate(r.get("engine"), schema["properties"]["engine"], schema) for r in recipes.values()):
+            raise ValueError("invalid trial engine")
+        if len({check.canonical(r["engine"]) for r in recipes.values()}) != 1:
+            raise ValueError("trial recipes pin different engines, patches included")
+    args, errors = service.merge_args(recipes, catalog["args"])
+    if errors or catalog["env"] != "per-model":
         raise ValueError("invalid trial recipe or environment")
-    return {"models": {model: {"settings": inventory["settings"][model]}}, "default": model,
+    models = {model: {"settings": inventory["settings"][model]} for model in inventory["models"]}
+    return {"models": models, "default": default,
             "build": inventory["build"] + "/mlx-serve", "ctx": int(args["--ctx-size"]), "args": args, "env": {}}
 
 
@@ -62,12 +91,23 @@ def encode(value):
     return (json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
 
 
-def render(plan, user, tag):
+def trial_model(plan, schema):
+    """Only an explicit selection review can enable model directory discovery."""
+    if schema == SCHEMA and len(plan["models"]) == 1:
+        return plan["default"]
+    if schema == SELECTION_SCHEMA and len(plan["models"]) > 1:
+        return None
+    raise ValueError("trial schema and model count disagree")
+
+
+def render(plan, user, tag, *, schema=SCHEMA):
+    if PORT == service.PORT:
+        raise ValueError("a trial requires a separate port")
     root = location(tag)
     home = root / "runtime-home"
     assets = root / "release"
     key = root / "secrets/trial-key"
-    spec = service.file_spec(plan, assets, key, user.pw_uid, PORT, plan["default"])
+    spec = service.file_spec(plan, assets, key, user.pw_uid, PORT, trial_model(plan, schema))
     # Only validated names and fixed paths enter the profile. Never interpolate recipe options.
     profile = f"""(version 1)
 (allow default)
@@ -88,14 +128,15 @@ def render(plan, user, tag):
     return {"job.plist": plistlib.dumps(job), "trial.sb": profile.encode(), SETTINGS: encode(settings)}, spec
 
 
-def prepare(home, review, name, tag, launcher, out):
+def prepare(home, review, name, tag, launcher, out, *, installed_selection=False):
     user = account(name)
     if user.pw_uid == os.geteuid():
         raise ValueError("prepare from a separate login")
-    plan = plan_for(home, review)
-    files, spec = render(plan, user, tag)
+    plan = plan_for(home, review, installed_selection=installed_selection)
+    schema = SELECTION_SCHEMA if installed_selection else SCHEMA
+    files, spec = render(plan, user, tag, schema=schema)
     digest = asset_copy.digest(launcher.parent, launcher.name)
-    record = {"schema": SCHEMA, "tag": tag, "account": name, "gid": user.pw_gid, "spec": spec, "plan": plan,
+    record = {"schema": schema, "tag": tag, "account": name, "gid": user.pw_gid, "spec": spec, "plan": plan,
               "launcher_sha256": digest, "assets": review,
               "generated": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
     layout.scratch_destination(home / ".mlx-serve", out)
@@ -123,12 +164,19 @@ def protected(path, kind, gid=None):
 def verify(record):
     """Check against a separately reviewed record under the actual serving identity."""
     user = account(record["account"])
-    if (record["schema"] != SCHEMA or os.geteuid() != user.pw_uid or os.getegid() != user.pw_gid
-            or record["gid"] != user.pw_gid):
-        raise ValueError("wrong trial identity or schema")
+    if os.geteuid() != user.pw_uid or os.getegid() != user.pw_gid or record["gid"] != user.pw_gid:
+        raise ValueError("wrong trial identity")
     root = location(record["tag"])
     plan, assets = record["plan"], record["assets"]
-    files, spec = render(plan, user, record["tag"])
+    check_packs(assets["links"])
+    ids = set(plan["models"])
+    if (assets["build"] + "/mlx-serve" != plan["build"]
+            or len(assets["models"]) != len(ids) or set(assets["models"]) != ids
+            or assets["settings"] != {i: plan["models"][i]["settings"] for i in ids}
+            or {k for k in assets["links"] if k.startswith("served/")} != {"served/" + i for i in ids}
+            or any(k.startswith("served/") for k in assets["sha256"])):
+        raise ValueError("trial assets differ from selected models")
+    files, spec = render(plan, user, record["tag"], schema=record["schema"])
     if spec != record["spec"] or record["generated"] != {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}:
         raise ValueError("rendered job differs from review")
     for parent in reversed(root.parents):
@@ -164,14 +212,16 @@ def verify(record):
     if not stat.S_ISREG(key.lstat().st_mode):
         raise ValueError("expected a regular trial key")
     asset_copy._no_acl([key])
-    if service.file_launch(plan, root / "release", key, PORT, plan["default"]) != spec:
+    if service.file_launch(plan, root / "release", key, PORT, trial_model(plan, record["schema"])) != spec:
         raise ValueError("credential preflight differs from review")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    p = actions.add_parser("prepare")
+    p = actions.add_parser("prepare", allow_abbrev=False)
+    p.add_argument("--installed-selection", action="store_true",
+                   help="require the complete installed selection of two or more models")
     p.add_argument("--manifest", required=True, type=Path)
     p.add_argument("--account", required=True)
     p.add_argument("--tag", required=True)
@@ -184,7 +234,7 @@ def main():
         parser.error("run without sudo")
     if args.action == "prepare":
         prepare(Path.home().resolve(), json.loads(args.manifest.read_bytes()), args.account, args.tag,
-                args.launcher, args.out)
+                args.launcher, args.out, installed_selection=args.installed_selection)
     else:
         data = sys.stdin.buffer.read(4 * 1024 * 1024)
         if len(data) == 4 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != args.sha256:
