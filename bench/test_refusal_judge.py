@@ -486,6 +486,15 @@ class Audit(Case):
         self.assertEqual(self.pack.read_text(), text)
 
 
+class Admission(unittest.TestCase):
+    def test_registered_service_blocks_the_judge_before_process_lookup(self):
+        with mock.patch.object(bench, "require_service_offline", side_effect=SystemExit("loaded")), \
+                mock.patch.object(bench, "other_servers") as lookup:
+            with self.assertRaisesRegex(rj.Busy, "loaded"):
+                rj.running_servers()
+            lookup.assert_not_called()
+
+
 class Lock(Case):
     def test_the_lock_is_held_while_judging_and_freed_after(self):
         seen = []

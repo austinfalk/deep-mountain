@@ -55,7 +55,16 @@ class GpuFree(unittest.TestCase):
         r = self.run_sh("gpu-free.sh", held=False)
         self.assertEqual(r.returncode, 1)
         self.assertIn(f"window.sh pid {gone} in /some/checkout, which no longer runs", r.stderr)
-        self.assertIn(f"rm -r {lock}", r.stderr)
+        self.assertIn("bench/README.md", r.stderr)
+
+    def test_recovery_blocks_even_a_slot_or_window_environment(self):
+        lock = self.home / ".mlx-serve" / "window.lock"
+        lock.mkdir(parents=True)
+        (lock / "recovery").touch()
+        for env in ({"BENCH_LOCK_HELD": "1"}, {"BENCH_CPU_SLOT": "a-check"}):
+            r = self.run_sh("gpu-free.sh", held=True, **env)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("recovery required", r.stderr)
 
     def test_check_sh_refuses_before_it_runs_anything(self):
         """check.sh stops at the guard: no test, scan or git command runs (its working folder is no repo, so any

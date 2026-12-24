@@ -87,8 +87,8 @@ sh deep-mountain/bench/window.sh --detach kv4-trial "$ctrl" "$candidate" "$ctrl"
 tail -f "$out/logs/window-kv4-trial.log"
 ```
 
-Wait for `WINDOW_DONE`, then for production health if the window stopped
-it, and for the lock to clear. On failure, follow [recovery](#a-window).
+Wait for `WINDOW_DONE`. It appears only after successful steps, cleanup and
+lock release. On failure, follow [recovery](#a-window).
 Stop following the log with Ctrl-C. Inspect the ledger and **replace the
 example row numbers** with the clean control and candidate rows you verified.
 
@@ -108,7 +108,15 @@ a [verdict](#the-keep-rule).
 `~/.mlx-serve/window.lock`, stops the loaded production LaunchAgent, waits
 for mlx-serve to exit and runs steps in order. A failure skips later steps.
 Cleanup stops the bench server and restores production if the window stopped
-it. `--keep-down` leaves production offline and prints the restart command.
+it. The window checks the login job's identity and sole listener on both
+sides of a healthy response. `--keep-down` leaves production offline and
+prints the restart command. A job absent at the start stays absent.
+
+On macOS, a registered system service or trial blocks a window even between
+restarts. Only the login service can be stopped by a window. Direct GPU
+starts and the refusal judge require all three jobs to be unloaded. These
+checks and the lock in the login's home cannot coordinate separate users
+starting jobs concurrently.
 
 - Use clean, persistent checkouts. Both commits must be reachable from
   origin branches. A differing submodule revision counts as a change.
@@ -125,16 +133,29 @@ it. `--keep-down` leaves production offline and prints the restart command.
 
 **Recovery.** Interrupt a foreground window with Ctrl-C. For a detached job
 use `launchctl bootout gui/$(id -u)/com.llmserver.bench-window-SERIES`
-with the actual series and allow cleanup to finish. After a hard kill,
-inspect the lock's `window` file. Confirm the owner has exited and no other
-job is active before running `bench.py stop` from its model checkout and
-clearing a stale lock. If production was previously loaded and remains down,
-restore it and check health.
+with the actual series and allow cleanup to finish. An uncertain stop,
+failed restore or hard kill can leave the lock in place.
 
-```sh
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.llmserver.mlx-serve.plist"
-curl -fsS http://127.0.0.1:8000/health
-```
+1. Inspect `window` and any `recovery` file inside the lock, plus the window
+   log. Confirm the owner has exited. Check the login and system jobs with
+   `launchctl print` and inspect any surviving mlx-serve processes. An
+   inspection error leaves ownership unresolved.
+2. If the bench server needs stopping, run
+   `python3 deep-mountain/bench/bench.py stop` from the recorded checkout
+   with the original results home. Inspect incomplete `server.pid` and
+   `server.pid.pending` records manually. Never signal an unverified PID.
+3. Keep the lock until the bench server is gone and the intended production
+   state is confirmed. If the window stopped production and no service is
+   loaded, use the following bootstrap unless you chose `--keep-down`.
+   For an already loaded job, run only the readiness check.
+
+   ```sh
+   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.llmserver.mlx-serve.plist"
+   /usr/bin/python3 -I deep-mountain/serve/health.py --ready
+   ```
+
+4. After recovery, remove only the verified stale markers and use `rmdir`
+   on the empty lock directory. Investigate any unexpected files first.
 
 ## What it measures
 

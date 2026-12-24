@@ -3,6 +3,7 @@
 import http.client, json, os, re, subprocess, sys
 from pathlib import Path
 
+from health import sole_listener
 from service import HOST, LABEL, PORT, Problems, check_trial_key, listed, private_key
 
 
@@ -12,35 +13,6 @@ def read(*cmd):
     if cmd[0] == "/usr/sbin/netstat" and result.stderr:
         raise Problems("cannot verify the listener from an incomplete TCP report")
     return result.stdout
-
-
-def sole_listener(table, pid, port):
-    """Darwin netstat exposes the owning PID across accounts. Require one unambiguous row."""
-    lines = table.splitlines()
-    header = ("Proto Recv-Q Send-Q Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat "
-              "process:pid state options gencnt flags flags1 usecnt rtncnt fltrs")
-    if len(lines) < 3 or lines[1].split() != header.split():
-        return False
-    found = False
-    for line in lines[2:]:
-        row = line.split()
-        if len(row) < 19 or row[0] not in ("tcp4", "tcp6", "tcp46"):
-            return False
-        if row[5] != "LISTEN":
-            if row[4] == "*.*" or row[5].startswith("LISTEN"):
-                return False
-            continue
-        # A process name can contain spaces. The eight columns after process:pid are fixed.
-        owner = re.fullmatch(r".+:([1-9][0-9]*)", row[-9])
-        local = re.fullmatch(r".+\.([1-9][0-9]{0,4})", row[3])
-        if not owner or not local or int(local[1]) > 65535 or row[4] != "*.*":
-            return False
-        if owner[1] != pid and int(local[1]) != port:
-            continue
-        if found or owner[1] != pid or row[0] != "tcp4" or row[3] != f"{HOST}.{port}":
-            return False
-        found = True
-    return found
 
 
 def listener(spec):

@@ -34,15 +34,8 @@
 #
 # --detach refuses while the lock is held or the window's launchd job
 # (com.llmserver.bench-window-SERIES, SERIES the recipe's bench.series) still
-# runs, so it never boots out a running window. Stopped (INT, TERM or
-# launchctl bootout), a window kills its step, stops the step's server, starts
-# production again if it stopped it, and frees the lock; the job gets 240 s
-# for that before launchd kills it. A window killed hard (KILL) keeps the
-# lock, and its step server may still run: once its pid in
-# ~/.mlx-serve/window.lock/window is gone, run
-# python3 deep-mountain/bench/bench.py stop in its checkout, rm -r
-# ~/.mlx-serve/window.lock, and start production with
-# launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.llmserver.mlx-serve.plist
+# runs. A failed shutdown or unverified restore keeps the lock for inspection.
+# See bench/README.md for recovery. Only a completed cleanup can print WINDOW_DONE.
 caller=$(pwd)
 H=$(cd "$(dirname "$0")" && pwd) || exit 1
 # shellcheck source=bench/lib.sh
@@ -153,16 +146,25 @@ if [ $detach = yes ]; then
 	J=gui/$(id -u)/$L
 	# Booting out a running window would leave its step server and the lock
 	# behind; a finished one stays loaded and is booted out to load anew.
-	if launchctl print "$J" 2>/dev/null | grep -Eq '^[[:space:]]*state = running'; then
-		echo "window $name not started: $L still runs a window; its log is in $out/logs"
-		exit 1
-	fi
+	job=$(launchctl print "$J" 2>/dev/null)
+	case $? in
+	0)
+		if ! echo "$job" | grep -Eq '^[[:space:]]*state = not running$'; then
+			echo "window $name not started: $L still runs a window or has unknown state; see $out/logs"
+			exit 1
+		fi
+		;;
+	113) job= ;;
+	*) echo "cannot inspect $J"; exit 1 ;;
+	esac
 	if [ -d "$LOCK" ]; then
 		echo "window $name not started: another GPU job holds $LOCK: $(held_by)"
 		exit 1
 	fi
-	launchctl bootout "$J" 2>/dev/null
-	sleep 1
+	if [ -n "$job" ]; then
+		launchctl bootout "$J" || exit 1
+		sleep 1
+	fi
 	{
 		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
 		printf '<plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array>' "$L"
@@ -194,7 +196,7 @@ mkdir "$LOCK" 2>/dev/null || {
 }
 # Who holds the lock, for bench.py stop run outside this window: it refuses
 # while this pid lives.
-printf '%s\n%s\n' $$ "$R" >"$LOCK/window"
+printf '%s\n%s\n' $$ "$R" >"$LOCK/window" || exit 1
 export BENCH_LOCK_HELD=1 # bench.py's servers run under this window's lock
 export BENCH_WINDOW="$name" # each row records the window it ran in, so noise can count windows
 
@@ -202,72 +204,130 @@ export BENCH_WINDOW="$name" # each row records the window it ran in, so noise ca
 D=gui/$(id -u)
 L=com.llmserver.mlx-serve
 P=$HOME/Library/LaunchAgents/$L.plist
-stopped=no # yes once this window boots production out: then it, and only it, starts production again
-start_production() {
-	if launchctl bootstrap "$D" "$P" 2>/dev/null || {
-		sleep 3
-		launchctl bootstrap "$D" "$P"
-	}; then
-		n=0
-		until curl -fsS -o /dev/null -m 5 http://127.0.0.1:8000/health; do
-			if [ $n -ge 120 ]; then
-				echo "$(date +%T) production started, but http://127.0.0.1:8000/health did not answer within 120 s: read its log"
-				return
+# Only launchctl's service-not-found status establishes absence. A loaded
+# service can relaunch even while it has no PID.
+job_state() {
+	launchctl print "$1" >/dev/null 2>&1
+	case $? in
+	0) echo loaded ;;
+	113) echo absent ;;
+	*) echo "cannot inspect $1" >&2; return 1 ;;
+	esac
+}
+system_offline() {
+	for service in "system/$L" "system/$L-trial"; do
+		if [ "$(job_state "$service")" != absent ]; then
+			echo "cannot confirm $service is unloaded; this window only manages the login service"
+			return 1
+		fi
+	done
+}
+offline() {
+	system_offline && [ "$(job_state "$D/$L")" = absent ]
+}
+# Allow a grace period after bootout. Before restoration any survivor blocks.
+no_server() {
+	tries=$1
+	while :; do
+		pids=$(pgrep -x mlx-serve 2>&1)
+		case $? in
+		1) [ -z "$pids" ] && return 0; break ;;
+		0)
+			if [ "$tries" -eq 0 ]; then
+				echo "mlx-serve still runs as pid $pids"
+				return 1
 			fi
 			sleep 1
-			n=$((n + 1))
-		done
-		echo "$(date +%T) production restored, health after ${n}s"
-	else
-		echo "$(date +%T) production did not start again: run launchctl bootstrap $D $P"
+			tries=$((tries - 1))
+			;;
+		*) break ;;
+		esac
+	done
+	echo "cannot inspect mlx-serve processes"
+	return 1
+}
+start_production() {
+	launchctl bootstrap "$D" "$P" || return 1
+	start=$(date +%s)
+	n=0
+	while [ "$n" -le 120 ] && [ "$(($(date +%s) - start))" -le 120 ]; do
+		if /usr/bin/python3 -I "$H/../serve/health.py" --ready; then
+			system_offline || return 1
+			echo "$(date +%T) production restored, health verified"
+			return 0
+		fi
+		sleep 1
+		n=$((n + 1))
+	done
+	echo "production health and listener could not be verified"
+	return 1
+}
+phase=initial
+stopped=no
+step=
+cleanup() {
+	case $phase in
+	initial) return 0 ;; # refused before trying to change anything
+	changing|uncertain) return 1 ;; # bootout or process inspection unresolved
+	active) python3 "$H/bench.py" stop || return 1 ;;
+	esac
+	no_server 0 && offline || return 1
+	if [ "$stopped" = yes ]; then
+		if [ "$keep_down" = yes ]; then
+			echo "$(date +%T) production left down (--keep-down): start it with launchctl bootstrap $D $P"
+		else
+			start_production || return 1
+		fi
 	fi
 }
-step=
 release() {
-	trap '' INT TERM HUP # finish: an interrupted release would leave a server running, production down or the lock held
+	status=$1
+	trap - EXIT
+	trap '' INT TERM HUP
 	if [ -n "$step" ]; then
 		kill "$step" 2>/dev/null
 		wait "$step"
 	fi
-	python3 "$H/bench.py" stop
-	if [ $stopped = no ]; then
-		: # production was not loaded when the window began: left as it was
-	elif [ $keep_down = yes ]; then
-		echo "$(date +%T) production left down (--keep-down): start it with launchctl bootstrap $D $P"
-	else
-		start_production
+	if ! cleanup; then
+		echo "recovery required: phase=$phase stopped=$stopped keep_down=$keep_down" | tee "$LOCK/recovery" >&2
+		echo "retaining $LOCK; inspect the service and bench server before clearing it (bench/README.md)" >&2
+		exit 1
 	fi
-	rm -f "$LOCK/window"
-	rmdir "$LOCK" # last, so no queued job starts beside this window's server or production's load
+	rm -f "$LOCK/window" && rmdir "$LOCK" || exit 1
+	if [ "$status" -eq 0 ]; then
+		echo "$(date +%T) WINDOW_DONE $name"
+	fi
+	exit "$status"
 }
-trap release EXIT
+trap 'release "$?"' EXIT
 trap 'exit 1' INT TERM HUP
 
-if launchctl print "$D/$L" >/dev/null 2>&1; then
-	stopped=yes
-	launchctl bootout "$D/$L" 2>/dev/null
+system_offline || exit 1
+login=$(job_state "$D/$L") || exit 1
+if [ "$login" = loaded ]; then
+	phase=changing
+	launchctl bootout "$D/$L" || exit 1
 	n=0
-	while launchctl print "$D/$L" >/dev/null 2>&1 && [ $n -lt 60 ]; do
+	while :; do
+		login=$(job_state "$D/$L") || exit 1
+		[ "$login" = absent ] && break
+		[ "$n" -lt 60 ] || exit 1
 		sleep 0.5
 		n=$((n + 1))
 	done
+	stopped=yes
+	phase=offline
 	if [ $keep_down = yes ]; then
 		echo "$(date +%T) window $name: stopped $L, the production server; it stays stopped (--keep-down)"
 	else
 		echo "$(date +%T) window $name: stopped $L, the production server; it starts again when the window ends"
 	fi
 fi
-n=0
-while pids=$(pgrep -x mlx-serve); do
-	if [ $n -ge 120 ]; then
-		echo "$(date +%T) window $name not run: mlx-serve still runs as pid $(echo "$pids" | tr '\n' ' ')after 120 s. Stop it, then start the window again"
-		exit 1
-	fi
-	sleep 1
-	n=$((n + 1))
-done
+no_server 120 || { phase=uncertain; exit 1; }
 sleep 5
 while [ $# -gt 0 ]; do
+	offline || exit 1
+	phase=active
 	s=$1
 	shift
 	echo "$(date +%T) step $s"
@@ -285,4 +345,4 @@ while [ $# -gt 0 ]; do
 	fi
 	sleep 10
 done
-echo "$(date +%T) WINDOW_DONE $name"
+release 0
