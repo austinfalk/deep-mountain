@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Prepare or verify one temporary system job. Neither operation starts or installs anything."""
+import argparse
+import grp
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+import asset_copy
+import layout
+import service
+
+BASE = Path("/private/var/db/deep-mountain")
+PORT = 19876
+SETTINGS = "runtime-home/.mlx-serve/model-settings.json"
+JOB = service.LABEL + "-trial"
+SCHEMA = "deep-mountain/trial/v1"
+
+
+def account(name):
+    user = pwd.getpwnam(name)
+    group = grp.getgrgid(user.pw_gid)
+    if (user.pw_name != name or user.pw_uid <= 0 or user.pw_gid <= 0 or group.gr_name != name
+            or user.pw_shell != "/usr/bin/false" or not re.fullmatch(r"_[a-z][a-z0-9_]*", name)
+            or not re.fullmatch(r"/private/var/db/[A-Za-z0-9_-]+", user.pw_dir)
+            or user.pw_dir.casefold() == str(BASE).casefold()):
+        raise ValueError("expected a separate non-login account with a private group and independent home")
+    return user
+
+
+def location(tag):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", tag):
+        raise ValueError("invalid trial name")
+    return BASE / "trials" / tag
+
+
+def plan_for(home, review):
+    """Derive the single model's launch flags from pinned inputs, independent of the login's argv."""
+    model, = review["models"]
+    inventory = layout.inventory(home, [model])
+    layout.reviewed_hashes(inventory, review)
+    asset_copy._layout(review["sha256"], review["links"])
+    name, = inventory["commits"]
+    recipe, _ = layout.recipe_inputs(service.paths(home)["recipes"], name, inventory["commits"][name])
+    catalog = json.loads(service.SERVE_JSON.read_bytes())
+    args, errors = service.merge_args({name: recipe}, catalog["args"])
+    if errors or recipe.get("withdrawn") or recipe["model"] != name or catalog["env"] != "per-model":
+        raise ValueError("invalid trial recipe or environment")
+    return {"models": {model: {"settings": inventory["settings"][model]}}, "default": model,
+            "build": inventory["build"] + "/mlx-serve", "ctx": int(args["--ctx-size"]), "args": args, "env": {}}
+
+
+def encode(value):
+    return (json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
+
+
+def render(plan, user, tag):
+    root = location(tag)
+    home = root / "runtime-home"
+    assets = root / "release"
+    key = root / "secrets/trial-key"
+    spec = service.file_spec(plan, assets, key, user.pw_uid, PORT, plan["default"])
+    # Only validated names and fixed paths enter the profile. Never interpolate recipe options.
+    profile = f"""(version 1)
+(allow default)
+(deny network*)
+(allow network-bind network-inbound (local ip "localhost:{PORT}"))
+(deny file-write*)
+(deny file-read* (subpath "/Users") (subpath "/private/var/root") (subpath "{user.pw_dir}"))
+(deny process-fork)
+(deny process-exec)
+(allow process-exec (literal "{spec['argv'][0]}"))
+"""
+    job = {"Label": JOB, "UserName": user.pw_name, "GroupName": user.pw_name, "InitGroups": False,
+           "ProcessType": "Interactive", "WorkingDirectory": str(root), "Umask": 0o077,
+           "ProgramArguments": [str(root / "trial-exec"), str(BASE / "gate"), str(root / "enabled"),
+                                str(home), service.SANDBOX_EXEC, "-f", str(root / "trial.sb"), *spec["argv"]],
+           "RunAtLoad": False, "KeepAlive": False}
+    settings = service.served_settings(plan, service.asset_paths(assets))
+    return {"job.plist": plistlib.dumps(job), "trial.sb": profile.encode(), SETTINGS: encode(settings)}, spec
+
+
+def prepare(home, review, name, tag, launcher, out):
+    user = account(name)
+    if user.pw_uid == os.geteuid():
+        raise ValueError("prepare from a separate login")
+    plan = plan_for(home, review)
+    files, spec = render(plan, user, tag)
+    digest = asset_copy.digest(launcher.parent, launcher.name)
+    record = {"schema": SCHEMA, "tag": tag, "account": name, "gid": user.pw_gid, "spec": spec, "plan": plan,
+              "launcher_sha256": digest, "assets": review,
+              "generated": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
+    layout.scratch_destination(home / ".mlx-serve", out)
+    asset_copy._check_mode(out.parent, stat.S_IFDIR | 0o700)
+    asset_copy._no_acl([out.parent])
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        for path, data in {**files, "trial.json": encode(record), "client.json": encode(spec)}.items():
+            target = Path(tmp) / path
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target.write_bytes(data)
+            target.chmod(0o600)
+        asset_copy._publish(Path(tmp), out)
+
+
+def protected(path, kind, gid=None):
+    info = path.lstat()
+    if (info.st_uid != 0 or stat.S_IFMT(info.st_mode) != kind or info.st_mode & 0o7022
+            or (gid is not None and (info.st_gid != gid or info.st_mode & 0o007))):
+        raise ValueError("unexpected type, ownership or permissions on protected path")
+    if kind == stat.S_IFREG and info.st_nlink != 1:
+        raise ValueError("expected a single-link file")
+    asset_copy._no_acl([path])
+
+
+def verify(record):
+    """Check against a separately reviewed record under the actual serving identity."""
+    user = account(record["account"])
+    if (record["schema"] != SCHEMA or os.geteuid() != user.pw_uid or os.getegid() != user.pw_gid
+            or record["gid"] != user.pw_gid):
+        raise ValueError("wrong trial identity or schema")
+    root = location(record["tag"])
+    plan, assets = record["plan"], record["assets"]
+    files, spec = render(plan, user, record["tag"])
+    if spec != record["spec"] or record["generated"] != {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}:
+        raise ValueError("rendered job differs from review")
+    for parent in reversed(root.parents):
+        protected(parent, stat.S_IFDIR)
+    protected(BASE / "gate", stat.S_IFREG, user.pw_gid)
+    if not os.access(BASE / "gate", os.R_OK):
+        raise ValueError("inaccessible trial gate")
+    # Enumerate each directory before descending. Never follow a link to verify a regular asset.
+    dirs = asset_copy._layout(assets["sha256"], assets["links"])
+    expected = {"release/" + k: v for k, v in assets["sha256"].items()}
+    expected.update(record["generated"])
+    expected["trial-exec"] = record["launcher_sha256"]
+    links = {"release/" + k: v for k, v in assets["links"].items()}
+    paths = {Path(p) for p in (*expected, *links, "secrets/trial-key")}
+    folders = {Path("release") / d for d in dirs} | {d for p in paths for d in p.parents}
+    for folder in sorted(folders):
+        protected(root / folder, stat.S_IFDIR, user.pw_gid)
+        children = {p.name for p in paths | folders if p != folder and p.parent == folder}
+        if {p.name for p in (root / folder).iterdir()} != children:
+            raise ValueError("missing or unexpected trial entry")
+    for path, target in links.items():
+        link = root / path
+        if link.lstat().st_uid != 0 or os.readlink(link) != target:
+            raise ValueError("wrong served or drafter link")
+    for path, digest in expected.items():
+        protected(root / path, stat.S_IFREG, user.pw_gid)
+        if asset_copy.digest(root, path) != digest:
+            raise ValueError("trial file differs from review")
+    for executable in (root / "trial-exec", Path(spec["argv"][0])):
+        if not os.access(executable, os.X_OK):
+            raise ValueError("trial executable is inaccessible")
+    key = root / "secrets/trial-key"
+    if not stat.S_ISREG(key.lstat().st_mode):
+        raise ValueError("expected a regular trial key")
+    asset_copy._no_acl([key])
+    if service.file_launch(plan, root / "release", key, PORT, plan["default"]) != spec:
+        raise ValueError("credential preflight differs from review")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    p = actions.add_parser("prepare")
+    p.add_argument("--manifest", required=True, type=Path)
+    p.add_argument("--account", required=True)
+    p.add_argument("--tag", required=True)
+    p.add_argument("--launcher", required=True, type=Path)
+    p.add_argument("--out", required=True, type=Path)
+    v = actions.add_parser("verify")
+    v.add_argument("--sha256", required=True, help="independently reviewed trial.json digest, file on stdin")
+    args = parser.parse_args()
+    if os.geteuid() == 0:
+        parser.error("run without sudo")
+    if args.action == "prepare":
+        prepare(Path.home().resolve(), json.loads(args.manifest.read_bytes()), args.account, args.tag,
+                args.launcher, args.out)
+    else:
+        data = sys.stdin.buffer.read(4 * 1024 * 1024)
+        if len(data) == 4 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != args.sha256:
+            raise ValueError("review digest mismatch")
+        verify(json.loads(data))
+        print("Trial files verified. No enable marker. Launch state not checked.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError, service.Problems):
+        sys.exit("trial preflight failed. Check the review, account, protected paths and file contents.")
