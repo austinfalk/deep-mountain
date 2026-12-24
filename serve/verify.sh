@@ -22,7 +22,8 @@ SERVE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=serve/lib.sh
 . "$SERVE/lib.sh"
 if [ "${1:-}" = --client ]; then
-	exec python3 "$SERVE/check_client.py" "$2" "$3" "$4" "$LLM_HTTPS_PORT"
+	# Use the system interpreter tested with the cross-account TCP report.
+	exec /usr/bin/python3 -Es "$SERVE/check_client.py" "$2" "$3" "$4" "$LLM_HTTPS_PORT"
 fi
 [ "$verify_uid" = "$LLM_UID" ] || die "run as the configured serving user, without sudo"
 check_user

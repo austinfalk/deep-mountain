@@ -78,8 +78,9 @@ class Verify(unittest.TestCase):
             (d / "dirname").write_text('#!/bin/sh\necho dirname >>events\necho .\n')
             (d / "dirname").chmod(0o755)
             (d / "lib.sh").write_text(LIB + fault)
-            (d / "python3").write_text('#!/bin/sh\necho "$2 $3 $4 $5" >>events\n')
-            (d / "python3").chmod(0o755)
+            (d / "check_client.py").write_text(
+                'import sys\nassert sys.flags.ignore_environment and sys.flags.no_user_site\n'
+                'with open("events", "a") as out: print(*sys.argv[1:], file=out)\n')
             (d / "started").write_text("current")
             (d / "events").touch()
             (d / "requests").touch()

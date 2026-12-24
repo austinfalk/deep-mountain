@@ -158,9 +158,13 @@ independently against the reviewed specification.
 These checks expect the system job `com.llmserver.mlx-serve` or its
 `-trial` counterpart. They stop before reading the key if the login cannot
 confirm the job's identity, exact command and sole loopback listener.
-Some logins cannot inspect another account's sockets with `lsof`. Treat
-that as incomplete verification and obtain host evidence separately.
-Keep the verifier unprivileged.
+The client check uses `/usr/bin/python3` and the macOS `netstat -anv -p tcp`
+report. In a system-job trial, the ordinary login could see the listener
+owner in that report on both launches. The same login could not confirm
+the listener with `lsof`. The report was empty when invoked through
+Homebrew Python on the test machine. An unfamiliar report format, missing
+ownership data or another listener on the port stops verification.
+Keep the verifier unprivileged and inspect the job separately if it stops.
 
 HTTPS also requires the dedicated tailnet route. Both modes check health,
 401 responses for missing and wrong keys, protected metrics and a 200
