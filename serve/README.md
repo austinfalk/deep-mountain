@@ -409,9 +409,18 @@ A crash ends mlx-serve, and launchd starts it again, at most
 once every 30 s. A lost GPU context does not end it. The server logs
 `GPU context lost`, refuses every request, and answers `/health` with 503
 `{"status":"gpu context lost"}`. `com.llmserver.mlx-serve-health` checks
-`/health` every minute and then restarts the server, unless a GPU job holds
-`~/.mlx-serve/window.lock`. An out-of-memory error or a GPU timeout fails
-only its request.
+`/health` every minute. Only that exact response from the expected login
+job triggers a restart request. The monitor checks the command and sole
+listener before polling, takes `~/.mlx-serve/window.lock` for the decision
+and verifies the same process again. A held lock suppresses recovery.
+An out-of-memory error or a GPU timeout fails only its request.
+
+The monitor writes `~/.deep-mountain/serve/health-recovery` before requesting
+a restart. Even a failed request leaves that marker in place. Inspect the
+server and health logs if the service stays down. Two healthy observations
+of the same process at least a minute apart clear the marker and allow a
+future restart. A benchmark window with a retained lock requires
+[manual recovery](../bench/README.md#a-window).
 
 ## Harden
 
@@ -485,7 +494,7 @@ Place machine overrides in the model checkout’s local `config.env`.
 | `/usr/local/sbin/llm-battery-watchdog.sh`, `/Library/LaunchDaemons/com.llmserver.batterywatchdog.plist` | `harden.sh`, on a laptop with `LLM_DISABLE_SLEEP=yes` | The battery watchdog, every 60 s |
 | `/Library/Logs/llm-server/` | `harden.sh` | The pf job's and the watchdog's errors |
 | `~/Library/LaunchAgents/com.llmserver.mlx-serve.plist` | `install.sh` | The server, in your login session, restarted if it crashes |
-| `~/Library/LaunchAgents/com.llmserver.mlx-serve-health.plist`, `~/.deep-mountain/serve/mlx-serve-health.sh` | `install.sh`, from `config/mlx-serve-health.sh` | The health check, every 60 s |
+| `~/Library/LaunchAgents/com.llmserver.mlx-serve-health.plist`, `~/.deep-mountain/serve/mlx-serve-health.sh` | `install.sh`, from `health.py` | The health check, every 60 s |
 | `~/.deep-mountain/serve/mlx-serve.sb` | `install.sh`, from `config/mlx-serve.sb` | The sandbox profile the server runs under: no network egress but loopback, mode 644 |
 | `~/.config/llm-server/api-key` | `install.sh`, once | The API key, mode 600 |
 | `~/.mlx-serve/served/`, `~/.mlx-serve/model-settings.json` | `install.sh` | A link to each served pack, and their per-model settings |
@@ -496,10 +505,11 @@ Place machine overrides in the model checkout’s local `config.env`.
 
     python3 deep-mountain/serve/test_serve.py
     python3 deep-mountain/serve/test_service.py
+    python3 deep-mountain/serve/test_health.py
     python3 deep-mountain/serve/test_verify.py
     python3 deep-mountain/serve/test_credentials.py
 
 No root, and nothing on the machine changes. The battery watchdog runs with
 stubs in place of `pmset`, `logger` and `shutdown`. The server renders into a
 scratch home, from recipes in scratch model repos, and the health check runs
-with stubs in place of `launchctl` and `curl`.
+with simulated jobs, sockets and HTTP responses.

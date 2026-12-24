@@ -175,7 +175,7 @@ class Tracked(unittest.TestCase):
         window = (ROOT / "bench" / "window.sh").read_text()
         self.assertIn(f"L={svc.LABEL}\n", window)
         self.assertIn("P=$HOME/Library/LaunchAgents/$L.plist", window)
-        self.assertIn(f"http://{svc.HOST}:{svc.PORT}/health", window)
+        self.assertIn('serve/health.py" --ready', window)
         p = svc.paths("/h")
         self.assertEqual(p["plist"], Path(f"/h/Library/LaunchAgents/{svc.LABEL}.plist"))
         self.assertIn(f'KEYFILE = Path("{svc.CLIENT_KEY}")', (ROOT / "bench" / "bench.py").read_text())
@@ -338,6 +338,21 @@ class Plan(Base):
                          {str(self.p["served"] / "alpha"): {}, str(self.p["served"] / "beta"): {}})
         kinds = {line.split()[0] for line in changed}
         self.assertEqual(kinds, {"server", "health", "client", "record"})
+
+    def test_health_job_bundles_the_monitor_and_checks_the_exact_server_command(self):
+        self.render()
+        job = plistlib.loads(self.p["health_plist"].read_bytes())
+        args = job["ProgramArguments"]
+        self.assertEqual(args, ["/bin/sh", str(self.p["health_sh"]), svc.LABEL, str(svc.PORT), str(self.p["lock"]),
+                                str(job["StartInterval"]), " ".join(self.job()["ProgramArguments"][7:])])
+        self.assertIn(svc.HEALTH_SRC.read_bytes(), self.p["health_sh"].read_bytes())
+        # With a GPU window active, a standalone invocation has no reason to inspect a real job.
+        self.p["lock"].mkdir()
+        script = self.p["health_sh"]
+        script.write_bytes(script.read_bytes().replace(b"/usr/bin/python3", os.fsencode(shlex.quote(sys.executable)))
+                           .replace(b"/bin/launchctl", b"/nonexistent/launchctl"))
+        subprocess.run(args, cwd=self.home, check=True, timeout=5)
+        self.assertTrue(self.p["lock"].is_dir())
 
     def test_the_key_never_lands_in_a_file_it_writes(self):
         self.p["key_file"].parent.mkdir(parents=True)
@@ -855,45 +870,6 @@ class Sandbox(Base):
             self.assertIn("line 2", said)  # sandbox-exec says where, on its first line
             with mock.patch.object(svc, "SANDBOX_EXEC", "/usr/bin/nothing-here"):
                 self.assertEqual(svc.sandbox_problem(), "/usr/bin/nothing-here is missing, and the server runs under it")
-
-
-class Health(unittest.TestCase):
-    """The health check with launchctl, curl and id stubbed: each stub logs its arguments."""
-
-    def run_check(self, health=None, loaded=True, lock=False, curl_ok=True):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        d = Path(tmp.name)
-        (d / "bin").mkdir()
-        log = d / "calls"
-        stub = lambda name, body: ((d / "bin" / name).write_text(f"#!/bin/sh\necho \"{name} $*\" >>'{log}'\n{body}\n"),
-                                   (d / "bin" / name).chmod(0o755))
-        stub("launchctl", f'[ "$1" != print ] || exit {0 if loaded else 113}')
-        stub("curl", f"printf '%s' '{health or ''}'; exit {0 if curl_ok else 7}")
-        stub("id", "echo 501")
-        lock_dir = d / "window.lock"
-        if lock:
-            lock_dir.mkdir()
-        r = subprocess.run(["/bin/sh", str(svc.HEALTH_SRC), svc.LABEL, str(svc.PORT), str(lock_dir)],
-                           capture_output=True, text=True, env={"PATH": f"{d / 'bin'}:/usr/bin:/bin"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return log.read_text() if log.exists() else "", r.stdout
-
-    def test_it_restarts_the_server_after_a_lost_gpu_context(self):
-        calls, out = self.run_check('{"status":"gpu context lost"}')
-        self.assertIn(f"launchctl kickstart -k gui/501/{svc.LABEL}", calls)
-        self.assertIn("lost GPU context", out)
-        self.assertIn(f"curl -s -m 10 http://127.0.0.1:{svc.PORT}/health", calls)
-
-    def test_it_leaves_a_healthy_loading_down_stopped_or_locked_server_alone(self):
-        for case, kw in (("ok", {"health": '{"status":"ok"}'}), ("loading", {"health": '{"status":"loading"}'}),
-                         ("down", {"health": "", "curl_ok": False}),
-                         ("stopped", {"health": '{"status":"gpu context lost"}', "loaded": False}),
-                         ("locked", {"health": '{"status":"gpu context lost"}', "lock": True})):
-            with self.subTest(case=case):
-                calls, _ = self.run_check(**kw)
-                self.assertNotIn("kickstart", calls)
-        self.assertEqual(self.run_check(lock=True)[0], "")  # under the GPU lock it asks nothing
 
 
 class Lib(unittest.TestCase):

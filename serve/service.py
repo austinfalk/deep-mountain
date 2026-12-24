@@ -32,7 +32,7 @@ SERVE = Path(__file__).resolve().parent
 ROOT = SERVE.parent
 SERVE_JSON = SERVE / "serve.json"
 REGISTRY = ROOT / "recipes.json"
-HEALTH_SRC = SERVE / "config" / "mlx-serve-health.sh"
+HEALTH_SRC = SERVE / "health.py"
 SANDBOX_SRC = SERVE / "config" / "mlx-serve.sb"
 
 LABEL = "com.llmserver.mlx-serve"
@@ -569,9 +569,15 @@ def server_plist(pl, p):
     return plistlib.dumps(job, sort_keys=True)
 
 
-def health_plist(p):
+def health_script():
+    # Keep the existing installed path. Isolated Python runs only the bundled source.
+    return (b'#!/bin/sh\nexec /usr/bin/python3 -I - "$0" "$@" <<\'PY\'\n' + HEALTH_SRC.read_bytes() + b"PY\n")
+
+
+def health_plist(pl, p):
     return plistlib.dumps({"Label": HEALTH_LABEL,
-                           "ProgramArguments": ["/bin/sh", str(p["health_sh"]), LABEL, str(PORT), str(p["lock"])],
+                           "ProgramArguments": ["/bin/sh", str(p["health_sh"]), LABEL, str(PORT), str(p["lock"]),
+                                                str(HEALTH_EVERY_S), " ".join(argv(pl, p))],
                            "StartInterval": HEALTH_EVERY_S, "ProcessType": "Background",
                            "StandardOutPath": str(p["health_log"]), "StandardErrorPath": str(p["health_log"])},
                           sort_keys=True)
@@ -699,8 +705,8 @@ def render(pl, home, endpoint):
         "server", changed)
     put(p["sandbox"], SANDBOX_SRC.read_bytes(), 0o644, "server", changed)  # before the plist, which names it
     put(p["plist"], server_plist(pl, p), 0o600, "server", changed)
-    put(p["health_sh"], HEALTH_SRC.read_bytes(), 0o755, "health", changed)
-    put(p["health_plist"], health_plist(p), 0o644, "health", changed)
+    put(p["health_sh"], health_script(), 0o755, "health", changed)
+    put(p["health_plist"], health_plist(pl, p), 0o644, "health", changed)
     for name, data in client_files(pl, endpoint).items():
         put(p["clients"] / name, data, 0o644, "client", changed)
     put(p["launch"], record(pl, endpoint), 0o644, "record", changed)
@@ -773,8 +779,8 @@ def installed(home, serve, registry):
     expect(p["sandbox"].is_file() and p["sandbox"].read_bytes() == SANDBOX_SRC.read_bytes(),
            f"{p['sandbox']} is this checkout's sandbox profile",
            f"{p['sandbox']} is not this checkout's config/mlx-serve.sb: run sh deep-mountain/serve/install.sh")
-    expect(p["health_plist"].is_file() and p["health_plist"].read_bytes() == health_plist(p)
-           and p["health_sh"].is_file() and p["health_sh"].read_bytes() == HEALTH_SRC.read_bytes(),
+    expect(p["health_plist"].is_file() and p["health_plist"].read_bytes() == health_plist(pl, p)
+           and p["health_sh"].is_file() and p["health_sh"].read_bytes() == health_script(),
            "the health check is installed", "the health check is not this checkout's: run install.sh")
     want = {i: m["pack"] for i, m in pl["models"].items()}
     links = {e.name: os.readlink(e) for e in p["served"].iterdir() if e.is_symlink() and not e.name.startswith(".")} \

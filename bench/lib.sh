@@ -27,13 +27,15 @@ NO_REPO="no model repo: run it from a model repo's top level, or set DEEP_MOUNTA
 
 # Who holds the lock and what to do, from the marker its holder wrote in it.
 held_by() {
-	if [ -f "$LOCK/window" ]; then
+	if [ -f "$LOCK/recovery" ]; then
+		echo "recovery required; see bench/README.md before clearing $LOCK"
+	elif [ -f "$LOCK/window" ]; then
 		_pid=$(sed -n 1p "$LOCK/window")
 		_where=$(sed -n 2p "$LOCK/window")
 		if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
 			echo "window.sh pid $_pid in $_where; wait for it to end"
 		else
-			echo "window.sh pid $_pid in $_where, which no longer runs. Run python3 deep-mountain/bench/bench.py stop in that checkout, then rm -r $LOCK"
+			echo "window.sh pid $_pid in $_where, which no longer runs. See bench/README.md for recovery"
 		fi
 	elif [ -f "$LOCK/refusal-judge.py" ]; then
 		_pid=$(sed -n 1p "$LOCK/refusal-judge.py")
@@ -58,9 +60,9 @@ held_by() {
 		if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
 			echo "bench.py pid $_pid in $_where; wait for it to end"
 		else
-			echo "a server bench.py serve started in $_where. Run python3 deep-mountain/bench/bench.py stop there; if no server runs, rm -r $LOCK"
+			echo "a server bench.py serve started in $_where. Run python3 deep-mountain/bench/bench.py stop there; see bench/README.md for recovery"
 		fi
 	else
-		echo "another window, a build, or a script that took the lock. If none runs, rm -r $LOCK"
+		echo "another window, a build, or a script that took the lock. See bench/README.md for recovery"
 	fi
 }

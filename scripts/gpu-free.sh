@@ -19,6 +19,10 @@ H=$(cd "$(dirname "$0")/../bench" && pwd) || exit 1
 # shellcheck source=bench/lib.sh
 . "$H/lib.sh"
 [ -d "$LOCK" ] || exit 0
+if [ -f "$LOCK/recovery" ]; then
+	echo "REFUSED: $(held_by)" >&2
+	exit 1
+fi
 [ "${BENCH_LOCK_HELD:-}" = 1 ] && exit 0
 [ -n "${BENCH_CPU_SLOT:-}" ] && exit 0
 echo "REFUSED: another GPU job holds $LOCK: $(held_by). This does not start beside it, since its CPU work would move a window's scored rows: run it through a CPU slot (it starts a job only in an unscored step and sets BENCH_CPU_SLOT), or once the lock is gone." >&2

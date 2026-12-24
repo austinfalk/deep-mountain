@@ -44,7 +44,14 @@ elif cmd == "check":
     if (state / "badstep").exists():
         sys.exit(f"{args[2]}: no config")
     print("\n".join(args[2:]))
+elif cmd == "stop":
+    if (state / "fail-stop").exists():
+        sys.exit(1)
+    if (state / "survivor").exists():
+        (state / "pgrep").write_text("1")
 elif cmd == "step":
+    if (state / "system-on-step").exists():
+        (state / "system").touch()
     if (state / "slowstep").exists():
         (state / "step.pid").write_text(str(os.getpid()))
         time.sleep(30)
@@ -60,22 +67,30 @@ LOGGED = 'printf "%s\\t%s\\n" "{name} $*" "$([ -d "$HOME/.mlx-serve/window.lock"
 SHIMS = {
     "launchctl": """case $1 in
 print)
+	[ ! -f "$STATE/unknown" ] || exit 5
 	case $2 in
+	system/*-trial) [ -f "$STATE/trial" ] || exit 113 ;;
+	system/*) [ ! -f "$STATE/unknown-system" ] || exit 5; [ -f "$STATE/system" ] || exit 113 ;;
 	*com.llmserver.bench-window-*) [ -f "$STATE/window" ] || exit 113; echo "	state = $(cat "$STATE/window")" ;;
-	*) [ -f "$STATE/loaded" ] ;;
+	*) [ ! -f "$STATE/unknown-login" ] || exit 5; [ -f "$STATE/loaded" ] || exit 113 ;;
 	esac ;;
-bootout) case $2 in *com.llmserver.bench-window-*) rm -f "$STATE/window" ;; *) rm -f "$STATE/loaded" ;; esac ;;
+bootout)
+	[ ! -f "$STATE/fail-unload" ] || exit 5
+	[ ! -f "$STATE/still-loaded" ] || exit 0
+	case $2 in *com.llmserver.bench-window-*) rm -f "$STATE/window" ;; *) rm -f "$STATE/loaded" ;; esac ;;
 bootstrap)
+	[ ! -f "$STATE/fail-restore" ] || exit 5
 	case $3 in
 	*com.llmserver.bench-window-*) cp "$3" "$STATE/plist" ;;
 	*) : >"$STATE/loaded" ;;
 	esac ;;
 esac""",
-    "pgrep": """n=$(cat "$STATE/pgrep" 2>/dev/null || echo 0)
+    "pgrep": """[ ! -f "$STATE/fail-ps" ] || exit 2
+n=$(cat "$STATE/pgrep" 2>/dev/null || echo 0)
 [ "$n" -gt 0 ] || exit 1
 echo $((n - 1)) >"$STATE/pgrep"
 echo 4242""",
-    "curl": """[ -f "$STATE/loaded" ] && [ ! -f "$STATE/nohealth" ]""",
+    "check-ready": """[ -f "$STATE/loaded" ] && [ ! -f "$STATE/nohealth" ]""",
     "sleep": ":",
 }
 UNLOGGED = {"sleep"}
@@ -110,6 +125,9 @@ class Fixture(unittest.TestCase):
         for f in SCRIPTS:
             shutil.copy(HERE / f, self.dm / "bench" / f)
         (self.dm / "bench" / "bench.py").write_text(FAKE_BENCH)
+        (self.dm / "serve").mkdir()
+        (self.dm / "serve" / "health.py").write_text(
+            'import os, sys\nassert sys.argv[1:] == ["--ready"]\nos.execlp("check-ready", "check-ready")\n')
         git(self.dm, "init", "-q", env=self.env)
         git(self.dm, "add", "-A", env=self.env)
         git(self.dm, "commit", "-qm", "harness", env=self.env)
@@ -186,7 +204,9 @@ class Window(Fixture):
         waits = [i for i, c in enumerate(calls) if c.startswith("pgrep")]
         self.assertTrue(waits)
         self.assertTrue(all(calls[i] == "pgrep -x mlx-serve" for i in waits))
-        self.assertLess(waits[-1], calls.index("bench.py step"))
+        self.assertLess(waits[2], calls.index("bench.py step"))
+        self.assertGreater(waits[-1], calls.index("bench.py stop"))
+        self.assertLess(waits[-1], calls.index(self.production("bootstrap")))
         self.assertEqual(self.bench_calls(calls), ["bench.py where", "bench.py check", "bench.py step", "bench.py stop"])
         self.assertFalse(self.held("bench.py check"))
         self.assertTrue(self.held("bench.py step"))
@@ -201,15 +221,15 @@ class Window(Fixture):
         self.assertEqual([c for c in calls if c.startswith("launchctl bootstrap")], [self.production("bootstrap")])
         self.assertLess(calls.index("bench.py stop"), calls.index(self.production("bootstrap")))
         self.assertTrue(self.held(self.production("bootstrap")))
-        self.assertIn("curl -fsS -o /dev/null -m 5 http://127.0.0.1:8000/health", calls)
-        self.assertIn("production restored, health after 0s", r.stdout)
+        self.assertTrue(self.held("check-ready"))
+        self.assertLess(r.stdout.index("production restored, health verified"), r.stdout.index("WINDOW_DONE"))
         self.assertFalse(self.lock.exists())
 
     def test_nothing_to_stop_starts_nothing(self):
         """Production not loaded: nothing is booted out, and nothing is started when the window ends."""
         r, calls = self.window(loaded=False, pgrep=0)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertFalse([c for c in calls if c.startswith(("launchctl bootout", "launchctl bootstrap", "curl"))])
+        self.assertFalse([c for c in calls if c.startswith(("launchctl bootout", "launchctl bootstrap", "check-ready"))])
         self.assertNotIn("stopped", r.stdout)
         self.assertFalse(self.lock.exists())
 
@@ -235,13 +255,61 @@ class Window(Fixture):
         self.assertIn(self.production("bootstrap"), calls)
         self.assertFalse(self.lock.exists())
 
-    def test_health_that_never_answers_is_named(self):
-        (self.d / "state" / "nohealth").write_text("")
-        r, calls = self.window()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("production started, but http://127.0.0.1:8000/health did not answer within 120 s", r.stdout)
+    def test_unknown_or_loaded_system_job_and_unknown_login_prevent_any_change(self):
+        for fault in ("system", "trial", "unknown-system", "unknown-login"):
+            path = self.d / "state" / fault
+            path.touch()
+            r, calls = self.window()
+            self.assertNotEqual(r.returncode, 0, fault)
+            self.assertNotIn("WINDOW_DONE", r.stdout)
+            self.assertFalse([c for c in calls if c.startswith(("bench.py step", "bench.py stop",
+                                                               "launchctl bootout", "launchctl bootstrap"))])
+            self.assertFalse(self.lock.exists())
+            path.unlink()
+
+    def check_recovery(self, fault, *, started=False, restore=False):
+        (self.d / "state" / fault).touch()
+        r, calls = self.window(steps=("one", "two"))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("WINDOW_DONE", r.stdout)
         self.assertNotIn("production restored", r.stdout)
-        self.assertFalse(self.lock.exists())
+        self.assertIn("recovery required", r.stderr)
+        self.assertTrue((self.lock / "recovery").exists())
+        self.assertEqual("bench.py step" in calls, started)
+        self.assertEqual("bench.py stop" in calls, started)
+        self.assertEqual(self.production("bootstrap") in calls, restore)
+        return calls
+
+    def test_failed_bootout(self):
+        self.check_recovery("fail-unload")
+
+    def test_bootout_success_with_job_still_loaded(self):
+        self.check_recovery("still-loaded")
+
+    def test_unknown_process_list(self):
+        self.check_recovery("fail-ps")
+
+    def test_failed_stop(self):
+        self.check_recovery("fail-stop", started=True)
+
+    def test_server_survives_stop(self):
+        self.check_recovery("survivor", started=True)
+
+    def test_system_job_appears_between_steps(self):
+        calls = self.check_recovery("system-on-step", started=True)
+        self.assertEqual(calls.count("bench.py step"), 1)
+
+    def test_failed_bootstrap(self):
+        self.check_recovery("fail-restore", started=True, restore=True)
+
+    def test_health_that_never_answers(self):
+        self.check_recovery("nohealth", started=True, restore=True)
+
+    def test_detach_refuses_an_unknown_job(self):
+        (self.d / "state" / "unknown").touch()
+        r, calls = self.detach()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse([c for c in calls if "bootout" in c or "bootstrap" in c])
 
     def test_held_lock_stops_nothing(self):
         """A held lock refuses the window before any work: no fetch, bench.py or check beside the holder's rows."""
@@ -262,20 +330,19 @@ class Window(Fixture):
         gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
         (self.lock / "window").write_text(f"{gone.stdout.strip()}\n/elsewhere\n")
         r, _ = self.window()
-        self.assertIn("which no longer runs. Run python3 deep-mountain/bench/bench.py stop in that checkout, then rm -r",
+        self.assertIn("which no longer runs. See bench/README.md for recovery",
                       r.stdout)
         self.assertTrue(self.lock.is_dir())
 
     def test_a_server_that_stays_fails_the_window(self):
-        """An mlx-serve still running after the wait fails the window before any step; the window still stops its
-        own server, starts production again, and frees the lock."""
+        """Never signal a survivor or bootstrap beside it."""
         r, calls = self.window(pgrep=1000)
         self.assertEqual(r.returncode, 1)
         self.assertIn("mlx-serve still runs as pid 4242", r.stdout)
         self.assertNotIn("bench.py step", calls)
-        self.assertIn("bench.py stop", calls)
-        self.assertIn(self.production("bootstrap"), calls)
-        self.assertFalse(self.lock.exists())
+        self.assertNotIn("bench.py stop", calls)
+        self.assertNotIn(self.production("bootstrap"), calls)
+        self.assertTrue((self.lock / "recovery").exists())
 
     def test_term_mid_step_stops_the_step_restores_production_and_frees_the_lock(self):
         """TERM, as launchctl bootout sends, ends a window mid-step at once: it kills the step, stops its server,

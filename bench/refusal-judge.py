@@ -132,7 +132,6 @@ import json
 import os
 import re
 import signal
-import subprocess
 import sys
 import time
 import urllib.request
@@ -362,7 +361,11 @@ def load_mlx_judge(judge_dir: Path, effort: str) -> Judge:
 
 
 def running_servers() -> List[str]:
-    return subprocess.run(["pgrep", "-x", "mlx-serve"], capture_output=True, text=True).stdout.split()
+    try:
+        bench.require_service_offline()
+        return bench.other_servers()
+    except SystemExit as error:
+        raise Busy(str(error)) from None
 
 
 def alive(pid: int) -> bool:
@@ -388,14 +391,14 @@ def held() -> str:
             where = m[1] if len(m) > 1 else "?"
             if alive(int(m[0])):
                 return f"{what} pid {m[0]} in {where}: wait for it to end"
-            return f"{what} pid {m[0]} in {where}, which no longer runs. If nothing else does, rm -r {LOCK}"
+            return f"{what} pid {m[0]} in {where}, which no longer runs. Check recovery in bench/README.md before clearing {LOCK}"
     m = marker("bench.py")  # pidfile, pid, then the model repo, which an older marker may lack
     if m:
         where = m[2] if len(m) > 2 and m[2] else f"the checkout with {m[0]}"
         if len(m) > 1 and m[1].isdigit() and alive(int(m[1])):
             return f"bench.py pid {m[1]} in {where}: wait for it to end"
         return f"a server bench.py started in {where}: run python3 deep-mountain/bench/bench.py stop there"
-    return f"a window, a build or another script. If none runs, rm -r {LOCK}"
+    return f"a window, a build or another script. Check recovery in bench/README.md before clearing {LOCK}"
 
 
 @contextlib.contextmanager

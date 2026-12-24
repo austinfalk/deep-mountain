@@ -38,6 +38,7 @@ REAL_REPO, REAL_KLD_PY = b.REPO, b.KLD_PY
 # A test's servers are its own stand-ins, so a process running MLX beside it, a window's server included, is not the
 # test's to wait for: quiet() sees none. test_gpu_sharers_are_mlx_processes_outside_the_harness reads the real one.
 REAL_GPU_SHARERS, b.gpu_sharers = b.gpu_sharers, lambda: []
+REAL_OFFLINE, b.require_service_offline = b.require_service_offline, lambda: None  # the stand-ins never consult the machine's launchd jobs
 # The machine's GPU lock and key file, as bench.py names them, and the stand-ins every test uses: a test never takes
 # the real lock or reads the real key. A bench.py these tests start runs with HOME here (bench_cli), so its own
 # ~/.mlx-serve and key file are under this folder too.
@@ -1208,14 +1209,17 @@ class Logs(unittest.TestCase):
         lsof = ("p60\nn/b/26.12.2-a/lib/libmlx.dylib\np70\nn/x/site-packages/mlx/lib/libmlx.dylib\n"
                 "n/x/site-packages/mlx/lib/mlx.metallib\np90\nn/System/Library/Frameworks/CoreImage.framework/"
                 "Versions/A/Resources/ci_stdlib.metallib\np95\nn/b/26.12.2-a/lib/mlx.metallib\n")
-        patch(self, sh=lambda *cmd: {"ps": ps, "lsof": lsof}[cmd[0]], harness_roots=lambda: {50})
+        patch(self, sh=lambda *cmd, **kw: {"ps": ps, "lsof": lsof}[cmd[0]], harness_roots=lambda: {50})
         self.assertEqual(REAL_GPU_SHARERS(), [[70, "python3.12"], [80, "mlx-serve"]])
         self.assertEqual(b.shared_names(REAL_GPU_SHARERS()), "python3.12 (pid 70), mlx-serve (pid 80)")
-        for unread in ("ps", "lsof"):  # either read failing is unknown, not clear: no flag, and no wait
-            patch(self, sh=lambda *cmd: "" if cmd[0] == unread else {"ps": ps, "lsof": lsof}[cmd[0]])
+        for unread in ("ps", "lsof"):
+            patch(self, sh=lambda *cmd, **kw: "" if cmd[0] == unread else {"ps": ps, "lsof": lsof}[cmd[0]])
             self.assertEqual(REAL_GPU_SHARERS(), None if unread == "ps" else [[80, "mlx-serve"]], unread)
-        patch(self, sh=lambda *cmd: "" if cmd[0] == "lsof" else ps.replace("/prod/mlx-serve", "/prod/other"))
+        patch(self, sh=lambda *cmd, **kw: "" if cmd[0] == "lsof" else ps.replace("/prod/mlx-serve", "/prod/other"))
         self.assertIsNone(REAL_GPU_SHARERS())  # ps alone names no server: still unknown
+        patch(self, gpu_sharers=REAL_GPU_SHARERS)
+        with self.assertRaisesRegex(SystemExit, "cannot inspect GPU"):
+            b.quiet()
 
     def test_quiet_waits_for_mlx_beside_it_then_refuses(self):
         """A step waits while another process runs MLX, as it waits for the load, and refuses after LOAD_WAIT_S."""
@@ -1641,11 +1645,13 @@ class Steps(unittest.TestCase):
         repo = model_repo(s, inkling_noise())
         out = Path(tempfile.mkdtemp(dir=TMP.name))
         pidfile = out / "server.pid"
-        pidfile.write_text(str(os.getpid()))  # a live process that is not mlx-serve: stop kills nothing
+        pid = sleeper(self)
+        pidfile.write_text(str(pid))
         r = bench_cli("stop", env={"DEEP_MOUNTAIN_REPO": str(repo), "BENCH_OUT": str(out)})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("killed nothing", r.stdout)
-        self.assertFalse(pidfile.exists())
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("cannot verify mlx-serve session leader", r.stderr)
+        self.assertTrue(b.alive(pid))
+        self.assertEqual(pidfile.read_text(), str(pid))
         r = bench_cli("show", env={"DEEP_MOUNTAIN_REPO": str(repo), "BENCH_OUT": str(out)})
         self.assertEqual(r.returncode, 1)  # every other command still refuses broken settings
         self.assertIn("unknown key 'colour'", r.stderr)
@@ -2678,6 +2684,26 @@ def gone(pid, wait=10):
     return not b.alive(pid)
 
 
+@unittest.mock.patch("sys.platform", "darwin")
+@unittest.mock.patch("subprocess.run")
+class Admission(unittest.TestCase):
+    def test_all_jobs_absent(self, run):
+        run.return_value.returncode = 113
+        REAL_OFFLINE()
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [["/bin/launchctl", "print", job] for job in (
+                             "system/com.llmserver.mlx-serve", "system/com.llmserver.mlx-serve-trial",
+                             f"gui/{os.getuid()}/com.llmserver.mlx-serve")])
+
+    def test_loaded_or_unknown_job_blocks_start(self, run):
+        absent = unittest.mock.Mock(returncode=113)
+        for failure in (unittest.mock.Mock(returncode=0), unittest.mock.Mock(returncode=5), OSError(), subprocess.TimeoutExpired([], 10)):
+            for prefix in ([], [absent], [absent, absent]):
+                run.side_effect = prefix + [failure]
+                with self.assertRaisesRegex(SystemExit, "refusing to start"):
+                    REAL_OFFLINE()
+
+
 class Lock(unittest.TestCase):
     """The GPU lock's protocol, which needs no macOS tool: serve() refuses before it starts anything. The lock,
     the pidfile, the results home and the model repo's old bench/out are all in a temporary folder."""
@@ -2685,7 +2711,7 @@ class Lock(unittest.TestCase):
         use(inkling_settings(), inkling_noise())
         self.d = Path(tempfile.mkdtemp(dir=TMP.name))
         patch(self, LOCK=self.d / "window.lock", PIDFILE=self.d / "server.pid", OUT=self.d,
-              LEGACY_OUT=self.d / "checkout" / "bench" / "out", MLX_PY=Path(sys.executable), time=Clock)
+              LEGACY_OUT=self.d / "checkout" / "bench" / "out", MLX_PY=Path(sys.executable), time=Clock, SERVER_CHILD=None)
 
     def serve(self):
         return b.serve({"name": "fake", "argv": [], "env_all": {}})
@@ -2875,15 +2901,153 @@ class Lock(unittest.TestCase):
         self.assertTrue(gone(pid))
 
     def test_stop_kills_only_mlx_serve(self):
-        """A pidfile whose pid now runs another program is stale: stop() drops it and kills nothing."""
+        """A different session leader at the recorded pid needs investigation."""
         pid = sleeper(self)
         b.PIDFILE.write_text(str(pid))
-        with contextlib.redirect_stdout(io.StringIO()) as out:
+        with self.assertRaisesRegex(SystemExit, "cannot verify"):
             b.stop()
-        self.assertIn("killed nothing", out.getvalue())
         time.sleep(0.2)
         self.assertTrue(b.alive(pid))
-        self.assertFalse(b.PIDFILE.exists())
+        self.assertTrue(b.PIDFILE.exists())
+
+    def simulated_group(self):
+        quiet(self)
+        sent = unittest.mock.Mock()
+        patch(self, b.os, killpg=sent, getpgid=lambda pid: pid, getsid=lambda pid: pid)
+        patch(self, group_alive=lambda pid: True, comm=lambda pid, recorded: "/bin/mlx-serve", sh=lambda *cmd: "",
+              time=unittest.mock.Mock(), other_servers=lambda: [], quiet=lambda: None)
+        return sent
+
+    def test_invalid_or_uncertain_group_is_never_signalled(self):
+        sent = self.simulated_group()
+        b.take_lock()
+        for raw in ("", "0", "1", "-2", "2147483648", str(os.getpgrp()), str(os.getpid())):
+            b.PIDFILE.write_text(raw)
+            with self.subTest(raw=raw), self.assertRaises(SystemExit):
+                b.stop()
+        b.PIDFILE.write_text("424242")
+        with unittest.mock.patch.object(b, "group_alive", return_value=False), \
+                unittest.mock.patch.object(b, "alive", return_value=True), self.assertRaisesRegex(SystemExit, "cannot verify"):
+            b.stop()
+        for name in ("", "/tmp/another-mlx-serve"):
+            with unittest.mock.patch.object(b, "comm", return_value=name), self.assertRaises(SystemExit):
+                b.stop()
+        with unittest.mock.patch.object(os, "getpgid", return_value=42), self.assertRaises(SystemExit):
+            b.stop()
+        with unittest.mock.patch.object(os, "getsid", side_effect=ProcessLookupError), self.assertRaises(SystemExit):
+            b.stop()
+        sent.assert_not_called()
+        self.assertTrue(b.LOCK.exists() and b.PIDFILE.exists())
+
+    def test_reused_pid_with_the_same_name(self):
+        ps = subprocess.CompletedProcess([], 0, "Thu Jan  1 00:00:30 1970    /tmp/mlx-serve\n", "")
+        with unittest.mock.patch.object(subprocess, "run", return_value=ps):
+            self.assertEqual(b.comm(424242, 30), "/tmp/mlx-serve")
+            self.assertEqual(b.comm(424242, 29), "")
+            ps.stdout = "unreadable date /tmp/mlx-serve\n"
+            self.assertEqual(b.comm(424242, 30), "")
+
+    def test_stop_requires_group_exit_even_after_kill(self):
+        sent = self.simulated_group()
+        b.take_lock()
+        b.PIDFILE.write_text("424242")
+        sent.side_effect = PermissionError
+        with self.assertRaises(PermissionError):
+            b.stop()
+        self.assertTrue(b.LOCK.exists() and b.PIDFILE.exists())
+        sent.reset_mock(side_effect=True)
+        with self.assertRaisesRegex(SystemExit, "survived SIGKILL"):
+            b.stop()
+        self.assertEqual([c.args[1] for c in sent.call_args_list], [signal.SIGTERM, signal.SIGKILL])
+        self.assertTrue(b.LOCK.exists() and b.PIDFILE.exists())
+        sent.reset_mock()
+        patch(self, group_alive=lambda pid: sent.call_count < 2)
+        b.stop()
+        self.assertEqual(sent.call_count, 2)
+        self.assertFalse(b.LOCK.exists() or b.PIDFILE.exists())
+
+    def test_force_checks_the_leader_again(self):
+        sent = self.simulated_group()
+        b.take_lock()
+        b.PIDFILE.write_text("424242")
+        patch(self, comm=lambda pid, recorded: "" if sent.called else "mlx-serve")
+        with self.assertRaisesRegex(SystemExit, "cannot verify"):
+            b.stop()
+        sent.assert_called_once_with(424242, signal.SIGTERM)
+        self.assertTrue(b.LOCK.exists() and b.PIDFILE.exists())
+
+    def test_failed_pid_publication_stops_child_before_unlock(self):
+        sent = self.simulated_group()
+        child = unittest.mock.Mock(pid=424242)
+        patch(self, subprocess, Popen=unittest.mock.Mock(return_value=child),
+              run=lambda *a, **kw: subprocess.CompletedProcess([], 1, b"", b""))
+        pending = b.PIDFILE.with_suffix(".pid.pending")
+        for window in (False, True):
+            with self.subTest(window=window), unittest.mock.patch.dict(os.environ, BENCH_LOCK_HELD=str(int(window))), \
+                    unittest.mock.patch.object(Path, "replace", side_effect=OSError("disk full")):
+                if window:
+                    b.LOCK.mkdir()
+                    (b.LOCK / "window").write_text(f"{os.getpid()}\n{b.REPO}\n")
+                sent.reset_mock()
+                sent.side_effect = lambda *a: self.assertTrue(b.LOCK.exists())
+                patch(self, group_alive=lambda pid: not sent.called)
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    self.serve()
+                sent.assert_called_once_with(child.pid, signal.SIGTERM)
+                self.assertFalse(b.PIDFILE.exists() or pending.exists())
+                self.assertEqual(b.LOCK.exists(), window)
+        sent.side_effect = PermissionError
+        patch(self, group_alive=lambda pid: True)
+        with unittest.mock.patch.dict(os.environ, BENCH_LOCK_HELD="1"), contextlib.redirect_stderr(io.StringIO()), \
+                unittest.mock.patch.object(Path, "replace", side_effect=OSError), self.assertRaises(PermissionError):
+            self.serve()
+        self.assertEqual(pending.read_text(), str(child.pid))
+        with unittest.mock.patch.dict(os.environ, BENCH_LOCK_HELD="1"), self.assertRaisesRegex(SystemExit, "incomplete"):
+            b.stop()
+        self.assertTrue(b.LOCK.exists())
+
+    def test_failed_inspection_refuses_launch(self):
+        quiet(self)
+        with unittest.mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 2, "", "")):
+            with self.assertRaisesRegex(SystemExit, "cannot inspect running"):
+                self.serve()
+            patch(self, other_servers=lambda: [], quiet=lambda: None)
+            with self.assertRaisesRegex(SystemExit, "cannot inspect port"):
+                self.serve()
+        self.assertFalse(b.LOCK.exists())
+
+    def test_failed_group_lookup_keeps_record(self):
+        quiet(self)
+        b.take_lock()
+        b.PIDFILE.write_text("424242")
+        with unittest.mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 2, "", "")), \
+                unittest.mock.patch.object(os, "killpg") as sent, self.assertRaisesRegex(SystemExit, "cannot inspect"):
+            b.stop()
+        sent.assert_not_called()
+        self.assertTrue(b.LOCK.exists() and b.PIDFILE.exists())
+
+    def test_service_admission_even_in_a_window(self):
+        self.reference()
+        patch(self, require_service_offline=unittest.mock.Mock(side_effect=SystemExit("loaded job")),
+              env_state=lambda: {"ac": True})
+        with unittest.mock.patch.dict(os.environ, BENCH_LOCK_HELD="1"):
+            for start in (self.serve, b.probe, b.kldref):
+                with self.subTest(start=start), self.assertRaisesRegex(SystemExit, "loaded job"):
+                    start()
+
+    def test_recovery_blocks_starts_but_not_stop(self):
+        quiet(self)
+        b.take_lock()
+        (b.LOCK / "recovery").touch()
+        self.assertTrue(b.held_by_another())
+        with unittest.mock.patch.dict(os.environ, BENCH_LOCK_HELD="1", BENCH_CPU_SLOT="test"):
+            self.assertIn("recovery", b.gpu_busy())
+            for start in (self.serve, b.take_lock):
+                with self.assertRaisesRegex(SystemExit, "recovery"):
+                    start()
+            b.stop()
+        self.assertTrue((b.LOCK / "recovery").exists())
+        self.assertTrue((b.LOCK / "bench.py").exists())
 
     def reference(self):
         """What kldref reads, in the test's folder: reference weights, mlx-lm's python and the frozen corpus."""
@@ -2899,6 +3063,7 @@ class Lock(unittest.TestCase):
         code = (f"import sys; sys.path.insert(0, {str(HERE)!r}); import bench as b; from pathlib import Path\n"
                 f"d = Path({str(self.d)!r}); b.LOCK, b.PIDFILE, b.OUT, b.HERE = d / 'window.lock', d / 'server.pid', d, d\n"
                 f"b.REFERENCE, b.MLXLM_PY, b.MLX_PY = d / 'ref', Path(sys.executable), Path(sys.executable)\n"
+                f"b.require_service_offline = lambda: None\n"
                 f"b.gpu_sharers, b.MAX_LOAD1 = (lambda: []), 1e9\n{call}\n")  # the machine's MLX and load are not the test's
         return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 env=child_env(**repo_env()))
@@ -3406,8 +3571,11 @@ class Server(unittest.TestCase):
                     b.stop()
                 p = subprocess.Popen([sys.executable, "-I", str(self.d / "fake.py"), str(self.port), mode,
                                       str(self.d / "boot.txt")], stdout=subprocess.DEVNULL, start_new_session=True)
+                b.SERVER_CHILD = p
                 b.PIDFILE.write_text(str(p.pid))
+                deadline = time.monotonic() + 10
                 while b.health() != 200:
+                    self.assertTrue(p.poll() is None and time.monotonic() < deadline, "stand-in did not start")
                     b.time.sleep(0.05)
                 with self.assertRaises(b.StreamError):
                     b.chat([{"role": "user", "content": "x"}], 4)

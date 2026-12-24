@@ -57,6 +57,7 @@ varies up to 2x for the same text. decode = tokens after the first / time after 
 """
 import ctypes, hashlib, http.client, json, math, os, random, re, runpy, signal, socket, statistics, string, subprocess
 import sys, threading, time, urllib.error, urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -66,7 +67,8 @@ DM = HERE.parent  # this deep-mountain checkout: a new row's harness commit
 # booted any other way takes it here, and stop() gives it back.
 KEYFILE = Path("~/.config/llm-server/api-key").expanduser()
 LOCK = Path("~/.mlx-serve/window.lock").expanduser()
-SERVER_COMM = "mlx-serve"  # what `ps -o comm=` ends with for a server stop() may kill
+SERVER_COMM = "mlx-serve"  # exact basename of the server's executable
+SERVER_CHILD = None  # reap our own child while waiting for its group to disappear
 NO_REPO = "no model repo: run it from a model repo's top level, or set DEEP_MOUNTAIN_REPO to one"
 
 
@@ -860,8 +862,19 @@ def health():
         return None
 
 
+def pgrep(*args):
+    """Only a clean no-match means no processes."""
+    r = subprocess.run(["pgrep", *args], capture_output=True, text=True, timeout=10)
+    pids = r.stdout.split()
+    if r.stderr or r.returncode != (0 if pids else 1) or not all(p.isdigit() for p in pids):
+        sys.exit(f"cannot inspect running processes (pgrep {' '.join(args)})")
+    return pids
+
+
 def group_alive(pgid):
-    return subprocess.run(["pgrep", "-g", str(pgid)], capture_output=True).returncode == 0
+    if SERVER_CHILD is not None and SERVER_CHILD.pid == pgid:
+        SERVER_CHILD.poll()
+    return bool(pgrep("-g", str(pgid)))
 
 
 FOOTPRINT_AT_STOP = {}  # the server's footprint read as stop() begins, for the Sampler that outlives it
@@ -874,9 +887,18 @@ def window_marker():
     return (int(lines[0]), lines[1] if len(lines) > 1 else "?") if lines and lines[0].isdigit() else None
 
 
-def comm(pid):
-    """The command `ps` names for a pid, or "" when none runs."""
-    return subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+def comm(pid, recorded=None):
+    """A process younger than the PID record is a different process, even with the same name."""
+    r = subprocess.run(["ps", "-ww", "-o", "lstart=,comm=", "-p", str(pid)], capture_output=True, text=True,
+                       timeout=10, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+    fields = r.stdout.split(None, 5)
+    if r.returncode or r.stderr or len(fields) != 6:
+        return ""
+    try:
+        started = datetime.strptime(" ".join(fields[:5]), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return ""
+    return fields[5].strip() if recorded is None or started.timestamp() <= recorded else ""
 
 
 def own_pidfile():
@@ -901,6 +923,33 @@ def old_pidfiles():
     return [d / "server.pid" for d in (LEGACY_OUT, old) if d is not None and not d.is_symlink()]
 
 
+def stop_group(pid, recorded=None):
+    """Do not release ownership until the entire detached group has gone."""
+    if pid <= 1 or pid > 2**31 - 1 or pid in (os.getpid(), os.getpgrp()):
+        sys.exit(f"unsafe server pid {pid}; keeping the lock")
+    for sig, polls in ((signal.SIGTERM, 360), (signal.SIGKILL, 6)):
+        if not group_alive(pid):
+            if alive(pid):
+                sys.exit(f"cannot verify {SERVER_COMM} session leader {pid}; keeping the lock")
+            return
+        try:
+            if recorded is not None and sig == signal.SIGTERM:
+                FOOTPRINT_AT_STOP["gib"] = parse_footprint(sh("footprint", "-p", str(pid)))
+            if os.getpgid(pid) != pid or os.getsid(pid) != pid or os.path.basename(comm(pid, recorded)) != SERVER_COMM:
+                sys.exit(f"cannot verify {SERVER_COMM} session leader {pid}; keeping the lock")
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            if not group_alive(pid):
+                return
+            sys.exit(f"cannot verify leader of surviving group {pid}; keeping the lock")
+        for _ in range(polls):
+            if not group_alive(pid):
+                return
+            time.sleep(0.5)
+    if group_alive(pid):
+        sys.exit(f"server group {pid} survived SIGKILL; keeping the lock")
+
+
 def stop():
     """Stop this checkout's server and give back a lock it took. Outside a window it refuses while one runs, whose
     step server this checkout's pidfile may name. It kills only a process that is an mlx-serve: a stale pidfile's pid
@@ -913,29 +962,12 @@ def stop():
     if not pidfile.exists():
         give_back_lock()
         return
-    pid = int(pidfile.read_text())
-    name = comm(pid)
-    if name and not name.endswith(SERVER_COMM):
-        log(f"{pidfile} names pid {pid}, which now runs {name}, not {SERVER_COMM}: killed nothing")
-        pidfile.unlink()
-        give_back_lock()
-        return
-    FOOTPRINT_AT_STOP["gib"] = parse_footprint(sh("footprint", "-p", str(pid)))
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
-    for _ in range(360):
-        if not group_alive(pid):
-            break
-        time.sleep(0.5)
-    else:
-        log("graceful stop timed out after 180 s; SIGKILL")
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        time.sleep(3)
+    if not w and lock_held_elsewhere():
+        sys.exit(held())
+    raw = pidfile.read_text().strip()
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", raw):
+        sys.exit(f"incomplete or invalid {pidfile}; inspect the server before releasing the lock")
+    stop_group(int(raw), pidfile.stat().st_mtime)
     pidfile.unlink()
     give_back_lock()
 
@@ -970,7 +1002,9 @@ def lock_is_ours():
 
 
 def give_back_lock():
-    if lock_is_ours():
+    if lock_is_ours() and not (LOCK / "recovery").exists():
+        if own_pidfile().exists():
+            sys.exit(f"unresolved server record {own_pidfile()}; keeping the lock")
         (LOCK / "bench.py").unlink()
         LOCK.rmdir()
         log(f"gave back {LOCK}")
@@ -1007,25 +1041,26 @@ def marked_holder():
 
 def held():
     """Why the lock is refused, naming the holder when window.sh, refusal-judge.py or bench.py took it."""
+    recovery = "see bench/README.md for recovery"
+    if (LOCK / "recovery").exists():
+        return f"{LOCK}/recovery blocks GPU jobs; {recovery}"
     h = holder() or (None, None, None)
     what, pid, where = h
     if what == "window.sh":
         return (f"another GPU job holds {LOCK}: window.sh pid {pid} in {where}"
                 + ("; wait for it to end" if alive(pid) else
-                   f", which no longer runs. Run `python3 deep-mountain/bench/bench.py stop` in that checkout, then "
-                   f"rm -r {LOCK}"))
+                   f", which no longer runs; {recovery}"))
     if what in ("refusal-judge.py", "migrate-home.sh"):
         return (f"another GPU job holds {LOCK}: {what} pid {pid} in {where}"
-                + ("; wait for it to end" if alive(pid) else f", which no longer runs. rm -r {LOCK}"))
+                + ("; wait for it to end" if alive(pid) else f", which no longer runs; {recovery}"))
     if what == "bench.py" and pid is not None and alive(pid):
         return (f"another GPU job holds {LOCK}: bench.py pid {pid} (a serve, probe or kldref) in {where}. "
-                f"Wait for it to end; if pid {pid} is not bench.py, rm -r {LOCK}")
+                f"Wait for it to end; if pid {pid} is not bench.py, {recovery}")
     if what == "bench.py":
         return (f"another GPU job holds {LOCK}: a server bench.py serve started in {where}. Run "
-                f"`python3 deep-mountain/bench/bench.py stop` there; if that checkout is gone and no server runs, "
-                f"rm -r {LOCK}")
+                f"`python3 deep-mountain/bench/bench.py stop` there; if that checkout is gone, {recovery}")
     return (f"another GPU job holds {LOCK}: a window, deep-mountain/bench/build.sh or a model repo's install script "
-            f"frees it when it ends. If none runs, rm -r {LOCK}")
+            f"frees it when it ends. If none runs, {recovery}")
 
 
 def held_by_another():
@@ -1033,6 +1068,8 @@ def held_by_another():
     process's bench.py marker whose bench.py or server still runs; or a lock with no marker, whose holder cannot be
     checked and so counts as live. False when nothing holds it, or the marker is this checkout's and its holder is
     this process or gone (lock_is_ours)."""
+    if (LOCK / "recovery").exists():
+        return True
     h = holder()
     if h is None:
         return False
@@ -1061,6 +1098,8 @@ def gpu_busy():
     may start then. `where`, `stop`, `check held` and bare usage always may: scripts read `where`, a window's release
     runs `stop`, and `check held` is how one asks. It checks only at start, and only this command line: code that
     imports bench is not guarded."""
+    if (LOCK / "recovery").exists():
+        return held()
     if os.environ.get("BENCH_LOCK_HELD") == "1" or os.environ.get("BENCH_CPU_SLOT") or not held_by_another():
         return None
     return (f"{held()}. bench.py does not start beside it, since its CPU work would move a scored row: run it through "
@@ -1074,7 +1113,30 @@ def lock_held_elsewhere():
     return not lock_is_ours()
 
 
+def require_service_offline():
+    """A registered service can restart between PID checks, even if it has no current process."""
+    if sys.platform != "darwin":
+        return
+    label = "com.llmserver.mlx-serve"
+    for job in (f"system/{label}", f"system/{label}-trial", f"gui/{os.getuid()}/{label}"):
+        try:
+            status = subprocess.run(["/bin/launchctl", "print", job], capture_output=True, timeout=10).returncode
+        except (OSError, subprocess.SubprocessError):
+            sys.exit(f"cannot inspect {job}; refusing to start")
+        if status == 0:
+            sys.exit(f"{job} is loaded; refusing to start even if it has no running process")
+        if status != 113:  # launchctl's service-not-found status
+            sys.exit(f"cannot confirm {job} is unloaded (status {status}); refusing to start")
+
+
+def require_gpu_available():
+    if (LOCK / "recovery").exists():
+        sys.exit(held())
+    require_service_offline()
+
+
 def take_lock():
+    require_gpu_available()
     if os.environ.get("BENCH_LOCK_HELD") == "1":
         return
     LOCK.parent.mkdir(parents=True, exist_ok=True)
@@ -1100,7 +1162,9 @@ def quiet():
     t0, said = time.monotonic(), set()
     while True:
         load, shared = os.getloadavg()[0], gpu_sharers()
-        servers = [str(pid) for pid, name in shared or [] if name == SERVER_COMM]
+        if shared is None:
+            sys.exit("cannot inspect GPU users; refusing to start")
+        servers = [str(pid) for pid, name in shared if name == SERVER_COMM]
         if servers and os.environ.get("BENCH_LOCK_HELD") != "1":
             sys.exit(server_runs(servers))
         if load <= MAX_LOAD1 and not shared:
@@ -1123,8 +1187,9 @@ def quiet():
 def gpu_sharers():
     """[[pid, command]] of each process outside the harness (harness_roots and what they started) that runs MLX: it
     maps one of MLX_FILES (lsof), or is an mlx-serve. [] when none does; None when ps reads nothing, or lsof reads
-    nothing and ps names no other mlx-serve, which is unknown: no flag, and no wait."""
-    procs, files = parse_cpu_times(sh("ps", "-Ao", "pid=,ppid=,time=,comm=")), sh("lsof", "-n", "-Fpn")
+    nothing and ps names no other mlx-serve. An unknown reading blocks a start."""
+    procs = parse_cpu_times(sh("ps", "-Ao", "pid=,ppid=,time=,comm=", checked=True))
+    files = sh("lsof", "-w", "-n", "-Fpn", checked=True)
     if not procs:
         return None
     ours, mapped, pid = process_tree(procs, harness_roots()), set(), None
@@ -1278,7 +1343,7 @@ STARTING = (urllib.error.URLError, ConnectionError, TimeoutError, socket.timeout
 
 def other_servers():
     """The pids of every mlx-serve that runs, as pgrep finds them."""
-    return subprocess.run(["pgrep", "-x", SERVER_COMM], capture_output=True, text=True).stdout.split()
+    return pgrep("-x", SERVER_COMM)
 
 
 def server_runs(pids):
@@ -1303,28 +1368,55 @@ def serve(cfg):
     """Start a config's server and wait until it answers, drafts as the config says, refuses a request without the key
     when told --api-key-strict, and has read the n-gram table into the page cache. Returns ready_s, the time to the
     first reply; ngram_warm_s, the server's own time for that read; and warm_wait_s, how long after ready it ended."""
-    global TOK, MODEL
+    global TOK, MODEL, SERVER_CHILD
     if lock_held_elsewhere():  # before stop(): another job's server is not this checkout's to kill
         sys.exit(held())
+    require_gpu_available()
     stop()
     if os.environ.get("BENCH_LOCK_HELD") != "1":  # a window has waited for every mlx-serve to end; alone, check here
         others = other_servers()
         if others:
             sys.exit(server_runs(others))
     take_lock()
-    try:  # until the pidfile exists, stop() cannot know the lock is ours: give it back on any exit
+    try:
         quiet()
-        if subprocess.run(["lsof", "-nP", f"-iTCP:{PORT}", "-sTCP:LISTEN"], capture_output=True).returncode == 0:
+        # -w suppresses unrelated mount warnings (such as inaccessible backup volumes).
+        listeners = subprocess.run(["lsof", "-w", "-nP", f"-iTCP:{PORT}", "-sTCP:LISTEN"], capture_output=True,
+                                   timeout=10)
+        if listeners.returncode == 0:
             sys.exit(f"port {PORT} is taken")
+        if listeners.returncode != 1 or listeners.stderr or listeners.stdout:
+            sys.exit(f"cannot inspect port {PORT}; refusing to start")
         (OUT / "logs").mkdir(parents=True, exist_ok=True)
         logpath = OUT / "logs" / f"{cfg['name']}.log"
         BOOT.update(log=logpath, offset=logpath.stat().st_size if logpath.exists() else 0, cut=None)
         env = dict(os.environ, MLX_SERVE_API_KEY=key(), **cfg["env_all"])
+        require_gpu_available()
         t0 = time.monotonic()
-        p = subprocess.Popen(cfg["argv"], stdout=open(logpath, "ab"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             env=env, start_new_session=True)
-        PIDFILE.write_text(str(p.pid))
+        pending = PIDFILE.with_suffix(".pid.pending")
+        PIDFILE.touch(exist_ok=False)  # an interrupted launch leaves an invalid record: stop() must refuse
+        pending.touch(exist_ok=False)
     except BaseException:
+        give_back_lock()
+        raise
+    p = None
+    try:
+        with logpath.open("ab") as output:
+            p = SERVER_CHILD = subprocess.Popen(cfg["argv"], stdout=output, stderr=subprocess.STDOUT,
+                                                stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        pending.write_text(str(p.pid))
+        pending.replace(PIDFILE)
+    except BaseException as e:
+        if p is None and not isinstance(e, Exception):
+            raise  # interrupted during Popen: the child may already exist
+        if p is not None:
+            try:
+                stop_group(p.pid)
+            except BaseException:
+                print(f"cannot confirm shutdown of detached server group {p.pid}; keeping the lock", file=sys.stderr)
+                raise
+        pending.unlink(missing_ok=True)
+        PIDFILE.unlink(missing_ok=True)
         give_back_lock()
         raise
     try:  # whatever ends the wait, a failed check or an error, no server is left running
@@ -1673,9 +1765,10 @@ def disturbed(e0, row, cfg):
         ({"GPU_SHARED"} if row.get("gpu_shared") else set())
 
 
-def sh(*cmd):
+def sh(*cmd, checked=False):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        return "" if checked and (r.returncode or r.stderr) else r.stdout
     except (subprocess.TimeoutExpired, OSError):
         return ""
 
@@ -4173,6 +4266,7 @@ def kldref():
     old = {sg: signal.signal(sg, lambda n, f: sys.exit(128 + n)) for sg in (signal.SIGTERM, signal.SIGHUP)}
     try:
         quiet()
+        require_gpu_available()
         kld_dir = OUT / "kld"
         kld_dir.mkdir(parents=True, exist_ok=True)
         parts = {part: kld_dir / f"release.{part}.json" for part in PARTS}
@@ -4369,6 +4463,7 @@ def probe():
     if others:
         sys.exit(f"mlx-serve runs as pid {' '.join(others)}: it would share the GPU and memory being measured. Stop "
                  "it, or run probe in a window")
+    require_gpu_available()
     give_back_lock()  # a stale lock of this checkout's, which serve()'s stop() would free too
     # A TERM or HUP to this process alone must not leave the probe on the GPU after the lock is freed: as an
     # exception, it makes subprocess.run kill its child first. From before the lock is taken, so none is left held.
@@ -4376,6 +4471,7 @@ def probe():
     try:
         take_lock()
         quiet()
+        require_gpu_available()
         out = subprocess.run([str(MLX_PY), "-I", str(HERE / "probe.py")], check=True, stdout=subprocess.PIPE,
                              text=True).stdout
     finally:
