@@ -12,6 +12,8 @@ it pins none, which is the development setting. Standard library only.
   python3 serve/service.py plan --home DIR [--models ID,...]  preview the selected plan, as JSON
   python3 serve/service.py render --home DIR --endpoint URL [--models ID,...]
                                                        install it under DIR; one `KIND PATH` line a changed file
+  python3 serve/service.py file-launch --plan JSON --asset-root DIR --key-file PATH [--port N --model ID]
+                                                       validate a private file and print a launch specification
   python3 serve/service.py installed --home DIR        the installed files against the plan render recorded, and
                                                        the commits it read against recipes.json's pins
   python3 serve/service.py facts --home DIR            the recorded plan's facts verify.sh checks, as sh assignments
@@ -23,7 +25,7 @@ render's KIND is server (the LaunchAgent, its sandbox profile, its packs and mod
 restart), health (the health check), client (the client configs) or record (launch.json). DEEP_MOUNTAIN_GIT_BASE
 replaces https://github.com as where the model repos are read, for tests.
 """
-import argparse, ctypes, hashlib, importlib.util, json, os, plistlib, re, shlex, subprocess, sys
+import argparse, ctypes, hashlib, importlib.util, json, os, plistlib, re, shlex, stat, subprocess, sys
 from pathlib import Path
 
 SERVE = Path(__file__).resolve().parent
@@ -459,13 +461,90 @@ def plan(serve, registry, home, requested=None):
 
 
 # --- what render installs ---------------------------------------------------------------------------------------
-def argv(pl, p):
-    """mlx-serve's command line: the build, what serve/ owns, then the process-wide flags in name order."""
-    out = [pl["build"], "--model", str(p["served"] / pl["default"]), "--model-dir", str(p["served"]),
-           "--host", HOST, "--port", str(PORT), "--api-key-env", KEY_ENV, "--api-key-strict", "--log-file", "off"]
+def argv(pl, p, *, key_file=None, port=PORT, single=False):
+    """One engine command line. Only a separate file launch bypasses the login job's key shell."""
+    out = [pl["build"], "--model", str(p["served"] / pl["default"])]
+    if not single:
+        out += ["--model-dir", str(p["served"])]
+    out += ["--host", HOST, "--port", str(port)]
+    if key_file is None:
+        out += ["--api-key-env", KEY_ENV]
+    else:
+        out += ["--no-plugins", "--api-key-file", str(key_file)]
+    out += ["--api-key-strict", "--log-file", "off"]
     for f, v in sorted(pl["args"].items()):
         out += [f] if v is None else [f, v]
     return out
+
+
+def private_key(path):
+    """Check the opened descriptor before reading. Do not block on a FIFO or follow a final symlink."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.geteuid()
+                    or stat.S_IMODE(st.st_mode) != 0o600):
+                raise Problems("need a single-link regular key file owned by the caller with mode 0600")
+            raw = os.read(fd, 4096)
+        finally:
+            os.close(fd)
+    except OSError:
+        raise Problems("cannot open or read the private key file") from None
+    value = raw.strip(b" \t\r\n")
+    if len(raw) != st.st_size or len(raw) >= 4096 or not re.fullmatch(rb"[A-Za-z0-9._~+/-]+=*", value):
+        raise Problems("need one nonempty bearer token in a file of at most 4095 bytes")
+    return value.decode("ascii")
+
+
+def check_trial_key(port, path):
+    if port == PORT:
+        return
+    default = Path(CLIENT_KEY).expanduser()
+    try:
+        # Two spellings can identify the same file on a case-insensitive volume.
+        if path.resolve() == default.resolve() or path.samefile(default):
+            raise Problems("use a separate throwaway credential for a trial")
+    except FileNotFoundError:
+        pass  # The serving account need not have a default client key.
+    except OSError:
+        raise Problems("cannot distinguish the trial credential from the default key") from None
+
+
+def file_launch(pl, asset_root, key_file, port=PORT, model=None):
+    """Preflight under the serving identity. The returned launch facts contain no credential bytes."""
+    if not asset_root.is_absolute() or not key_file.is_absolute():
+        raise Problems("use absolute asset and key paths")
+    if asset_root.exists() and key_file.exists() and any(asset_root.samefile(d) for d in key_file.resolve().parents):
+        raise Problems("keep the key file outside the release")
+    if not 1 <= port <= 65535 or (model is not None and port == PORT):
+        raise Problems("choose a separate port for a single-model trial")
+    check_trial_key(port, key_file)
+    ids = list(pl["models"])
+    default = model if model is not None else pl["default"]
+    build = Path(pl["build"]).parent.name
+    if not BUILD.fullmatch(build) or default not in ids or not all(ID.fullmatch(i) for i in ids):
+        raise Problems("invalid build or model selection")
+    if pl["env"]:
+        raise Problems("file launches require a plan without process-wide environment settings")
+    # A new recipe option needs review before it can reach a system job.
+    numeric = {"--ctx-size", "--kv-quant", "--max-resident-models", "--prefill-chunk"}
+    for flag, value in pl["args"].items():
+        if flag == "--warmup-full" and value is None:
+            continue
+        if flag in numeric and isinstance(value, str) and re.fullmatch(r"[0-9]+", value):
+            continue
+        if flag == "--prefix-cache-mem" and isinstance(value, str) and re.fullmatch(r"[0-9]+GB", value):
+            continue
+        raise Problems("unreviewed argument or value in the recorded plan")
+    if type(pl["ctx"]) is not int or str(pl["ctx"]) != pl["args"].get("--ctx-size"):
+        raise Problems("the recorded context length differs from the command")
+    private_key(key_file)
+    staged = dict(pl, default=default, build=str(asset_root / "builds" / build / "mlx-serve"))
+    command = argv(staged, {"served": asset_root / "served"}, key_file=key_file, port=port, single=model is not None)
+    selected = [default] if model is not None else [default] + [i for i in ids if i != default]
+    return {"uid": os.geteuid(), "port": port, "argv": command,
+            "listed": listed([{"id": i, "context_length": pl["ctx"]} for i in selected])}
 
 
 def server_plist(pl, p):
@@ -772,6 +851,12 @@ def main(argv_=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
     sub.add_parser("listed")
+    launch = sub.add_parser("file-launch")
+    launch.add_argument("--plan", type=Path, required=True)
+    launch.add_argument("--asset-root", type=Path, required=True)
+    launch.add_argument("--key-file", type=Path, required=True)
+    launch.add_argument("--port", type=int, default=PORT)
+    launch.add_argument("--model")
     sb = sub.add_parser("sandboxed")
     sb.add_argument("--pid", required=True, type=int)
     for c in ("paths", "models", "plan", "render", "installed", "facts", "stamp"):
@@ -787,6 +872,19 @@ def main(argv_=None):
         if c == "render":
             s.add_argument("--endpoint", required=True)
     a = ap.parse_args(argv_)
+    if a.cmd == "file-launch":
+        try:
+            if os.geteuid() == 0:
+                raise Problems("run as the serving account, without sudo")
+            spec = file_launch(json.loads(a.plan.read_bytes()), a.asset_root, a.key_file, a.port, a.model)
+        except Problems as e:
+            print(e, file=sys.stderr)
+            return 1
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            print("cannot read the launch plan", file=sys.stderr)
+            return 1
+        print(json.dumps(spec, indent=2))
+        return 0
     if a.cmd == "sandboxed":
         try:
             got = sandboxed(a.pid)

@@ -182,8 +182,9 @@ server_ready() {
 key() { head -1 "$KEY_FILE" 2>/dev/null; }
 # curl_hdr HEADER CURL-ARGS...
 curl_hdr() {
-	_h=$1; shift
-	printf 'header = "%s"\n' "$_h" | curl -q --noproxy '*' -K - "$@"
+	# Reject quotes, backslashes and control characters in curl's config syntax.
+	case $1 in *'"'*|*\\*|*[![:print:]]*) return 1 ;; esac
+	printf 'header = "%s"\n' "$1" | { shift; curl -q --noproxy '*' -K - "$@"; }
 }
 # http_code URL [KEY]
 http_code() {
