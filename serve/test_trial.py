@@ -39,9 +39,10 @@ class Trial(LayoutFixture):
         self.out = self.home / "candidate"
         self.target = trial.location("sample")
 
-    def prepare(self):
+    def prepare(self, *, installed_selection=False):
         with patch.object(service, "private_key", side_effect=AssertionError):
-            trial.prepare(self.home, self.review, "_fixture", "sample", self.launcher, self.out)
+            trial.prepare(self.home, self.review, "_fixture", "sample", self.launcher, self.out,
+                          installed_selection=installed_selection)
         return json.loads((self.out / "trial.json").read_bytes())
 
     def test_only_the_reviewed_model_and_pinned_flags_reach_the_job(self):
@@ -49,6 +50,7 @@ class Trial(LayoutFixture):
         login.write_text(json.dumps(dict(json.loads(login.read_text()), args={"--ctx-size": "99999"})))
         before = login.read_bytes()
         rec = self.prepare()
+        self.assertEqual(rec["schema"], "deep-mountain/trial/v1")
         self.assertEqual(login.read_bytes(), before)
         self.assertFalse(self.base.exists())
         job = plistlib.loads((self.out / "job.plist").read_bytes())
@@ -121,8 +123,8 @@ class Trial(LayoutFixture):
             self.prepare()
         self.assertFalse(self.out.exists())
 
-    def stage(self):
-        rec = self.prepare()
+    def stage(self, *, installed_selection=False):
+        rec = self.prepare(installed_selection=installed_selection)
         target = self.target
         target.mkdir(parents=True)
         (self.base / "gate").touch(mode=0o640)
@@ -205,6 +207,144 @@ class Trial(LayoutFixture):
             (self.target / "trial.sb").write_text("(allow default)")
             with self.assertRaises(ValueError):
                 self.verify(rec)
+
+    def pin_recipe(self, recipe):
+        name = recipe["model"]
+        cache = self.paths["recipes"] / (name + ".git")
+        (cache / "recipe.json").write_text(json.dumps(recipe))
+        git = ["git", "-C", str(cache)]
+        subprocess.run(git + ["-c", "user.name=Test", "-c", "user.email=fixture",
+                              "-c", "commit.gpgsign=false", "commit", "-qam", name], check=True)
+        pin = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+        for path in (service.REGISTRY, self.paths["launch"]):
+            data = json.loads(path.read_text())
+            data["recipes"][name] = {"commit": pin}
+            path.write_text(json.dumps(data))
+
+    def pin_engine(self):
+        recipe = json.loads((self.paths["recipes"] / "base.git/recipe.json").read_text())
+        recipe["engine"] = {"name": "mlx-serve", "git": "https://example.org/mlx-serve.git", "tag": "v1",
+                            "commit": "a" * 40, "patches": [{"path": "patches/buffers.patch", "sha256": "b" * 64}],
+                            "deps": {"zig": {"version": "0.17.0", "sha256": "c" * 64}}}
+        self.pin_recipe(recipe)
+
+    def second_recipe(self, ctx="4096", withdrawn=False, patch_hash="b" * 64):
+        # Give the variant its own pinned recipe, distinct limits and the same drafter.
+        self.pin_engine()
+        cache = self.paths["recipes"] / "variant.git"
+        shutil.copytree(self.paths["recipes"] / "base.git", cache)
+        recipe = json.loads((cache / "recipe.json").read_text())
+        recipe.update(model="variant", withdrawn=withdrawn, launch={"args": {"--ctx-size": ctx}, "env": {}})
+        recipe["engine"]["patches"][0]["sha256"] = patch_hash
+        digest = hashlib.sha256(b"different").hexdigest()
+        (cache / "pack.sha256").write_text(f"{digest} model.safetensors\n")
+        self.pin_recipe(recipe)
+        for path in (self.paths["launch"], service.SERVE_JSON, self.paths["settings"]):
+            data = json.loads(path.read_text())
+            if path in (self.paths["launch"], service.SERVE_JSON):
+                data["models"]["variant"]["recipe"] = "variant"
+                data["default"] = "variant"
+            if path == self.paths["launch"]:
+                data["models"]["variant"]["settings"] = {}
+            if path == self.paths["settings"]:
+                data[str(self.paths["served"] / "variant")] = {}
+            path.write_text(json.dumps(data))
+        self.review = layout.manifest(self.root, layout.inventory(self.home))
+
+    def test_selection_uses_catalog_default_and_both_settings(self):
+        self.second_recipe()
+        rec = self.stage(installed_selection=True)
+        self.assertEqual(rec["schema"], trial.SELECTION_SCHEMA)
+        self.assertEqual(rec["spec"]["listed"], "variant:4096 base:4096")
+        argv = rec["spec"]["argv"]
+        served = self.target / "release/served"
+        self.assertEqual(argv[argv.index("--model") + 1], str(served / "variant"))
+        self.assertEqual(argv[argv.index("--model-dir") + 1], str(served))
+        self.assertEqual(plistlib.loads((self.out / "job.plist").read_bytes())["ProgramArguments"][7:], argv)
+        self.assertEqual(json.loads((self.out / trial.SETTINGS).read_bytes()),
+                         {str(served / "base"): {"max_ops_per_buffer": 123}, str(served / "variant"): {}})
+        self.verify(rec)
+        with patch.object(service, "file_launch", side_effect=AssertionError):
+            links = {**rec["assets"]["links"], "served/variant": "../models/base"}
+            with self.assertRaisesRegex(ValueError, "same pack"):
+                self.verify({**rec, "assets": dict(rec["assets"], links=links)})
+            with patch.object(trial, "PORT", service.PORT), self.assertRaisesRegex(ValueError, "separate port"):
+                self.verify(rec)
+            for change in ({"schema": trial.SCHEMA}, {"schema": "unknown"},
+                           {"plan": dict(rec["plan"], default="base")},
+                           {"assets": dict(rec["assets"], build="other")},
+                           {"assets": dict(rec["assets"], models=["variant"])},
+                           {"assets": dict(rec["assets"], settings={})}):
+                with self.assertRaises(ValueError):
+                    self.verify({**rec, **change})
+            (served / "other").symlink_to("../models/base")
+            with self.assertRaises(ValueError):
+                self.verify(rec)
+
+    def test_selection_requires_complete_inventory_and_multiple_ids(self):
+        with self.assertRaises(ValueError):
+            self.prepare(installed_selection=True)
+        login = self.paths["launch"]
+        data = json.loads(login.read_text())
+        del data["models"]["variant"]
+        login.write_text(json.dumps(data))
+        self.review = layout.manifest(self.root, layout.inventory(self.home))
+        with self.assertRaisesRegex(ValueError, "multiple models"):
+            self.prepare(installed_selection=True)
+        self.assertFalse(self.out.exists())
+
+    def test_selection_refuses_disagreement_between_pinned_recipes(self):
+        self.second_recipe(ctx="8192")
+        with self.assertRaisesRegex(ValueError, "invalid trial recipe"):
+            self.prepare(installed_selection=True)
+        self.assertFalse(self.out.exists())
+
+    def test_selection_refuses_withdrawn_recipe(self):
+        self.second_recipe(withdrawn=True)
+        with self.assertRaisesRegex(ValueError, "invalid trial recipe"):
+            self.prepare(installed_selection=True)
+        self.assertFalse(self.out.exists())
+
+    def test_selection_refuses_missing_engine(self):
+        self.review = layout.manifest(self.root, layout.inventory(self.home))
+        with self.assertRaisesRegex(ValueError, "invalid trial engine"):
+            self.prepare(installed_selection=True)
+        self.assertFalse(self.out.exists())
+
+    def test_selection_refuses_different_patch_with_same_flags(self):
+        self.second_recipe(patch_hash="d" * 64)
+        with self.assertRaisesRegex(ValueError, "different engines"):
+            self.prepare(installed_selection=True)
+        self.assertFalse(self.out.exists())
+
+    def test_selection_refuses_two_ids_pointing_to_one_pack(self):
+        self.pin_engine()
+        for path in (self.paths["launch"], service.SERVE_JSON):
+            data = json.loads(path.read_text())
+            data["models"]["variant"]["pack"] = data["models"]["base"]["pack"]
+            path.write_text(json.dumps(data))
+        link = self.paths["served"] / "variant"
+        link.unlink()
+        link.symlink_to(self.paths["models"] / "base")
+        self.review = layout.manifest(self.root, layout.inventory(self.home))
+        with self.assertRaisesRegex(ValueError, "same pack"):
+            self.prepare(installed_selection=True)
+        self.assertFalse(self.out.exists())
+
+    def test_cli_explicit_selection_with_shared_recipe(self):
+        self.pin_engine()
+        review = self.home / "review.json"
+        review.write_text(json.dumps(layout.manifest(self.root, layout.inventory(self.home))))
+        argv = ["trial.py", "prepare", "--account", "_fixture", "--manifest", str(review), "--tag", "sample",
+                "--launcher", str(self.launcher), "--out", str(self.out)]
+        with patch.object(Path, "home", return_value=self.home), patch.object(sys, "argv", argv):
+            with self.assertRaises(ValueError):
+                trial.main()
+            argv.append("--installed-selection")
+            trial.main()
+        rec = json.loads((self.out / "trial.json").read_bytes())
+        self.assertEqual(rec["spec"]["listed"], "base:4096 variant:4096")
+        self.assertEqual(list(rec["assets"]["commits"]), ["base"])
 
 
 class Gate(unittest.TestCase):
