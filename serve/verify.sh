@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run from the model checkout as the serving user. Only --inference sends
+# Run from the model checkout without sudo. Only --inference sends
 # prompts and changes the resident models. See README.md for host checks.
 set +x
 set -u
@@ -13,13 +13,17 @@ fi
 case $#:${1:-} in
 	0:) inference=no ;;
 	1:--inference) inference=yes ;;
-	*) echo "usage: sh deep-mountain/serve/verify.sh [--inference]" >&2; exit 2 ;;
+	4:--client) inference=no ;;
+	*) echo "usage: sh deep-mountain/serve/verify.sh [--inference | --client local|https SPEC CLIENT_KEY_FILE]" >&2; exit 2 ;;
 esac
 readonly verify_uid inference
 
 SERVE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=serve/lib.sh
 . "$SERVE/lib.sh"
+if [ "${1:-}" = --client ]; then
+	exec python3 "$SERVE/check_client.py" "$2" "$3" "$4" "$LLM_HTTPS_PORT"
+fi
 [ "$verify_uid" = "$LLM_UID" ] || die "run as the configured serving user, without sudo"
 check_user
 
@@ -186,6 +190,8 @@ fi
 
 step "Endpoint"
 set +x  # config.env may have enabled tracing
+set +a
+unset KEY
 KEY=$(key) || die "cannot read the server key"
 [ -n "$KEY" ] || die "empty server key"
 code_hdr() { curl_hdr "$1" -s -o /dev/null -m 20 -w '%{http_code}' "$2"; }

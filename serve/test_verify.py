@@ -9,7 +9,7 @@ VERIFY = Path(__file__).with_name("verify.sh")
 # opt-in path should ever send a completion request, even when more than one model runs.
 LIB = r"""
 echo library >>events
-LLM_UID=501 LLM_USER=fixture LLM_HOME=$PWD LLM_PORT=1234
+LLM_HTTPS_PORT=443 LLM_UID=501 LLM_USER=fixture LLM_HOME=$PWD LLM_PORT=1234
 MLX_SERVE_LABEL=server HEALTH_LABEL=health KEY_FILE=key MLX_SERVE_PLIST=agent
 SERVE_STARTED=started SANDBOX_EXEC=sandbox SANDBOX_PROFILE=profile
 TAILSCALED=daemon P_BREW_TAILSCALED=absent L_TAILSCALED=label P_TAILSCALED=daemon.plist
@@ -78,6 +78,8 @@ class Verify(unittest.TestCase):
             (d / "dirname").write_text('#!/bin/sh\necho dirname >>events\necho .\n')
             (d / "dirname").chmod(0o755)
             (d / "lib.sh").write_text(LIB + fault)
+            (d / "python3").write_text('#!/bin/sh\necho "$2 $3 $4 $5" >>events\n')
+            (d / "python3").chmod(0o755)
             (d / "started").write_text("current")
             (d / "events").touch()
             (d / "requests").touch()
@@ -102,6 +104,13 @@ class Verify(unittest.TestCase):
         self.assertIn("library", events)
         self.assertNotIn("paths", events)
         self.assertNotIn("key", events)
+
+    def test_client_login_never_reads_the_service_key(self):
+        for mode in ("local", "https"):
+            rc, out, events, requests = self.verify("--client", mode, "spec", "client", uid=502)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(events, ["dirname", "library", f"{mode} spec client 443"])
+            self.assertEqual(requests, [])
 
     def test_invalid_arguments_never_trigger_inference(self):
         for args in [("--unknown",), ("--inference", "extra")]:

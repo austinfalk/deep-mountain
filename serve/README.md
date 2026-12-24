@@ -117,6 +117,57 @@ An extra path on that endpoint stops verification. Check
 A zero exit status covers the requested checks only. Review any inconclusive
 network probes. Neither command verifies the host firewall or SSH policy.
 
+### File credentials for a separate system job
+
+The optional `file-launch` command checks a credential as the unprivileged
+serving account. It emits a launch specification for review and leaves
+the login job and installed files alone. It starts no processes. Use a
+trusted copy of the installed `launch.json` as `PLAN`, the absolute path
+to a reviewed release as `ASSETS` and an absolute server key path.
+Keep the key outside the release. Supply a clean environment and protect
+the specification from changes by the service before client use.
+
+    python3 deep-mountain/serve/service.py file-launch --plan "$PLAN" \
+        --asset-root "$ASSETS" --key-file "$SERVER_KEY_FILE" >"$SPEC"
+
+The command uses the release's `builds` and `served` directories, disables
+plugins and sets `--api-key-file` and `--api-key-strict`. It accepts only
+reviewed recipe flags and no process-wide recipe environment. Check the
+assets, job ownership, sandbox, settings and launch evidence separately.
+The specification contains paths and arguments. Keep it local.
+
+Use separate regular files for the server and client, each owned by its
+reader with mode 0600 and a single link. Keep each file under 4096 bytes,
+including whitespace, with one nonempty bearer token. Never put the
+credential in shell arguments, environment variables, job definitions
+or logs. Check that process listings and logs stay clear during qualification.
+
+For a trial, append `--port "$TRIAL_PORT" --model "$MODEL_ID"` to
+`file-launch` and provision a fresh throwaway credential privately for
+both sides. Trial ports reject the default key path and support only
+local checks. They cannot detect a copy of a production key at a different
+path. Keep the original personal key intact for clients and rollback.
+Copying it to the service for cutover requires separate approval.
+
+From an ordinary client login on the serving Mac, check each path
+independently against the reviewed specification.
+
+    time sh deep-mountain/serve/verify.sh --client local "$SPEC" "$CLIENT_KEY_FILE"
+    time sh deep-mountain/serve/verify.sh --client https "$SPEC" "$CLIENT_KEY_FILE"
+
+These checks expect the system job `com.llmserver.mlx-serve` or its
+`-trial` counterpart. They stop before reading the key if the login cannot
+confirm the job's identity, exact command and sole loopback listener.
+Some logins cannot inspect another account's sockets with `lsof`. Treat
+that as incomplete verification and obtain host evidence separately.
+Keep the verifier unprivileged.
+
+HTTPS also requires the dedicated tailnet route. Both modes check health,
+401 responses for missing and wrong keys, protected metrics and a 200
+response listing the expected models and contexts. They send no prompts
+and skip administrative checks. Record startup and verification times
+separately for comparison with the login job.
+
 ### Administrator checklist
 
 After setup, after network or security changes, and during release
@@ -442,6 +493,7 @@ Place machine overrides in the model checkout’s local `config.env`.
     python3 deep-mountain/serve/test_serve.py
     python3 deep-mountain/serve/test_service.py
     python3 deep-mountain/serve/test_verify.py
+    python3 deep-mountain/serve/test_credentials.py
 
 No root, and nothing on the machine changes. The battery watchdog runs with
 stubs in place of `pmset`, `logger` and `shutdown`. The server renders into a

@@ -964,6 +964,13 @@ class Lib(unittest.TestCase):
         self.assertNotIn("s3cret", args)
         self.assertIn('header = "Authorization: Bearer s3cret"', rest)
 
+    def test_curl_hdr_rejects_config_injection(self):
+        script = 'curl() { echo called; }; curl_hdr "$HEADER"'
+        for value in ('"\\nurl = "other"', "x\\y", "x\ny", "x\ry"):
+            self.assertEqual(self.sh(script, {"HEADER": value}), (1, "", ""))
+        for value in ("X-Api-Key;", "Authorization: Bearer a+/-~_.,:="):
+            self.assertEqual(self.sh(script, {"HEADER": value}), (0, "called\n", ""))
+
     def test_url_port_and_endpoint_url(self):
         rc, out, err = self.sh('url_port https://llm.example.com; echo; url_port https://llm.example.com:8443; echo; '
                                'endpoint_host() { echo llm.example.com; }; endpoint_url; echo; '
