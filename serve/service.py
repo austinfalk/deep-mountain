@@ -63,6 +63,13 @@ class Problems(Exception):
     """Every reason the service cannot be rendered, one a line."""
 
 
+def asset_paths(root):
+    """Immutable release inputs, independent of the client and runtime homes."""
+    root = Path(root)
+    return {"models": root / "models", "builds": root / "builds", "drafters": root / "drafters",
+            "served": root / "served", "settings": root / "model-settings.json"}
+
+
 def paths(home):
     """Where the service lives under the user's home."""
     h = Path(home)
@@ -72,10 +79,7 @@ def paths(home):
             "plist": h / "Library" / "LaunchAgents" / f"{LABEL}.plist",
             "health_plist": h / "Library" / "LaunchAgents" / f"{HEALTH_LABEL}.plist",
             "log": logs / "mlx-serve.log", "health_log": logs / "mlx-serve-health.log",
-            "models": h / ".mlx-serve" / "models", "builds": h / ".mlx-serve" / "builds",
-            # The packs served, one link each, named for the id clients see: --model-dir lists only these.
-            "served": h / ".mlx-serve" / "served",
-            "settings": h / ".mlx-serve" / "model-settings.json",
+            **asset_paths(h / ".mlx-serve"),
             "lock": h / ".mlx-serve" / "window.lock",
             "state": state, "launch": state / "launch.json", "health_sh": state / "mlx-serve-health.sh",
             "sandbox": state / "mlx-serve.sb",

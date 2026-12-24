@@ -223,6 +223,57 @@ preparing a fresh one. A build can leave applied recipe patches. Check the
 converter path in the model guide. Finish each pack's own verification,
 then repeat the inventory from the machine checkout.
 
+## Rehearse a model copy
+
+This optional tool reads an existing per-model installation and its pinned
+recipe cache. Run it as the serving user. It works offline and does not
+read the key, start the engine or install jobs.
+
+```sh
+python3 deep-mountain/serve/layout.py --model inkling-2-mini
+```
+
+The inventory lists relative asset paths, logical sizes, recipe hashes,
+settings and proposed links. It checks file types and link targets without
+reading the weights. Repeat `--model` for more IDs or omit it for the full
+installed selection. A trial may select a single extra without the default.
+The current build layout and converted pack metadata are explicit allowlists.
+Review unexpected files before changing those lists.
+
+To rehearse a copy, allow space for a full independent copy. Choose an
+unused destination in a trusted private directory outside the installation.
+Hashing reads all selected files. It checks pinned regular packs and
+drafters against the recipe manifests. The remaining hashes, including the
+build, converted metadata and local variants, describe the local files.
+Check their provenance independently before trusting them.
+
+```sh
+umask 077
+scratch=$(mktemp -d) || exit 1
+scratch=$(cd "$scratch" && pwd -P) || exit 1
+python3 deep-mountain/serve/layout.py --model inkling-2-mini --hash >"$scratch/review.json"
+```
+
+Review the manifest before proceeding. Keep it private. Use the same
+selection for the copy.
+
+```sh
+python3 deep-mountain/serve/layout.py --model inkling-2-mini \
+  --manifest "$scratch/review.json" --stage "$scratch/release"
+```
+
+The tool verifies each digest, rebuilds relative links and writes
+`model-settings.json` keyed to the final served paths. It publishes the
+complete tree with an atomic rename that refuses an existing destination.
+A repeat verifies the existing tree, copies zero assets and stops on drift.
+After an interruption, inspect any leftover `.stage-*` directory before
+removing your own scratch files.
+
+The copy remains owned by the caller. A separate administrator step would
+be needed to install protected assets for another identity, regenerate
+settings for that location and verify ownership. Never run this checkout
+with sudo to create a protected release.
+
 ## Choose models
 
 After joining the tailnet, run from the machine checkout as the serving user.
