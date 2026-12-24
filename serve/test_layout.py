@@ -20,7 +20,7 @@ def put(p, data):
     p.write_text(json.dumps(data) if isinstance(data, dict) else data)
 
 
-class Layout(unittest.TestCase):
+class LayoutFixture(unittest.TestCase):
     def setUp(self):
         clean = patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, clear=True)
         clean.start()
@@ -36,7 +36,7 @@ class Layout(unittest.TestCase):
         for f in layout.BUILD_FILES:
             put(build / f, f)
         cache = p["recipes"] / "base.git"
-        recipe = {"launch": {"env": {"MLX_MAX_OPS_PER_BUFFER": "123"}},
+        recipe = {"model": "base", "launch": {"args": {"--ctx-size": "4096"}, "env": {"MLX_MAX_OPS_PER_BUFFER": "123"}},
                   "weights": {"pack": {"manifest": "pack.sha256", "convert": {}},
                               "draft": {"ref": "org/shared@revision", "manifest": "draft.sha256"}}}
         put(cache / "recipe.json", recipe)
@@ -71,7 +71,8 @@ class Layout(unittest.TestCase):
         put(p["launch"], {"schema": "deep-mountain/serve-launch/v1", "build": str(build / "mlx-serve"),
                           "default": "base", "models": recorded, "env_mode": "per-model",
                           "recipes": {"base": {"commit": pin}}, "endpoint": "private-client-value"})
-        for attr, data in [("SERVE_JSON", {"models": models, "build": "demo", "default": "base"}),
+        for attr, data in [("SERVE_JSON", {"models": models, "build": "demo", "default": "base",
+                                           "args": {"--prefill-chunk": "512"}, "env": "per-model"}),
                            ("REGISTRY", {"recipes": {"base": {"commit": pin}}})]:
             put(self.home / attr, data)
             swap = patch.object(service, attr, self.home / attr)
@@ -82,6 +83,8 @@ class Layout(unittest.TestCase):
         for directory, _, _ in os.walk(self.home):
             os.chmod(directory, 0o700)
 
+
+class Layout(LayoutFixture):
     def test_dry_run_never_hashes_and_keeps_client_state_out(self):
         with patch.object(layout.asset_copy, "digest", side_effect=AssertionError):
             data = layout.inventory(self.home, ["variant"])

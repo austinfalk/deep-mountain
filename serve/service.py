@@ -517,13 +517,20 @@ def check_trial_key(port, path):
 
 def file_launch(pl, asset_root, key_file, port=PORT, model=None):
     """Preflight under the serving identity. The returned launch facts contain no credential bytes."""
-    if not asset_root.is_absolute() or not key_file.is_absolute():
-        raise Problems("use absolute asset and key paths")
+    spec = file_spec(pl, asset_root, key_file, os.geteuid(), port, model)
     if asset_root.exists() and key_file.exists() and any(asset_root.samefile(d) for d in key_file.resolve().parents):
         raise Problems("keep the key file outside the release")
+    check_trial_key(port, key_file)
+    private_key(key_file)
+    return spec
+
+
+def file_spec(pl, asset_root, key_file, uid, port, model):
+    """Render expected launch facts without accessing a credential. Only file_launch performs preflight."""
+    if not asset_root.is_absolute() or not key_file.is_absolute():
+        raise Problems("use absolute asset and key paths")
     if not 1 <= port <= 65535 or (model is not None and port == PORT):
         raise Problems("choose a separate port for a single-model trial")
-    check_trial_key(port, key_file)
     ids = list(pl["models"])
     default = model if model is not None else pl["default"]
     build = Path(pl["build"]).parent.name
@@ -543,11 +550,10 @@ def file_launch(pl, asset_root, key_file, port=PORT, model=None):
         raise Problems("unreviewed argument or value in the recorded plan")
     if type(pl["ctx"]) is not int or str(pl["ctx"]) != pl["args"].get("--ctx-size"):
         raise Problems("the recorded context length differs from the command")
-    private_key(key_file)
     staged = dict(pl, default=default, build=str(asset_root / "builds" / build / "mlx-serve"))
     command = argv(staged, {"served": asset_root / "served"}, key_file=key_file, port=port, single=model is not None)
     selected = [default] if model is not None else [default] + [i for i in ids if i != default]
-    return {"uid": os.geteuid(), "port": port, "argv": command,
+    return {"uid": uid, "port": port, "argv": command,
             "listed": listed([{"id": i, "context_length": pl["ctx"]} for i in selected])}
 
 

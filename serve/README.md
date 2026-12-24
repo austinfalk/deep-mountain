@@ -329,6 +329,90 @@ be needed to install protected assets for another identity, regenerate
 settings for that location and verify ownership. Never run this checkout
 with sudo to create a protected release.
 
+## Prepare a restricted trial
+
+This opt-in path prepares a temporary system job for **one model**. The
+login installer, health job, model selection and client routes stay in
+place. Neither command registers or starts a job. Keep the trial files
+private and outside the checkout. Do not run checkout code as root.
+
+From the login that owns the existing installation, use the reviewed
+single-model manifest and physical private scratch directory from
+[the copy rehearsal](#rehearse-a-model-copy). Set `TRIAL_ACCOUNT` to a
+dedicated local account with a matching primary group, a disabled shell
+(`/usr/bin/false`) and a separate home directly under `/private/var/db`.
+Check group membership, effective access and disabled login separately.
+
+```sh
+cc -Wall -Werror -O2 deep-mountain/serve/trial-exec.c -o "$scratch/trial-exec"
+python3 deep-mountain/serve/trial.py prepare --account "$TRIAL_ACCOUNT" \
+  --manifest "$scratch/review.json" --tag first --launcher "$scratch/trial-exec" \
+  --out "$scratch/candidate"
+```
+
+Review `trial.json` against the pinned recipe, catalog, release contents
+and independently checked launcher. The record includes the expected
+engine command, IDs, hashes, links and settings. Keep its SHA-256 separately.
+Check the job, profile and `client.json` against that record. Preparation
+reads the existing inventory and hashes the launcher. Verification reads
+all staged assets. A local hash alone cannot establish provenance.
+
+### Separate administrator preparation
+
+Staging and startup require a separate maintenance procedure. The
+verifier expects the following layout under `/private/var/db/deep-mountain`.
+Keep every ancestor physical and under administrator control. A writable
+parent permits replacement of a read-only child. See Apple's [secure
+file operations guide](https://developer.apple.com/library/archive/documentation/Security/Conceptual/SecureCodingGuide/Articles/RaceConditions.html).
+
+- Keep one stable, root-owned `gate` file at the base. Use the service
+  group and mode 0640. Never replace its inode during coordination.
+- Under `trials/first/`, put the reviewed `trial-exec`, `job.plist`,
+  `trial.sb` and `runtime-home/.mlx-serve/model-settings.json`. Populate
+  `release/` with exactly the manifest's files and relative links.
+  Omit the scratch copy's top-level settings file. Each served path gets
+  its own entry, including an empty object when no override applies.
+- Use root ownership, the service group, directories and executables
+  0750, data 0640, no extra ACLs and no hard links. Keep review records
+  and the client's specification elsewhere. Supply a fresh disposable
+  `secrets/trial-key` owned by the serving account, mode 0600. Follow the
+  [file credential rules](#file-credentials-for-a-separate-system-job).
+  Leave the `enabled` marker absent during verification.
+
+Run the following from a trusted read-only copy of the verification
+tools under the **serving identity**, in a clean environment. Supply the
+independently recorded digest and the reviewed record on standard input.
+
+```sh
+python3 -B trial.py verify --sha256 "$REVIEW_SHA256" < "$REVIEW"
+```
+
+Verification covers the files at that point in time. Keep them protected
+afterward. Check the live job, sandbox, listeners, host policy and available
+memory separately. The trial profile denies file writes, forks and network
+access except for the trial loopback listener. It limits reads of personal
+homes. It leaves other capabilities, including Mach IPC, available.
+
+### Maintenance boundary
+
+Do not start alongside a login server, a benchmark or another GPU owner.
+Arrange exclusive maintenance before registering the temporary job. Existing
+benchmarks check job registration but do not acquire this gate. Keep client
+traffic paused and the trial off the network. Never put the trial plist in
+a startup directory.
+
+The job requires an explicit start. The launcher takes the exclusive gate,
+checks a root-owned `enabled` file in the trial directory containing exactly
+`trial` and a newline, then replaces itself with the sandboxed engine.
+Use the same ownership and mode as the gate. Create or remove the marker
+only while holding the gate. It permits another explicit start until removed.
+There is no automatic restart. For an authorized trial, check the exact
+listener and use the local client verifier with the reviewed client spec
+and separate disposable client key. On exit, unload the trial job, confirm
+the gate is free, remove the marker under lock and check the listener is
+gone before restoring the login service. A stopped, registered job still
+blocks a benchmark.
+
 ## Choose models
 
 After joining the tailnet, run from the machine checkout as the serving user.

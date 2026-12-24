@@ -157,7 +157,7 @@ def manifest(root, layout):
     return {**layout, "sha256": sums}
 
 
-def rehearse(root, layout, reviewed, dest):
+def reviewed_hashes(layout, reviewed):
     if not isinstance(reviewed, dict) or not isinstance(reviewed.get("sha256"), dict):
         raise ValueError("expected a hashed manifest")
     sums = reviewed["sha256"]
@@ -165,12 +165,21 @@ def rehearse(root, layout, reviewed, dest):
             or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in sums.values())
             or any(sums[name] != h for name, h in layout["recipe_sha256"].items())):
         raise ValueError("reviewed manifest does not match the inventory or recipe")
+    return sums
+
+
+def scratch_destination(root, dest):
     # A case-insensitive filesystem can spell the same live directory several ways.
     if dest.parent.resolve(strict=True) != dest.parent or dest.name in ("", ".", ".."):
         raise ValueError("choose a physical scratch directory")
     for live in (root, root.parent / ".deep-mountain", root.parent / ".config"):
         if live.exists() and any(live.samefile(d) for d in dest.parents):
             raise ValueError("keep scratch copies outside installed assets and service state")
+
+
+def rehearse(root, layout, reviewed, dest):
+    sums = reviewed_hashes(layout, reviewed)
+    scratch_destination(root, dest)
     paths = service.asset_paths(dest)
     settings = {str(paths["served"] / model): limits for model, limits in layout["settings"].items()}
     return asset_copy.stage(root, dest, sums, layout["links"], settings)
