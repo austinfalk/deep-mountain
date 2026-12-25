@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare or verify one temporary system job. Neither operation starts or installs anything."""
 import argparse
+import fcntl
 import grp
 import hashlib
 import json
@@ -15,6 +16,7 @@ import sys
 import tempfile
 
 import asset_copy
+import cache_trial
 import layout
 import service
 
@@ -95,12 +97,12 @@ def trial_model(plan, schema):
     """Only an explicit selection review can enable model directory discovery."""
     if schema == SCHEMA and len(plan["models"]) == 1:
         return plan["default"]
-    if schema == SELECTION_SCHEMA and len(plan["models"]) > 1:
+    if schema in (SELECTION_SCHEMA, cache_trial.SCHEMA) and len(plan["models"]) > 1:
         return None
     raise ValueError("trial schema and model count disagree")
 
 
-def render(plan, user, tag, *, schema=SCHEMA):
+def render(plan, user, tag, *, schema=SCHEMA, cache_dir=None):
     if PORT == service.PORT:
         raise ValueError("a trial requires a separate port")
     root = location(tag)
@@ -125,20 +127,33 @@ def render(plan, user, tag, *, schema=SCHEMA):
                                 str(home), service.SANDBOX_EXEC, "-f", str(root / "trial.sb"), *spec["argv"]],
            "RunAtLoad": False, "KeepAlive": False}
     settings = service.served_settings(plan, service.asset_paths(assets))
-    return {"job.plist": plistlib.dumps(job), "trial.sb": profile.encode(), SETTINGS: encode(settings)}, spec
+    if schema == cache_trial.SCHEMA:
+        files = cache_trial.jobs(root, cache_dir, job, profile)
+    else:
+        if cache_dir is not None:
+            raise ValueError("unexpected cache policy")
+        files = {"job.plist": plistlib.dumps(job), "trial.sb": profile.encode()}
+    return {**files, SETTINGS: encode(settings)}, spec
 
 
-def prepare(home, review, name, tag, launcher, out, *, installed_selection=False):
+def prepare(home, review, name, tag, launcher, out, *, installed_selection=False, cache_dir=None):
     user = account(name)
     if user.pw_uid == os.geteuid():
         raise ValueError("prepare from a separate login")
     plan = plan_for(home, review, installed_selection=installed_selection)
     schema = SELECTION_SCHEMA if installed_selection else SCHEMA
-    files, spec = render(plan, user, tag, schema=schema)
+    if cache_dir is not None:
+        if not installed_selection:
+            raise ValueError("cache trial requires the installed selection")
+        schema = cache_trial.SCHEMA
+        cache_dir = cache_trial.canonical(cache_dir)
+    files, spec = render(plan, user, tag, schema=schema, cache_dir=cache_dir)
     digest = asset_copy.digest(launcher.parent, launcher.name)
     record = {"schema": schema, "tag": tag, "account": name, "gid": user.pw_gid, "spec": spec, "plan": plan,
               "launcher_sha256": digest, "assets": review,
               "generated": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
+    if cache_dir is not None:
+        record["cache_dir"] = cache_dir
     layout.scratch_destination(home / ".mlx-serve", out)
     asset_copy._check_mode(out.parent, stat.S_IFDIR | 0o700)
     asset_copy._no_acl([out.parent])
@@ -161,8 +176,25 @@ def protected(path, kind, gid=None):
     asset_copy._no_acl([path])
 
 
-def verify(record):
+def verify(record, *, phase=None, previous=None, passed=()):
     """Check against a separately reviewed record under the actual serving identity."""
+    if record["schema"] != cache_trial.SCHEMA:
+        if phase is not None or previous is not None or passed or "cache_dir" in record:
+            raise ValueError("unexpected cache trial options")
+        return _verify(record, None, None, ())
+    if phase not in cache_trial.PHASES:
+        raise ValueError("cache trials require an explicit phase")
+    # The administrator must coordinate maintenance separately. Exclude the
+    # launcher and other verifiers for the duration of the filesystem checks.
+    for parent in (*reversed(BASE.parents), BASE):
+        protected(parent, stat.S_IFDIR)
+    protected(BASE / "gate", stat.S_IFREG, os.getegid())
+    with (BASE / "gate").open("rb") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return _verify(record, phase, previous, passed)
+
+
+def _verify(record, phase, previous, passed):
     user = account(record["account"])
     if os.geteuid() != user.pw_uid or os.getegid() != user.pw_gid or record["gid"] != user.pw_gid:
         raise ValueError("wrong trial identity")
@@ -176,7 +208,7 @@ def verify(record):
             or {k for k in assets["links"] if k.startswith("served/")} != {"served/" + i for i in ids}
             or any(k.startswith("served/") for k in assets["sha256"])):
         raise ValueError("trial assets differ from selected models")
-    files, spec = render(plan, user, record["tag"], schema=record["schema"])
+    files, spec = render(plan, user, record["tag"], schema=record["schema"], cache_dir=record.get("cache_dir"))
     if spec != record["spec"] or record["generated"] != {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}:
         raise ValueError("rendered job differs from review")
     for parent in reversed(root.parents):
@@ -191,6 +223,8 @@ def verify(record):
     expected["trial-exec"] = record["launcher_sha256"]
     links = {"release/" + k: v for k, v in assets["links"].items()}
     paths = {Path(p) for p in (*expected, *links, "secrets/trial-key")}
+    if phase:
+        paths.update(Path(name) for name in cache_trial.LOGS)
     folders = {Path("release") / d for d in dirs} | {d for p in paths for d in p.parents}
     for folder in sorted(folders):
         protected(root / folder, stat.S_IFDIR, user.pw_gid)
@@ -208,12 +242,16 @@ def verify(record):
     for executable in (root / "trial-exec", Path(spec["argv"][0])):
         if not os.access(executable, os.X_OK):
             raise ValueError("trial executable is inaccessible")
+    checkpoint = None
+    if phase:
+        checkpoint = cache_trial.check(record, root, phase, previous, passed)
     key = root / "secrets/trial-key"
     if not stat.S_ISREG(key.lstat().st_mode):
         raise ValueError("expected a regular trial key")
     asset_copy._no_acl([key])
     if service.file_launch(plan, root / "release", key, PORT, trial_model(plan, record["schema"])) != spec:
         raise ValueError("credential preflight differs from review")
+    return checkpoint
 
 
 def main():
@@ -222,24 +260,30 @@ def main():
     p = actions.add_parser("prepare", allow_abbrev=False)
     p.add_argument("--installed-selection", action="store_true",
                    help="require the complete installed selection of two or more models")
+    p.add_argument("--cache-dir", help="opt in to two starts using the service account's Darwin cache directory")
     p.add_argument("--manifest", required=True, type=Path)
     p.add_argument("--account", required=True)
     p.add_argument("--tag", required=True)
     p.add_argument("--launcher", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
-    v = actions.add_parser("verify")
+    v = actions.add_parser("verify", allow_abbrev=False)
     v.add_argument("--sha256", required=True, help="independently reviewed trial.json digest, file on stdin")
+    v.add_argument("--phase", choices=cache_trial.PHASES)
+    v.add_argument("--previous", help="checkpoint printed by the preceding cache verification")
+    v.add_argument("--passed-model", action="append", default=[], help="attest a successful probe, once per model")
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error("run without sudo")
     if args.action == "prepare":
         prepare(Path.home().resolve(), json.loads(args.manifest.read_bytes()), args.account, args.tag,
-                args.launcher, args.out, installed_selection=args.installed_selection)
+                args.launcher, args.out, installed_selection=args.installed_selection, cache_dir=args.cache_dir)
     else:
         data = sys.stdin.buffer.read(4 * 1024 * 1024)
         if len(data) == 4 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != args.sha256:
             raise ValueError("review digest mismatch")
-        verify(json.loads(data))
+        checkpoint = verify(json.loads(data), phase=args.phase, previous=args.previous, passed=args.passed_model)
+        if checkpoint:
+            print("Next checkpoint", checkpoint)
         print("Trial files verified. No enable marker. Launch state not checked.")
 
 

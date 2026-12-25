@@ -9,7 +9,11 @@ API key. The tested machine is a 64 GB M1 Max.
 
 1. Choose a model repository from [the recipe registry](recipes.json).
    Clone it with `git clone --recurse-submodules`. Each model repository
-   includes this project as its `deep-mountain/` submodule.
+   includes this project as its `deep-mountain/` submodule. The model pins
+   a specific revision. Compare `git rev-parse HEAD:deep-mountain` with
+   `git -C deep-mountain rev-parse HEAD` from the model root. Use the
+   guide for the checked-out tools. For a particular release, follow
+   [the release instructions](docs/releases.md).
 2. Follow [Set up the Mac](serve/README.md#steps-on-a-new-mac) from the
    model checkout that holds your machine settings. Prepare the default
    pack and [choose optional models](serve/README.md#choose-models) for this Mac.
