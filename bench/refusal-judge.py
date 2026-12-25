@@ -350,6 +350,11 @@ def load_mlx_judge(judge_dir: Path, effort: str) -> Judge:
         raise refusals.CannotRun(f"{sys.executable} has no mlx-lm: run the judge with a python that has mlx "
                                  "and mlx-lm") from None
 
+    # Verifying the weights can take time. Recheck the generation pinned at lock acquisition.
+    try:
+        bench.require_service_offline()
+    except SystemExit as error:
+        raise Busy(str(error)) from None
     model, tok = load(str(judge_dir))
 
     def generate(text):

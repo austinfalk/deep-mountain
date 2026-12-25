@@ -1114,7 +1114,8 @@ def lock_held_elsewhere():
 
 
 def require_service_offline():
-    """A registered service can restart between PID checks, even if it has no current process."""
+    """Require login ownership even while its job is absent. A registered service can restart between PID checks."""
+    runpy.run_path(str(DM / "bench" / "login_owner.py"))
     if sys.platform != "darwin":
         return
     label = "com.llmserver.mlx-serve"
@@ -1390,8 +1391,8 @@ def serve(cfg):
         (OUT / "logs").mkdir(parents=True, exist_ok=True)
         logpath = OUT / "logs" / f"{cfg['name']}.log"
         BOOT.update(log=logpath, offset=logpath.stat().st_size if logpath.exists() else 0, cut=None)
-        env = dict(os.environ, MLX_SERVE_API_KEY=key(), **cfg["env_all"])
         require_gpu_available()
+        env = dict(os.environ, MLX_SERVE_API_KEY=key(), **cfg["env_all"])
         t0 = time.monotonic()
         pending = PIDFILE.with_suffix(".pid.pending")
         PIDFILE.touch(exist_ok=False)  # an interrupted launch leaves an invalid record: stop() must refuse
@@ -4277,7 +4278,9 @@ def kldref():
             subprocess.run([str(MLXLM_PY), "-I", str(HERE / "test_mlxlm_collect.py"), "--gate"], check=True)
         c = [str(MLXLM_PY), "-I", str(HERE / "mlxlm_collect.py"), *(["--stream"] if REFERENCE_STREAM else []),
              "--root", str(OUT / "corpus" / "kld"), str(REFERENCE)]
+        require_gpu_available()
         subprocess.run(c + [str(parts["short"])], check=True)
+        require_gpu_available()
         subprocess.run(c + ["--prov", str(run), str(parts["long"]), *KLD_LONG], check=True)
         (harness, h_dirty), (repo, r_dirty) = commit_of(DM), commit_of(REPO)
         prov.write_text(json.dumps({
@@ -4497,6 +4500,7 @@ def step(s):
     if errs:
         sys.exit("\n".join(errs))
     cmd, path, extra = parse_step(resolved)
+    require_gpu_available()  # pin before a step can wait for quiet or start a delayed server
     if cmd in ("probe", "kldref"):
         out = {"probe": probe, "kldref": kldref}[cmd]()
         shared_at_end(cmd)

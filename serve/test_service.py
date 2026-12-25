@@ -66,6 +66,9 @@ class Base(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.home = self.tmp / "home"
         self.p = svc.paths(self.home)
+        admission = mock.patch.object(svc, "login_generation", return_value="legacy")
+        self.admit = admission.start()
+        self.addCleanup(admission.stop)
         self.git_base = self.tmp / "git"
         env = mock.patch.dict(os.environ, {"DEEP_MOUNTAIN_GIT_BASE": self.git_base.as_uri()})
         env.start()
@@ -323,7 +326,7 @@ class Plan(Base):
         job = self.job()
         served = str(self.p["served"])
         self.assertEqual(job["ProgramArguments"],
-                         ["/bin/sh", "-c", svc.KEY_SH, str(self.p["key_file"]),
+                         ["/bin/sh", "-c", svc.start_shell(self.p, "legacy"), str(self.p["key_file"]),
                           "/usr/bin/sandbox-exec", "-f", str(self.p["sandbox"]),
                           str(self.p["builds"] / BUILD / "mlx-serve"),
                           "--model", f"{served}/beta", "--model-dir", served, "--host", "127.0.0.1", "--port", "8000",
@@ -339,12 +342,40 @@ class Plan(Base):
         kinds = {line.split()[0] for line in changed}
         self.assertEqual(kinds, {"server", "health", "client", "record"})
 
+    def test_refusal_before_render_leaves_no_job_or_links(self):
+        self.admit.side_effect = svc.Problems("hold")
+        with self.assertRaises(svc.Problems):
+            self.render()
+        for name in ("served", "settings", "plist", "ownership", "launch"):
+            self.assertFalse(self.p[name].exists())
+
+    def test_stale_login_job_stops_cleanly_before_key_access_and_detects_drift(self):
+        generation = "a" * 32
+        self.admit.return_value = generation
+        self.render()
+        args = self.job()["ProgramArguments"][:4]
+        self.assertIn(generation, args[2])
+        self.assertIn(generation, plistlib.loads(self.p["health_plist"].read_bytes())["ProgramArguments"])
+        # A blocking key file would hang head if the guard ran too late.
+        key = self.p["key_file"]
+        key.parent.mkdir(parents=True)
+        os.mkfifo(key)
+        for program in ("raise SystemExit(1)", "", 'print("legacy")'):
+            self.p["ownership"].write_text(program)
+            result = subprocess.run([*args, "false"], capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertTrue(any(line.startswith("FAIL") and "ownership" in line for line in self.installed()))
+        self.admit.return_value = "b" * 32
+        self.assertEqual(sum(line.startswith("FAIL") for line in self.installed()), 3)
+        self.render()
+        self.assertEqual(self.render(), [])
+
     def test_health_job_bundles_the_monitor_and_checks_the_exact_server_command(self):
         self.render()
         job = plistlib.loads(self.p["health_plist"].read_bytes())
         args = job["ProgramArguments"]
         self.assertEqual(args, ["/bin/sh", str(self.p["health_sh"]), svc.LABEL, str(svc.PORT), str(self.p["lock"]),
-                                str(job["StartInterval"]), " ".join(self.job()["ProgramArguments"][7:])])
+                                str(job["StartInterval"]), "legacy", " ".join(self.job()["ProgramArguments"][7:])])
         self.assertIn(svc.HEALTH_SRC.read_bytes(), self.p["health_sh"].read_bytes())
         # With a GPU window active, a standalone invocation has no reason to inspect a real job.
         self.p["lock"].mkdir()

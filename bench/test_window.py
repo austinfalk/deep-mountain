@@ -45,11 +45,15 @@ elif cmd == "check":
         sys.exit(f"{args[2]}: no config")
     print("\n".join(args[2:]))
 elif cmd == "stop":
+    if (state / "handoff-on-stop").exists():
+        (state / "changed").touch()
     if (state / "fail-stop").exists():
         sys.exit(1)
     if (state / "survivor").exists():
         (state / "pgrep").write_text("1")
 elif cmd == "step":
+    if (state / "handoff-on-step").exists():
+        (state / "changed").touch()
     if (state / "system-on-step").exists():
         (state / "system").touch()
     if (state / "slowstep").exists():
@@ -117,7 +121,7 @@ class Fixture(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{self.d / 'bin'}:{os.environ['PATH']}", HOME=str(self.d),
                         LOG=str(self.d / "log"), STATE=str(self.d / "state"), GIT_CONFIG_NOSYSTEM="1",
                         GIT_CEILING_DIRECTORIES=str(self.d))
-        for k in ("BENCH_MLX_PY", "BENCH_OUT", "DEEP_MOUNTAIN_REPO", "TMPDIR", "BENCH_LOCK_HELD", "BENCH_CPU_SLOT"):
+        for k in ("DM_LOGIN_GENERATION", "BENCH_MLX_PY", "BENCH_OUT", "DEEP_MOUNTAIN_REPO", "TMPDIR", "BENCH_LOCK_HELD", "BENCH_CPU_SLOT"):
             self.env.pop(k, None)
         self.model = self.d / "model"
         self.dm = self.model / "deep-mountain"
@@ -126,6 +130,17 @@ class Fixture(unittest.TestCase):
             shutil.copy(HERE / f, self.dm / "bench" / f)
         (self.dm / "bench" / "bench.py").write_text(FAKE_BENCH)
         (self.dm / "serve").mkdir()
+        (self.dm / "serve" / "ownership.py").write_text("""import os, sys
+from pathlib import Path
+state = Path(os.environ["STATE"])
+generation = "b" * 32 if (state / "changed").exists() else "legacy"
+if (state / "malformed").exists():
+    print((state / "malformed").read_text())
+    sys.exit(0)
+if (state / "restricted").exists() or os.environ.get("DM_LOGIN_GENERATION", generation) != generation:
+    sys.exit("login ownership refused")
+print(generation)
+""")
         (self.dm / "serve" / "health.py").write_text(
             'import os, sys\nassert sys.argv[1:] == ["--ready"]\nos.execlp("check-ready", "check-ready")\n')
         git(self.dm, "init", "-q", env=self.env)
@@ -240,7 +255,7 @@ class Window(Fixture):
         self.assertIn(self.production("bootout"), calls)
         self.assertFalse([c for c in calls if c.startswith("launchctl bootstrap")])
         self.assertIn("it stays stopped (--keep-down)", r.stdout)
-        self.assertIn("production left down (--keep-down): start it with launchctl bootstrap", r.stdout)
+        self.assertIn("production left down (--keep-down): see bench/README.md for recovery", r.stdout)
         self.assertFalse(self.lock.exists())
 
     def test_failed_step_stops_the_window_and_restores_production(self):
@@ -298,6 +313,49 @@ class Window(Fixture):
     def test_system_job_appears_between_steps(self):
         calls = self.check_recovery("system-on-step", started=True)
         self.assertEqual(calls.count("bench.py step"), 1)
+
+    def test_changed_owner_between_steps_stops_only_our_server(self):
+        calls = self.check_recovery("handoff-on-step", started=True)
+        self.assertEqual(calls.count("bench.py step"), 1)
+
+    def test_changed_owner_during_cleanup_blocks_restore(self):
+        self.check_recovery("handoff-on-stop", started=True)
+
+    def test_restricted_owner_refuses_before_preflight_or_detach(self):
+        (self.d / "state" / "restricted").touch()
+        for flags in ((), ("--detach",)):
+            r, calls = self.window(*flags)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("login ownership refused", r.stderr)
+            self.assertEqual(calls, [])
+            self.assertFalse(self.lock.exists())
+
+    def test_malformed_owner_cannot_submit_a_job(self):
+        for output in ("", "not-a-generation", "A" * 32, "a" * 31, "a" * 33):
+            (self.d / "state" / "malformed").write_text(output)
+            r, calls = self.detach()
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("invalid login generation", r.stderr)
+            self.assertEqual(calls, [])
+
+    def test_changed_owner_even_if_checker_ignores_inherited_generation(self):
+        self.env["DM_LOGIN_GENERATION"] = "legacy"
+        (self.d / "state" / "malformed").write_text("a" * 32)
+        r, calls = self.detach()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("stale login generation", r.stderr)
+        self.assertEqual(calls, [])
+
+    def test_detached_window_keeps_submitting_generation(self):
+        r, calls = self.detach()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("<key>DM_LOGIN_GENERATION</key><string>legacy</string>", self.plist())
+        self.env["DM_LOGIN_GENERATION"] = "legacy"
+        (self.d / "state" / "changed").touch()
+        r, after = self.window()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("login ownership refused", r.stderr)
+        self.assertEqual(after, calls)
 
     def test_failed_bootstrap(self):
         self.check_recovery("fail-restore", started=True, restore=True)

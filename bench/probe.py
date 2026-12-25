@@ -14,7 +14,8 @@ power state reaches every arm alike. An arm's numbers are its fastest and its me
 and the row keeps every timed round. A matrix arm multiplies (largest n / n)^3 pairs a round, so each of its rounds
 does the same work as the largest one's.
 """
-import argparse, json, statistics, time
+import argparse, json, runpy, statistics, time
+from pathlib import Path
 
 ROUNDS, WARM = 20, 3
 GB = 1e9
@@ -40,6 +41,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cpu", action="store_true", help="the CPU and tiny arrays: checks the code only")
     cpu = ap.parse_args().cpu
+    if not cpu:
+        runpy.run_path(str(Path(__file__).resolve().with_name("login_owner.py")))
     import mlx.core as mx
     if cpu:
         mx.set_default_device(mx.cpu)

@@ -27,6 +27,25 @@ warn() { printf '  WARN  %s\n' "$*" >&2 || :; }
 bad()  { printf '  FAIL  %s\n' "$*" >&2 || :; }
 die()  { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
+# Pin the login generation before loading model configuration. The checker
+# also rejects a stale generation inherited from an enclosing operation.
+if [ "${DM_LOGIN_MUTATION:-}" = yes ]; then
+	DM_LOGIN_GENERATION=$(/usr/bin/python3 -I "$SERVE/ownership.py") || die "cannot confirm login ownership"
+	case "$DM_LOGIN_GENERATION" in
+		legacy) ;;
+		*[!0123456789abcdef]*) die "invalid login generation" ;;
+		*) [ "${#DM_LOGIN_GENERATION}" = 32 ] || die "invalid login generation" ;;
+	esac
+	export DM_LOGIN_GENERATION
+	readonly DM_LOGIN_GENERATION DM_LOGIN_MUTATION SERVE
+fi
+
+require_login() {
+	[ -n "${DM_LOGIN_GENERATION:-}" ] || die "missing login generation"
+	_generation=$(/usr/bin/python3 -I "$SERVE/ownership.py") && [ "$_generation" = "$DM_LOGIN_GENERATION" ] \
+		|| die "cannot confirm the original login generation"
+}
+
 # --- the model repo -------------------------------------------------------------
 if [ -z "${LLM_REPO:-}" ]; then
 	LLM_REPO=$(cd "$SERVE/../.." && pwd)
@@ -115,23 +134,60 @@ endpoint_host() {
 # `launchctl bootout` returns before the job is gone. An immediate `bootstrap`
 # of the same label then fails with the unhelpful
 # "Bootstrap failed: 5: Input/output error". So wait, then retry.
-job_loaded() { launchctl print "$1" >/dev/null 2>&1; }
+enable_login_job() {
+	_overrides=$(launchctl print-disabled "gui/$LLM_UID") || die "cannot inspect launchd overrides"
+	_state=$(printf '%s\n' "$_overrides" | awk -v label="\"$1\"" '$1 == label && $2 == "=>" { print $3 }')
+	case "$_state" in
+		enabled) return 0 ;;
+		disabled|'') require_login; launchctl enable "gui/$LLM_UID/$1" ;;
+		*) die "cannot determine whether $1 is enabled" ;;
+	esac
+}
+
+job_loaded() {
+	if launchctl print "$1" >/dev/null 2>&1; then return 0; else _job_status=$?; fi
+	# Only launchd's service-not-found status establishes absence.
+	if [ "$_job_status" != 113 ] && [ "${DM_LOGIN_MUTATION:-}" = yes ]; then
+		die "cannot determine launchd state for $1 (exit $_job_status)"
+	fi
+	return 1
+}
+
+# Check every affected job before changing any of them. Each job can be
+# present or absent, but an inspection error stops the whole operation.
+check_jobs() {
+	for _job in "$@"; do job_loaded "$_job" || :; done
+}
 
 stop_job() {  # domain/label
-	launchctl bootout "$1" 2>/dev/null
+	require_login
+	job_loaded "$1" || return 0
+	require_login
+	launchctl bootout "$1" || die "could not stop $1"
 	_n=0
-	while job_loaded "$1" && [ $_n -lt 40 ]; do sleep 0.5; _n=$((_n + 1)); done
+	while job_loaded "$1"; do
+		[ "$_n" -lt 40 ] || die "$1 is still registered"
+		sleep 0.5
+		_n=$((_n + 1))
+	done
+	require_login
 }
 
 start_job() {  # domain label plist
 	stop_job "$1/$2"
 	_n=0
-	while [ $_n -lt 5 ]; do
-		launchctl bootstrap "$1" "$3" 2>/dev/null && return 0
+	while :; do
+		if job_loaded "$1/$2"; then die "$1/$2 unexpectedly registered"; fi
+		require_login
+		if [ "$_n" -ge 5 ]; then
+			launchctl bootstrap "$1" "$3" || return 1
+			break
+		fi
+		if launchctl bootstrap "$1" "$3" 2>/dev/null; then break; fi
 		_n=$((_n + 1)); sleep 2
 	done
-	launchctl bootstrap "$1" "$3"   # once more, unmuted, to show the error
-	return 1
+	require_login
+	job_loaded "$1/$2"
 }
 
 # pf expands the port list into one rule per port, and drops nothing unless pf
@@ -153,6 +209,12 @@ service_paths() {
 	_v=$(python3 "$SERVE/service.py" paths --home "$LLM_HOME") || die "python3 $SERVE/service.py paths failed"
 	eval "$_v"
 }
+# A render can finish before an interrupted install gets to the health job.
+# Compare with the last successfully loaded definition, even on a no-op render.
+health_current() {
+	cmp -s "$HEALTH_PLIST" "$SERVE_STATE/health-started.plist" && job_loaded "gui/$LLM_UID/$HEALTH_LABEL"
+}
+
 # server_current: whether the running server is what is installed now, with
 # this key: install.sh saved the installed state at its last good start
 # (service.py stamp), its command line is the plan's, and the key opens it. A
@@ -175,6 +237,7 @@ server_ready() {
 	[ "$(printf '%s\n' "$_sockets" | sed -n 's/^n//p')" = "$LLM_LISTENER" ] || return 1
 	_models="http://$LLM_LISTENER/v1/models"
 	[ "$(http_code "$_models")" = 401 ] || return 1
+	if [ "${DM_LOGIN_MUTATION:-}" = yes ]; then require_login; fi
 	[ "$(http_code "$_models" "$(key)")" = 200 ]
 }
 # The key is read here and handed to curl on stdin, never printed or put on a
@@ -225,7 +288,8 @@ serve_block() {
 # serve_urls_to TARGET: every URL whose root `tailscale serve` proxies to
 # TARGET, such as http://127.0.0.1:8000.
 serve_urls_to() {
-	tailscale serve status 2>/dev/null \
+	_status=$(tailscale serve status 2>/dev/null) || return 1
+	printf '%s\n' "$_status" \
 		| awk -v t="$1" '/^https?:\/\// { url = $1 } $2 == "/" && $3 == "proxy" && $4 == t { print url }'
 }
 # url_port URL: the HTTPS port of a URL from serve_urls_to.
@@ -240,6 +304,7 @@ url_port() {
 # bench window, a build or anything that starts mlx-serve holds, until the
 # script exits. Who holds it comes from deep-mountain/bench/lib.sh.
 gpu_lock() {
+	require_login
 	H=$SERVE/../bench
 	# shellcheck source=bench/lib.sh
 	. "$H/lib.sh"
@@ -248,6 +313,7 @@ gpu_lock() {
 	mkdir "$LOCK" 2>/dev/null || die "another GPU job holds $LOCK: $(held_by)"
 	trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 	trap 'exit 1' INT TERM HUP
+	require_login
 	info "took $LOCK"
 }
 
@@ -259,6 +325,7 @@ gpu_lock() {
 # plists. A model repo's lib.sh adds its own names to RENDER_VARS.
 RENDER_VARS=LLM_BATTERY_SHUTDOWN_PCT
 render() {
+	if [ "${DM_LOGIN_MUTATION:-}" = yes ]; then require_login; fi
 	_src=$1 _dest=$2 _mode=$3 _owner=$4
 	_tmp=$_dest.tmp.$$
 	[ -f "$_src" ] || die "missing template $_src"
@@ -275,6 +342,10 @@ render() {
 		_left=$(grep -o '@[A-Z0-9_]*@' "$_tmp" | head -1)
 		rm -f "$_tmp"
 		die "template $_src still contains $_left after rendering"
+	fi
+	if [ "${DM_LOGIN_MUTATION:-}" = yes ] && ! (require_login); then
+		rm -f "$_tmp"
+		exit 1
 	fi
 	if ! { chown "$_owner" "$_tmp" && chmod "$_mode" "$_tmp" && mv -f "$_tmp" "$_dest"; }; then
 		rm -f "$_tmp"

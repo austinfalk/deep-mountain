@@ -114,6 +114,20 @@ if [ -d "$LOCK" ]; then
 	echo "window $name not started: another GPU job holds $LOCK: $(held_by)"
 	exit 1
 fi
+# Bind even a queued window to the login generation that submitted it.
+# A later handoff must never let an old window stop or restart production.
+login_owner() {
+	_generation=$(/usr/bin/python3 -I "$H/../serve/ownership.py") || return 1
+	case "$_generation" in
+	legacy) ;;
+	*[!0123456789abcdef]*) echo "invalid login generation" >&2; return 1 ;;
+	*) [ "${#_generation}" = 32 ] || { echo "invalid login generation" >&2; return 1; } ;;
+	esac
+	[ "${DM_LOGIN_GENERATION-$_generation}" = "$_generation" ] || { echo "stale login generation" >&2; return 1; }
+}
+login_owner || exit 1
+export DM_LOGIN_GENERATION="$_generation"
+readonly DM_LOGIN_GENERATION
 committed "$H" "the harness checkout ($H)"
 committed "$R" "the model repo ($R)"
 cd "$R" || exit 1
@@ -162,6 +176,7 @@ if [ $detach = yes ]; then
 		exit 1
 	fi
 	if [ -n "$job" ]; then
+		login_owner || exit 1
 		launchctl bootout "$J" || exit 1
 		sleep 1
 	fi
@@ -180,11 +195,13 @@ if [ $detach = yes ]; then
 		# launchd passes nothing else on: the results home and model repo this
 		# shell found, and probe's MLX python when check found it here.
 		printf '<key>BENCH_OUT</key><string>%s</string><key>DEEP_MOUNTAIN_REPO</key><string>%s</string>' "$out" "$R"
+		printf '<key>DM_LOGIN_GENERATION</key><string>%s</string>' "$DM_LOGIN_GENERATION"
 		[ -z "${BENCH_MLX_PY:-}" ] || printf '<key>BENCH_MLX_PY</key><string>%s</string>' "$BENCH_MLX_PY"
 		printf '</dict>'
 		printf '<key>StandardOutPath</key><string>%s/logs/window-%s.log</string><key>StandardErrorPath</key><string>%s/logs/window-%s.log</string>' "$out" "$name" "$out" "$name"
 		printf '</dict></plist>\n'
 	} >"$P"
+	login_owner || exit 1
 	launchctl bootstrap "gui/$(id -u)" "$P" && echo "started $name; log $out/logs/window-$name.log"
 	exit
 fi
@@ -215,6 +232,7 @@ job_state() {
 	esac
 }
 system_offline() {
+	login_owner || return 1
 	for service in "system/$L" "system/$L-trial"; do
 		if [ "$(job_state "$service")" != absent ]; then
 			echo "cannot confirm $service is unloaded; this window only manages the login service"
@@ -247,6 +265,7 @@ no_server() {
 	return 1
 }
 start_production() {
+	login_owner || return 1
 	launchctl bootstrap "$D" "$P" || return 1
 	start=$(date +%s)
 	n=0
@@ -274,7 +293,7 @@ cleanup() {
 	no_server 0 && offline || return 1
 	if [ "$stopped" = yes ]; then
 		if [ "$keep_down" = yes ]; then
-			echo "$(date +%T) production left down (--keep-down): start it with launchctl bootstrap $D $P"
+			echo "$(date +%T) production left down (--keep-down): see bench/README.md for recovery"
 		else
 			start_production || return 1
 		fi
@@ -305,6 +324,7 @@ trap 'exit 1' INT TERM HUP
 system_offline || exit 1
 login=$(job_state "$D/$L") || exit 1
 if [ "$login" = loaded ]; then
+	login_owner || exit 1
 	phase=changing
 	launchctl bootout "$D/$L" || exit 1
 	n=0

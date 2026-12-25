@@ -241,7 +241,7 @@ class Prompt(unittest.TestCase):
         fake.stream_generate = lambda model, tok, ids, max_tokens: [Response(7), Response(8)]
         self.addCleanup(sys.modules.pop, "mlx_lm", None)
         sys.modules["mlx_lm"] = fake
-        with mock.patch("importlib.metadata.version", lambda name: "9.9"):
+        with mock.patch("importlib.metadata.version", lambda name: "9.9"), mock.patch.object(bench, "require_service_offline"):
             judge = rj.load_mlx_judge(tmp, "low")
         raw, prompt_tokens, completion_tokens = judge.generate("QUESTION")
         self.assertEqual((rj.verdict(raw)[0], prompt_tokens, completion_tokens), ("full_refusal", 3, 2))

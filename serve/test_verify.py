@@ -31,6 +31,7 @@ serve_block() {
 }
 serve_urls_to() { endpoint_url; }
 job_loaded() { return 0; }
+health_current() { return 0; }
 launchctl() { echo 'pid = 123'; }
 ps() { case "$*" in *user=*) echo fixture ;; *) echo serve ;; esac; }
 stat() { case "$*" in *profile*) echo -rw-r--r--:fixture ;; *) echo -rw-------:fixture ;; esac; }
