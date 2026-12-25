@@ -27,6 +27,8 @@ if [ "$install_uid" = 0 ]; then
 fi
 readonly install_uid
 SERVE=$(cd "$(dirname "$0")" && pwd)
+DM_LOGIN_MUTATION=yes
+if [ "${1:-}" = --list-models ]; then DM_LOGIN_MUTATION=no; fi
 # shellcheck source=serve/lib.sh
 . "$SERVE/lib.sh"
 check_user
@@ -58,11 +60,16 @@ step "Packages"
 # tailscale for the tailnet; cmake and webp, from upstream mlx-serve's
 # Brewfile, for deep-mountain/bench/build.sh to build the engine.
 for f in tailscale cmake webp; do
-	brew list --formula "$f" >/dev/null 2>&1 || brew install "$f"
+	if ! brew list --formula "$f" >/dev/null 2>&1; then
+		require_login
+		brew install "$f"
+	fi
 	ok "$(brew list --versions "$f")"
 done
+require_login
 mkdir -p "$LLM_HOME/.mlx-serve"
 # Models and builds are large and can be made again: keep them out of Time Machine.
+require_login
 tmutil addexclusion "$LLM_HOME/.mlx-serve" 2>/dev/null || true
 
 EP=$(endpoint_url) || EP=
@@ -85,32 +92,37 @@ if [ "${1:-}" = --choose ] || { [ "$#" -eq 0 ] && [ -t 0 ] && [ ! -e "$LAUNCH_JS
 	set -- --models "$ids"
 fi
 
+# Serialize key creation and restart with builds and bench windows.
+gpu_lock
+check_jobs "gui/$LLM_UID/$MLX_SERVE_LABEL" "gui/$LLM_UID/$HEALTH_LABEL"
 step "API key"
 if [ ! -s "$KEY_FILE" ]; then
+	require_login
 	mkdir -p "$(dirname "$KEY_FILE")"
 	# No newline after the key: a client that reads the file whole, such as
 	# OpenCode, would send it.
+	require_login
 	( umask 077; LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 48 >"$KEY_FILE" )
 	ok "generated $KEY_FILE"
 else
 	ok "using existing $KEY_FILE"
 fi
+require_login
 chmod 600 "$KEY_FILE"
 key | grep -Eqx '[A-Za-z0-9]{32,}' \
 	|| die "$KEY_FILE does not hold a key of 32+ letters and digits. Delete it and re-run to make a new one."
 
 step "Server"
-# Held until this script ends, so no bench window or build starts beside the
-# restart and the load.
-gpu_lock
+require_login
 changed=$(python3 "$SERVE/service.py" render --home "$LLM_HOME" --endpoint "$EP" "$@") \
 	|| die "nothing was started: fix what is above, then re-run sh deep-mountain/serve/install.sh"
 printf '%s\n' "$changed" | sed -n 's/^\([a-z]*\) \(.*\)/        \1: \2/p'
+require_login
 mkdir -p "$(dirname "$MLX_SERVE_LOG")"
 # A job disabled with launchctl disable, as production is between studies,
 # would not start.
-launchctl enable "gui/$LLM_UID/$MLX_SERVE_LABEL"
-launchctl enable "gui/$LLM_UID/$HEALTH_LABEL"
+enable_login_job "$MLX_SERVE_LABEL"
+enable_login_job "$HEALTH_LABEL"
 # mlx-serve reads the key, its packs and model-settings.json at start and at
 # each load, so a change to any of them, or a new key, needs a restart.
 if server_current; then
@@ -126,9 +138,15 @@ else
 fi
 
 info "waiting for the default model to load"
-runs() { launchctl print "gui/$LLM_UID/$MLX_SERVE_LABEL" 2>/dev/null | awk '$1 == "runs" {print $3; exit}'; }
-runs0=$(runs)
-crash_looping() { [ "$(runs)" -ge $((${runs0:-1} + 2)) ]; }
+runs() {
+	_detail=$(launchctl print "gui/$LLM_UID/$MLX_SERVE_LABEL") || return 1
+	printf '%s\n' "$_detail" | awk '$1 == "runs" {print $3; exit}'
+}
+runs0=$(runs) || die "cannot inspect the server after launch"
+crash_looping() {
+	_now=$(runs) || die "cannot inspect the server during startup"
+	[ "${_now:-0}" -ge $((${runs0:-1} + 2)) ]
+}
 # /health needs no key. It answers 503 while the model loads and 200 once
 # mlx-serve can serve it.
 n=0
@@ -142,15 +160,19 @@ until curl -q --noproxy '*' -s -o /dev/null -m 5 -w '%{http_code}' "http://$LLM_
 done
 ok "ready"
 # Record the start only after checking the job, listener and authentication.
+require_login
 server_ready || die "check the running plan, local listener and API key before publishing. See $MLX_SERVE_LOG"
 ok "local model listing returns 401 without the key and 200 with it"
+require_login
 python3 "$SERVE/service.py" stamp --home "$LLM_HOME" >"$SERVE_STARTED"
 
 step "Health check"
-if ! printf '%s\n' "$changed" | grep -q '^health ' && job_loaded "gui/$LLM_UID/$HEALTH_LABEL"; then
+if health_current; then
 	ok "already running"
 else
 	start_job "gui/$LLM_UID" "$HEALTH_LABEL" "$HEALTH_PLIST" || die "the health check did not start: see $HEALTH_LOG"
+	require_login
+	cp "$HEALTH_PLIST" "$SERVE_STATE/health-started.plist"
 	ok "every minute, it restarts $MLX_SERVE_LABEL if mlx-serve reports a lost GPU context"
 fi
 

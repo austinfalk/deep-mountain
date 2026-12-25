@@ -7,10 +7,12 @@
 #     sudo sh deep-mountain/serve/tailscale.sh
 set -eu
 SERVE=$(cd "$(dirname "$0")" && pwd)
+DM_LOGIN_MUTATION=yes
 # shellcheck source=serve/lib.sh
 . "$SERVE/lib.sh"
 need_root
 check_user
+check_jobs "system/$L_BREW_TAILSCALED" "system/$L_TAILSCALED"
 
 backend() { tailscale status --json 2>/dev/null | plutil -extract BackendState raw -o - - 2>/dev/null; }
 
@@ -22,6 +24,7 @@ step "Tailscale daemon"
 # become root at its next start.
 [ -x "$BREW_PREFIX/bin/tailscaled" ] || die "no tailscaled in $BREW_PREFIX/bin: run sh deep-mountain/serve/install.sh first"
 [ "$BREW_PREFIX" != /usr/local ] || die "Homebrew is in /usr/local, where it would own $TAILSCALED. Use Homebrew in /opt/homebrew."
+require_login
 mkdir -p "$(dirname "$TAILSCALED")"
 root_only /usr/local "$(dirname "$TAILSCALED")" || die "/usr/local or $(dirname "$TAILSCALED") is not root's alone, so another account could replace tailscaled. Fix it with:
     sudo chown root:wheel /usr/local $(dirname "$TAILSCALED") && sudo chmod go-w /usr/local $(dirname "$TAILSCALED")"
@@ -35,15 +38,18 @@ if [ -f "$P_BREW_TAILSCALED" ] || job_loaded "system/$L_BREW_TAILSCALED" \
 	SWITCHING=yes
 	trap '[ "${SWITCHING:-}" != yes ] || printf "\nThe tailnet is down: tailscaled did not come back. Re-run this script, or bring back the Homebrew daemon:\n    sudo brew services start tailscale\n" >&2' EXIT
 	if [ -f "$P_BREW_TAILSCALED" ] || job_loaded "system/$L_BREW_TAILSCALED"; then
-		stop_job "system/$L_BREW_TAILSCALED" || :
+		stop_job "system/$L_BREW_TAILSCALED"
+		require_login
 		rm -f "$P_BREW_TAILSCALED"
 		# `sudo brew services` left these root-owned, which blocks brew cleanup.
+		require_login
 		chown -R -h "$LLM_USER:admin" "$BREW_PREFIX/Cellar/tailscale" "$BREW_PREFIX/opt/tailscale" "$BREW_PREFIX/var/log/tailscaled.log" 2>/dev/null || :
 	fi
-	stop_job "system/$L_TAILSCALED" || :
+	stop_job "system/$L_TAILSCALED"
 	n=0
 	while pgrep -x tailscaled >/dev/null && [ $n -lt 40 ]; do sleep 0.5; n=$((n + 1)); done
 	! pgrep -x tailscaled >/dev/null || die "the old tailscaled did not stop"
+	require_login
 	install -S -o root -g wheel -m 755 "$BREW_PREFIX/bin/tailscaled" "$TAILSCALED" || die "could not copy tailscaled to $TAILSCALED"
 	render "$SERVE/config/$L_TAILSCALED.plist" "$P_TAILSCALED" 644 root:wheel
 	start_job system "$L_TAILSCALED" "$P_TAILSCALED" || die "tailscaled did not start"
@@ -62,6 +68,7 @@ step "Tailnet membership"
 if [ "$(backend)" != Running ]; then
 	info "Logging in. Open the URL it prints. If device approval is on, approve"
 	info "the machine in the admin console as well."
+	require_login
 	tailscale up --advertise-tags="$LLM_TAG"
 fi
 status=$(tailscale status --json)

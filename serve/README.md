@@ -96,6 +96,38 @@ also grants administrators write access to the standalone daemon.
 Enforcing separate permissions requires a non-admin serving account
 without operator access. These steps do not migrate the running account.
 
+## Login ownership
+
+Run `/usr/bin/python3 -I deep-mountain/serve/ownership.py` to check whether
+login tools may proceed. It reads local state and prints a generation, a
+public identifier for one period of login ownership. It never needs a key.
+On macOS, a registered system server, trial or controller, a corresponding
+LaunchDaemon plist, or an inconclusive check blocks admission. A job can
+restart even when it has no PID.
+
+A machine without a control directory uses `legacy`. Once enrolled, keep
+`/private/var/db/deep-mountain-control` in place, including through rollback.
+The directory must be owned by root and group wheel with mode 0755.
+Only a regular, single-link `mode` file owned by root and group wheel with
+mode 0444 containing `1 login `, 32 lowercase hexadecimal digits and a
+newline permits login work. Any other state, including a missing file,
+puts it on hold. Never delete this directory to clear a refusal.
+
+The installer records the generation in both LaunchAgents. A stale server
+stops before reading the key. The monitor checks again under the benchmark
+lock before requesting recovery. After a handoff, discard old queued work.
+If login ownership has been restored, rerun the installer from the updated
+checkout and verify both jobs. The uninstaller also stops if it cannot
+confirm an empty Serve configuration or the single dedicated mapping.
+
+These checks detect stale work. They cannot serialize a transition across
+accounts. This checkout supplies no system ownership writer. Before any
+transfer, coordinate the transition under an administrator lock, drain old
+jobs, update both recipe checkouts and account for every installed copy.
+Publish a hold before changing owners and use atomic replacement with a
+fresh generation when returning to login mode. The private system gate
+stays private.
+
 ## Verification
 
 Run these commands from the model checkout. Use a trusted checkout and
@@ -638,6 +670,7 @@ Place machine overrides in the model checkout’s local `config.env`.
 | `/Library/Logs/llm-server/` | `harden.sh` | The pf job's and the watchdog's errors |
 | `~/Library/LaunchAgents/com.llmserver.mlx-serve.plist` | `install.sh` | The server, in your login session, restarted if it crashes |
 | `~/Library/LaunchAgents/com.llmserver.mlx-serve-health.plist`, `~/.deep-mountain/serve/mlx-serve-health.sh` | `install.sh`, from `health.py` | The health check, every 60 s |
+| `~/.deep-mountain/serve/ownership.py`, `health-started.plist` | `install.sh` | Login check and the last successfully loaded monitor definition |
 | `~/.deep-mountain/serve/mlx-serve.sb` | `install.sh`, from `config/mlx-serve.sb` | The sandbox profile the server runs under: no network egress but loopback, mode 644 |
 | `~/.config/llm-server/api-key` | `install.sh`, once | The API key, mode 600 |
 | `~/.mlx-serve/served/`, `~/.mlx-serve/model-settings.json` | `install.sh` | A link to each served pack, and their per-model settings |
@@ -649,6 +682,8 @@ Place machine overrides in the model checkout’s local `config.env`.
     python3 deep-mountain/serve/test_serve.py
     python3 deep-mountain/serve/test_service.py
     python3 deep-mountain/serve/test_health.py
+    python3 deep-mountain/serve/test_ownership.py
+    python3 deep-mountain/serve/test_guard_shell.py
     python3 deep-mountain/serve/test_verify.py
     python3 deep-mountain/serve/test_credentials.py
 

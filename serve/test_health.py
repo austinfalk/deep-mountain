@@ -11,6 +11,17 @@ LOST = (503, b'{"status":"gpu context lost"}')
 OK = (200, b'{"status":"ok"}')
 
 
+class InstalledGuard(unittest.TestCase):
+    def test_exit_zero_without_the_expected_response_is_not_admission(self):
+        with patch.object(subprocess, "run") as run:
+            for output in (b"", b"legacy", b"other\n", b"legacy\nextra"):
+                run.return_value = Mock(stdout=output, stderr=b"")
+                with self.assertRaises(ValueError):
+                    health.require_login(Path("marker"), "legacy")
+            run.return_value = Mock(stdout=b"legacy\n", stderr=b"")
+            health.require_login(Path("marker"), "legacy")
+
+
 class Monitor(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -21,7 +32,10 @@ class Monitor(unittest.TestCase):
         self.command = "/fixture/server --model example"
         self.job = f"gui/{os.getuid()}/{service.LABEL}"
         self.args = [str(root / "health.sh"), service.LABEL, str(service.PORT), str(self.lock),
-                     str(service.HEALTH_EVERY_S), self.command]
+                     str(service.HEALTH_EVERY_S), "legacy", self.command]
+        guard = patch.object(health, "require_login")
+        self.admit = guard.start()
+        self.addCleanup(guard.stop)
         self.pid = 123
         self.uid = os.getuid()
         self.state = "running"
@@ -131,6 +145,20 @@ class Monitor(unittest.TestCase):
         self.state = "exited"
         self.tick()
         self.conn.request.assert_not_called()
+
+    def test_healthy_idle_poll_does_no_ownership_work(self):
+        self.tick(reply=OK)
+        self.admit.assert_not_called()
+
+    def test_handoff_after_poll_or_under_lock_never_restarts_or_creates_a_marker(self):
+        for allowed in (0, 1):
+            self.admit.side_effect = [None] * allowed + [subprocess.CalledProcessError(1, "guard")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.tick()
+            self.admit.assert_called_with(self.marker, "legacy")
+            self.assertFalse(self.lock.exists())
+            self.assertFalse(self.marker.exists())
+            self.assertEqual(self.restarts, 0)
 
     def test_failed_restart_keeps_the_hold_and_releases_the_lock(self):
         self.restart_failure = True

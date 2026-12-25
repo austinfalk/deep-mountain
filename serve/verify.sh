@@ -78,10 +78,10 @@ elif [ "$(stat -f %Su /dev/console)" != "$LLM_USER" ]; then
 else
 	fail "$MLX_SERVE_LABEL is not loaded (re-run sh deep-mountain/serve/install.sh)"
 fi
-if job_loaded "gui/$LLM_UID/$HEALTH_LABEL"; then
+if health_current; then
 	pass "$HEALTH_LABEL loaded: it restarts the server after a lost GPU context"
 else
-	fail "$HEALTH_LABEL is not loaded (re-run sh deep-mountain/serve/install.sh)"
+	fail "$HEALTH_LABEL registration is missing or stale (re-run sh deep-mountain/serve/install.sh)"
 fi
 version=$("$SERVE_BUILD" --version 2>/dev/null | awk 'NR == 1 && $1 == "mlx-serve" {print $2}')
 expect "mlx-serve build" "${version:-none}" "${SERVE_VERSION:-the recorded one}"

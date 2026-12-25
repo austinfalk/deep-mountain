@@ -107,16 +107,22 @@ a [verdict](#the-keep-rule).
 `window.sh [--detach] [--keep-down] NAME STEP...` checks the steps, takes
 `~/.mlx-serve/window.lock`, stops the loaded production LaunchAgent, waits
 for mlx-serve to exit and runs steps in order. A failure skips later steps.
-Cleanup stops the bench server and restores production if the window stopped
-it. The window checks the login job's identity and sole listener on both
-sides of a healthy response. `--keep-down` leaves production offline and
-prints the restart command. A job absent at the start stays absent.
+Cleanup stops the bench server. If the window stopped production, it tries
+to restore the same login service unless you chose `--keep-down`. A job
+absent at the start stays absent. The window checks the login job's
+identity and sole listener on both sides of a healthy response.
 
-On macOS, a registered system service or trial blocks a window even between
-restarts. Only the login service can be stopped by a window. Direct GPU
-starts and the refusal judge require all three jobs to be unloaded. These
-checks and the lock in the login's home cannot coordinate separate users
-starting jobs concurrently.
+On macOS, [the ownership check](../serve/ownership.py) must confirm that
+the login service still owns the machine. A system service, trial or
+controller blocks admission even between restarts. A window records the
+login generation before preflight and passes it to detached jobs and steps.
+If ownership changes or becomes uncertain, the window refuses further
+starts, including restoration. It can still stop its own bench server.
+After an interrupted shutdown or restore, inspect the retained lock.
+
+Direct GPU runs through `bench.py` and the refusal judge also require the
+login job to be unloaded. Ownership checks and a lock in one login's home
+cannot prevent a concurrent start by another user.
 
 - Use clean, persistent checkouts. Both commits must be reachable from
   origin branches. A differing submodule revision counts as a change.
@@ -145,13 +151,15 @@ failed restore or hard kill can leave the lock in place.
    with the original results home. Inspect incomplete `server.pid` and
    `server.pid.pending` records manually. Never signal an unverified PID.
 3. Keep the lock until the bench server is gone and the intended production
-   state is confirmed. If the window stopped production and no service is
-   loaded, use the following bootstrap unless you chose `--keep-down`.
-   For an already loaded job, run only the readiness check.
+   state is confirmed. If ownership changed, resolve the handoff before
+   restarting anything. When the login service should run again and no
+   service is loaded, check ownership immediately before bootstrap. For
+   an already loaded login job, run only the readiness check.
 
    ```sh
-   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.llmserver.mlx-serve.plist"
-   /usr/bin/python3 -I deep-mountain/serve/health.py --ready
+   /usr/bin/python3 -I deep-mountain/serve/ownership.py &&
+     launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.llmserver.mlx-serve.plist" &&
+     /usr/bin/python3 -I deep-mountain/serve/health.py --ready
    ```
 
 4. After recovery, remove only the verified stale markers and use `rmdir`

@@ -7,7 +7,7 @@ Run by `bench.py kldref`, with settings python.mlxlm, the corpus at --root (corp
 --stream (settings reference_stream) is for weights larger than memory: it runs the model a layer at a time, each layer's
 weights read once for every chunk of every text, and writes the same JSON. It runs Qwen4 (mlx-lm's qwen4_exp) only, and
 only the forward it was checked against (FORWARD)."""
-import argparse, hashlib, importlib, json, sys
+import argparse, hashlib, importlib, json, runpy, sys
 from pathlib import Path
 import mlx.core as mx
 import numpy as np
@@ -133,6 +133,8 @@ def streamed(model, texts, size):
 
 
 a = ap.parse_args()
+if mx.default_device().type != mx.cpu:  # the CPU equivalence fixture imports this script in-process
+    runpy.run_path(str(Path(__file__).resolve().with_name("login_owner.py")))
 model, tok = load(a.model, lazy=a.stream)
 if a.stream and type(model).__module__ != "mlx_lm.models.qwen4_exp.model":
     sys.exit(f"--stream runs mlx-lm's qwen4_exp only, not {type(model).__module__}")

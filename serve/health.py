@@ -113,7 +113,15 @@ def decide(marker, job, identity, status, interval):
         os.replace(tmp.name, marker)
 
 
-def check(job, port, command, lock, marker, interval):
+def require_login(marker, generation):
+    guard = marker.with_name("ownership.py")
+    result = subprocess.run(["/usr/bin/python3", "-I", str(guard), generation], check=True,
+                            capture_output=True, timeout=12)
+    if result.stdout != (generation + "\n").encode() or result.stderr:
+        raise ValueError("cannot confirm login ownership")
+
+
+def check(job, port, command, lock, marker, interval, generation):
     if os.path.lexists(lock):
         return
     identity = running(job, command, port)
@@ -124,12 +132,14 @@ def check(job, port, command, lock, marker, interval):
         return
     # The HTTP wait must not block a window. Reserve the same directory as install.sh and window.sh
     # for the final decision, then discard the observation if launchd changed the job during the poll.
+    require_login(marker, generation)
     try:
         lock.mkdir(mode=0o700)
     except FileExistsError:
         return
     try:
         if running(job, command, port) == identity:
+            require_login(marker, generation)
             decide(marker, job, identity[0], status, interval)
     finally:
         lock.rmdir()
@@ -142,8 +152,8 @@ def main(args):
         job, port = domain + "com.llmserver.mlx-serve", 8000
         identity = running(job, None, port)
         return 0 if identity and poll(port) == "ok" and running(job, None, port) == identity else 1
-    script, label, port, lock, interval, command = args
-    check(domain + label, int(port), command, Path(lock), Path(script).with_name("health-recovery"), int(interval))
+    script, label, port, lock, interval, generation, command = args
+    check(domain + label, int(port), command, Path(lock), Path(script).with_name("health-recovery"), int(interval), generation)
     return 0
 
 

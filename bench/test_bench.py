@@ -2688,9 +2688,14 @@ def gone(pid, wait=10):
 @unittest.mock.patch("subprocess.run")
 class Admission(unittest.TestCase):
     def test_all_jobs_absent(self, run):
-        run.return_value.returncode = 113
-        REAL_OFFLINE()
-        self.assertEqual([call.args[0] for call in run.call_args_list],
+        admitted = unittest.mock.Mock(returncode=0, stdout="legacy\n")
+        run.side_effect = [admitted] + [unittest.mock.Mock(returncode=113)] * 3
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("DM_LOGIN_GENERATION", None)
+            REAL_OFFLINE()
+            self.assertEqual(os.environ["DM_LOGIN_GENERATION"], "legacy")
+        self.assertEqual(run.call_args_list[0].args[0], ["/usr/bin/python3", "-I", str(b.DM / "serve" / "ownership.py")])
+        self.assertEqual([call.args[0] for call in run.call_args_list[1:]],
                          [["/bin/launchctl", "print", job] for job in (
                              "system/com.llmserver.mlx-serve", "system/com.llmserver.mlx-serve-trial",
                              f"gui/{os.getuid()}/com.llmserver.mlx-serve")])
@@ -2699,9 +2704,22 @@ class Admission(unittest.TestCase):
         absent = unittest.mock.Mock(returncode=113)
         for failure in (unittest.mock.Mock(returncode=0), unittest.mock.Mock(returncode=5), OSError(), subprocess.TimeoutExpired([], 10)):
             for prefix in ([], [absent], [absent, absent]):
-                run.side_effect = prefix + [failure]
-                with self.assertRaisesRegex(SystemExit, "refusing to start"):
+                run.side_effect = [unittest.mock.Mock(returncode=0, stdout="legacy\n"), *prefix, failure]
+                with unittest.mock.patch.dict(os.environ), self.assertRaisesRegex(SystemExit, "refusing to start"):
                     REAL_OFFLINE()
+
+    def test_stale_inherited_owner_blocks_even_if_checker_prints_current(self, run):
+        run.side_effect = [unittest.mock.Mock(returncode=0, stdout="a" * 32 + "\n")]
+        with unittest.mock.patch.dict(os.environ, DM_LOGIN_GENERATION="legacy"), self.assertRaisesRegex(SystemExit, "login ownership"):
+            REAL_OFFLINE()
+
+    def test_refused_or_unknown_owner_blocks_before_job_checks(self, run):
+        for failure in (unittest.mock.Mock(returncode=1, stdout="legacy\n"), unittest.mock.Mock(returncode=0, stdout=""),
+                        unittest.mock.Mock(returncode=0, stdout="A" * 32 + "\n"), unittest.mock.Mock(returncode=0, stdout="legacy\nextra\n"),
+                        OSError(), subprocess.TimeoutExpired([], 10)):
+            run.side_effect = [failure]
+            with self.assertRaisesRegex(SystemExit, "login ownership"):
+                REAL_OFFLINE()
 
 
 class Lock(unittest.TestCase):
@@ -3034,6 +3052,33 @@ class Lock(unittest.TestCase):
             for start in (self.serve, b.probe, b.kldref):
                 with self.subTest(start=start), self.assertRaisesRegex(SystemExit, "loaded job"):
                     start()
+
+    def test_handoff_during_quiet_blocks_launch_and_frees_lock(self):
+        quiet(self)
+        def handoff():
+            b.require_service_offline.side_effect = SystemExit("stale generation")
+        patch(self, require_service_offline=unittest.mock.Mock(), other_servers=lambda: [], quiet=handoff,
+              key=unittest.mock.Mock())
+        with unittest.mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")), \
+                unittest.mock.patch.object(subprocess, "Popen") as launch, self.assertRaisesRegex(SystemExit, "stale"):
+            self.serve()
+        launch.assert_not_called()
+        b.key.assert_not_called()
+        self.assertFalse(b.LOCK.exists() or b.PIDFILE.exists())
+
+    def test_handoff_between_captures_refuses_delayed_collector(self):
+        self.reference()
+        quiet(self)
+        got = []
+        self.collector(got)
+        def owner():
+            if got:
+                sys.exit("stale generation")
+        patch(self, REFERENCE_STREAM=False, require_service_offline=owner)
+        with self.assertRaisesRegex(SystemExit, "stale"):
+            b.kldref()
+        self.assertEqual(len(got), 1)
+        self.assertFalse(b.LOCK.exists())
 
     def test_recovery_blocks_starts_but_not_stop(self):
         quiet(self)

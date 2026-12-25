@@ -32,6 +32,7 @@ SERVE = Path(__file__).resolve().parent
 ROOT = SERVE.parent
 SERVE_JSON = SERVE / "serve.json"
 REGISTRY = ROOT / "recipes.json"
+OWNERSHIP_SRC = SERVE / "ownership.py"
 HEALTH_SRC = SERVE / "health.py"
 SANDBOX_SRC = SERVE / "config" / "mlx-serve.sb"
 
@@ -84,7 +85,7 @@ def paths(home):
             **asset_paths(h / ".mlx-serve"),
             "lock": h / ".mlx-serve" / "window.lock",
             "state": state, "launch": state / "launch.json", "health_sh": state / "mlx-serve-health.sh",
-            "sandbox": state / "mlx-serve.sb",
+            "ownership": state / "ownership.py", "sandbox": state / "mlx-serve.sb",
             "clients": state / "clients", "recipes": state / "recipes",
             # The server's state at its last good start (server_stamp), which install.sh writes.
             "started": state / "started"}
@@ -557,11 +558,30 @@ def file_spec(pl, asset_root, key_file, uid, port, model):
             "listed": listed([{"id": i, "context_length": pl["ctx"]} for i in selected])}
 
 
-def server_plist(pl, p):
+def login_generation(expected=None):
+    args = ["/usr/bin/python3", "-I", str(OWNERSHIP_SRC)]
+    if expected is not None:
+        args.append(expected)
+    try:
+        result = subprocess.run(args, capture_output=True, timeout=12)
+    except (OSError, subprocess.SubprocessError):
+        raise Problems("cannot check login ownership") from None
+    if result.returncode or result.stderr or not re.fullmatch(rb"(legacy|[a-f0-9]{32})\n", result.stdout):
+        raise Problems("cannot confirm login ownership")
+    return result.stdout.strip().decode("ascii")
+
+
+def start_shell(p, generation):
+    # A hold is a clean stop for KeepAlive. Check before opening the key.
+    guard = shlex.join(["/usr/bin/python3", "-I", str(p["ownership"]), generation])
+    return (f'owner=$({guard}) && [ "$owner" = {shlex.quote(generation)} ] || exit 0; ' + KEY_SH)
+
+
+def server_plist(pl, p, generation):
     # The key shell reads the key from the file named after it, then execs the sandbox, which execs the build in
     # place: the command line is argv(pl, p) alone, which is what facts records and verify.sh compares with ps.
     job = {"Label": LABEL,
-           "ProgramArguments": ["/bin/sh", "-c", KEY_SH, str(p["key_file"]),
+           "ProgramArguments": ["/bin/sh", "-c", start_shell(p, generation), str(p["key_file"]),
                                 SANDBOX_EXEC, "-f", str(p["sandbox"]), *argv(pl, p)],
            "RunAtLoad": True,
            # A crash restarts it; a stop does not. A lost GPU context does not end the process: the health check
@@ -580,10 +600,10 @@ def health_script():
     return (b'#!/bin/sh\nexec /usr/bin/python3 -I - "$0" "$@" <<\'PY\'\n' + HEALTH_SRC.read_bytes() + b"PY\n")
 
 
-def health_plist(pl, p):
+def health_plist(pl, p, generation):
     return plistlib.dumps({"Label": HEALTH_LABEL,
                            "ProgramArguments": ["/bin/sh", str(p["health_sh"]), LABEL, str(PORT), str(p["lock"]),
-                                                str(HEALTH_EVERY_S), " ".join(argv(pl, p))],
+                                                str(HEALTH_EVERY_S), generation, " ".join(argv(pl, p))],
                            "StartInterval": HEALTH_EVERY_S, "ProcessType": "Background",
                            "StandardOutPath": str(p["health_log"]), "StandardErrorPath": str(p["health_log"])},
                           sort_keys=True)
@@ -695,7 +715,7 @@ def link_served(pl, p, changed):
         changed.append(f"server {e}")
 
 
-def render(pl, home, endpoint):
+def render(pl, home, endpoint, expected=None):
     """Installs the plan under home; returns the `KIND PATH` of each file it changed."""
     p, changed = paths(home), []
     current = read_settings(p)
@@ -706,13 +726,15 @@ def render(pl, home, endpoint):
     # mlx-serve reads a pack at load: one made again since the last render needs a restart.
     changed += [f"server {m['pack']}" for i, m in pl["models"].items()
                 if i in was and was[i].get("pack") == m["pack"] and was[i].get("stamp") != m["stamp"]]
+    generation = login_generation(expected)
     link_served(pl, p, changed)
     put(p["settings"], (json.dumps(settings_file(pl, p, current), indent=2, sort_keys=True) + "\n").encode(), 0o644,
         "server", changed)
     put(p["sandbox"], SANDBOX_SRC.read_bytes(), 0o644, "server", changed)  # before the plist, which names it
-    put(p["plist"], server_plist(pl, p), 0o600, "server", changed)
+    put(p["ownership"], OWNERSHIP_SRC.read_bytes(), 0o644, "server", changed)
+    put(p["plist"], server_plist(pl, p, generation), 0o600, "server", changed)
     put(p["health_sh"], health_script(), 0o755, "health", changed)
-    put(p["health_plist"], health_plist(pl, p), 0o644, "health", changed)
+    put(p["health_plist"], health_plist(pl, p, generation), 0o644, "health", changed)
     for name, data in client_files(pl, endpoint).items():
         put(p["clients"] / name, data, 0o644, "client", changed)
     put(p["launch"], record(pl, endpoint), 0o644, "record", changed)
@@ -779,13 +801,16 @@ def installed(home, serve, registry):
     expect = lambda ok, good, bad: out.append(f"ok    {good}" if ok else f"FAIL  {bad}")
     out += pin_lines(pl, serve, registry)
     plist = p["plist"].read_bytes() if p["plist"].is_file() else None
-    expect(plist == server_plist(pl, p), f"{p['plist']} runs the recorded plan",
+    generation = login_generation()
+    expect(p["ownership"].is_file() and p["ownership"].read_bytes() == OWNERSHIP_SRC.read_bytes(),
+           "login ownership check is installed", "login ownership check differs: run install.sh")
+    expect(plist == server_plist(pl, p, generation), f"{p['plist']} runs the recorded plan",
            f"{p['plist']} is not the recorded plan's: run sh deep-mountain/serve/install.sh")
     # The sandbox the server runs under, byte for byte: nothing else would show an edit to the installed profile.
     expect(p["sandbox"].is_file() and p["sandbox"].read_bytes() == SANDBOX_SRC.read_bytes(),
            f"{p['sandbox']} is this checkout's sandbox profile",
            f"{p['sandbox']} is not this checkout's config/mlx-serve.sb: run sh deep-mountain/serve/install.sh")
-    expect(p["health_plist"].is_file() and p["health_plist"].read_bytes() == health_plist(pl, p)
+    expect(p["health_plist"].is_file() and p["health_plist"].read_bytes() == health_plist(pl, p, generation)
            and p["health_sh"].is_file() and p["health_sh"].read_bytes() == health_script(),
            "the health check is installed", "the health check is not this checkout's: run install.sh")
     want = {i: m["pack"] for i, m in pl["models"].items()}
@@ -830,7 +855,8 @@ def server_stamp(home):
     settings = {k: v for k, v in read_settings(p).items() if (k.rstrip("/") + "/").startswith(served)}
     h = hashlib.sha256(p["plist"].read_bytes() if p["plist"].is_file() else b"")
     h.update(json.dumps([links, settings, {i: m["stamp"] for i, m in pl["models"].items()}], sort_keys=True).encode())
-    h.update(p["sandbox"].read_bytes() if p["sandbox"].is_file() else b"")
+    for name in ("sandbox", "ownership"):
+        h.update(p[name].read_bytes() if p[name].is_file() else b"")
     return h.hexdigest()
 
 
@@ -939,11 +965,12 @@ def main(argv_=None):
                 requested = []
             elif a.all:
                 requested = list(serve["models"])
+            generation = login_generation() if a.cmd == "render" else None
             pl = plan(serve, registry, a.home, requested)
             if a.cmd == "plan":
                 print(json.dumps(pl, indent=2))
             else:
-                for line in render(pl, a.home, a.endpoint):
+                for line in render(pl, a.home, a.endpoint, generation):
                     print(line)
         elif a.cmd == "installed":
             lines = installed(a.home, serve, registry)
