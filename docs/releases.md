@@ -54,6 +54,11 @@ sandbox, health check and LaunchAgent templates.
   libraries, Metal assets and the toolchain. Preserve the qualified build.
 - **Availability.** Pinned recipe objects must remain reachable. Evidence
   references point to local measurements. Keep the original records.
+- **Machine caches.** For an [isolated cache trial](../serve/cache-trial.md),
+  qualify the shader cache and completion files together at the exact
+  executable and model paths under test. After an upgrade, rollback or
+  cache loss, start a fresh pair. Keep these disposable files out of
+  release manifests. Restoring completion files alone can skip warm-up.
 
 ## Checking an upstream change before building
 

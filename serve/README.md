@@ -6,6 +6,10 @@ Use **one model checkout** for machine administration. Initialize its
 `deep-mountain/` submodule and run the commands below from the model
 repository root. Each checkout has its own [config.env](#settings).
 Running `harden.sh` from a different one can reset sleep and battery settings.
+Compare the model's pin (`git rev-parse HEAD:deep-mountain`) with the
+active tools (`git -C deep-mountain rev-parse HEAD`). Use the guide that
+comes with the active revision. A model's pin can predate the client
+verifier and restricted trial commands described here.
 
 Before changing the Mac, [check pack availability](#prepare-the-packs).
 Only the default is mandatory. [Choose extra models](#choose-models)
@@ -374,6 +378,12 @@ request each model by ID, verify which model answered and switch back to
 the default last. Wait for readiness after each switch. Passing separate
 single-model trials alone does not establish switching or memory behavior.
 
+For a separate [two-start cache trial](cache-trial.md), add the cache
+option **during preparation**. The default profiles above deny file
+writes. The optional profiles allow a dedicated Metal cache on both
+starts and completion file creation on the first start only. None of
+these trial profiles changes the installed login service.
+
 Review `trial.json` against the pinned recipe, catalog, release contents
 and independently checked launcher. The record includes the expected
 engine command, IDs, hashes, links and settings. Keep its SHA-256 separately.
@@ -417,9 +427,10 @@ independently recorded digest and the reviewed record on standard input.
 python3 -B trial.py verify --sha256 "$REVIEW_SHA256" < "$REVIEW"
 ```
 
+Include `cache_trial.py` and `cache_inventory.py` with the trusted verifier.
 Verification covers the files at that point in time. Keep them protected
 afterward. Check the live job, sandbox, listeners, host policy and available
-memory separately. The trial profile denies file writes, forks and network
+memory separately. The default trial profile denies file writes, forks and network
 access except for the trial loopback listener. It limits reads of personal
 homes. It leaves other capabilities, including Mach IPC, available.
 
@@ -430,6 +441,16 @@ Arrange exclusive maintenance before registering the temporary job. Existing
 benchmarks check job registration but do not acquire this gate. Keep client
 traffic paused and the trial off the network. Never put the trial plist in
 a startup directory.
+
+For a live rehearsal, keep local recovery and independent management
+available. Record the original job states and any dedicated Serve mapping.
+Check for active requests. If the route is shared or its ownership is
+unclear, stop. With network authorization, withdraw only the dedicated
+mapping **before** releasing the backend port. A persistent proxy can
+forward real requests to a replacement listener. Confirm the mapping is
+absent and the requests have drained. Stop the login health monitor first,
+then the server. Prevent automatic relaunch and verify both jobs, the
+listener and the GPU workload are gone before starting the trial.
 
 The job requires an explicit start. The launcher takes the exclusive gate,
 checks a root-owned `enabled` file in the trial directory containing exactly
@@ -442,6 +463,14 @@ and separate disposable client key. On exit, unload the trial job, confirm
 the gate is free, remove the marker under lock and check the listener is
 gone before restoring the login service. A stopped, registered job still
 blocks a benchmark.
+
+On success or failure, confirm the trial is unloaded and its ports and
+gate are free. Restore the original login server and check the exact
+process, sole loopback listener, health, authentication and loaded model.
+Restart the monitor. Restore only the saved mapping after local checks
+pass. Repeat [verification](#verification) and check the monitor's next
+run. If listener ownership or authentication is uncertain, keep the route
+closed and recover locally.
 
 ## Choose models
 

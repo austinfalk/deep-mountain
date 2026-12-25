@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import cache_trial
 import layout
 import service
 from test_layout import LayoutFixture
@@ -39,10 +40,10 @@ class Trial(LayoutFixture):
         self.out = self.home / "candidate"
         self.target = trial.location("sample")
 
-    def prepare(self, *, installed_selection=False):
+    def prepare(self, *, installed_selection=False, cache_dir=None):
         with patch.object(service, "private_key", side_effect=AssertionError):
             trial.prepare(self.home, self.review, "_fixture", "sample", self.launcher, self.out,
-                          installed_selection=installed_selection)
+                          installed_selection=installed_selection, cache_dir=cache_dir)
         return json.loads((self.out / "trial.json").read_bytes())
 
     def test_only_the_reviewed_model_and_pinned_flags_reach_the_job(self):
@@ -105,7 +106,7 @@ class Trial(LayoutFixture):
             verify.assert_not_called()
             with patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(data))), patch.object(sys, "stdout", io.StringIO()):
                 trial.main()
-            verify.assert_called_once_with(rec)
+            verify.assert_called_once_with(rec, phase=None, previous=None, passed=[])
 
     def test_refuse_unreviewed_selection_paths_and_accounts(self):
         for tag in ("../other", "a/b", "", "a\"", "ab\n"):
@@ -123,8 +124,8 @@ class Trial(LayoutFixture):
             self.prepare()
         self.assertFalse(self.out.exists())
 
-    def stage(self, *, installed_selection=False):
-        rec = self.prepare(installed_selection=installed_selection)
+    def stage(self, *, installed_selection=False, cache_dir=None):
+        rec = self.prepare(installed_selection=installed_selection, cache_dir=cache_dir)
         target = self.target
         target.mkdir(parents=True)
         (self.base / "gate").touch(mode=0o640)
@@ -147,14 +148,21 @@ class Trial(LayoutFixture):
         key = target / "secrets/trial-key"
         key.write_text(secrets.token_hex(24))
         key.chmod(0o600)
+        if cache_dir:
+            for name in cache_trial.LOGS:
+                (target / name).touch(mode=0o600)
         return rec
 
-    def verify(self, rec, bad_owner=None):
+    def verify(self, rec, bad_owner=None, **options):
         # Simulate only ownership and trusted system parents. Read the real fixture tree and hashes.
         original = Path.lstat
         def metadata(path):
             info = original(path)
             values = list(info)
+            if path.parent == self.target and path.name in cache_trial.LOGS:
+                return SimpleNamespace(**{k: getattr(info, k) for k in dir(info) if k.startswith("st_")
+                                          and k not in ("st_uid", "st_gid")},
+                                       st_uid=self.user.pw_uid, st_gid=self.user.pw_gid)
             values[4] = self.user.pw_uid if path == bad_owner else 0
             values[5] = self.user.pw_gid
             if path in self.base.parents:
@@ -163,8 +171,9 @@ class Trial(LayoutFixture):
         with patch.object(Path, "lstat", metadata), patch.object(os, "geteuid", return_value=self.user.pw_uid), \
                 patch.object(os, "getegid", return_value=self.user.pw_gid), patch.object(trial.asset_copy, "_no_acl"), \
                 patch.object(service, "private_key") as check:
-            trial.verify(rec)
+            result = trial.verify(rec, **options)
             check.assert_called_once_with(self.target / "secrets/trial-key")
+            return result
 
     def test_verified_tree_and_denials(self):
         rec = self.stage()
@@ -250,6 +259,109 @@ class Trial(LayoutFixture):
                 data[str(self.paths["served"] / "variant")] = {}
             path.write_text(json.dumps(data))
         self.review = layout.manifest(self.root, layout.inventory(self.home))
+
+    cache_dir = "/private/var/folders/ab/" + "z" * 30 + "/C"
+
+    def cache_pair(self):
+        self.second_recipe()
+        catalog = json.loads(service.SERVE_JSON.read_bytes())
+        catalog["args"]["--warmup-full"] = None
+        service.SERVE_JSON.write_text(json.dumps(catalog))
+        return self.stage(installed_selection=True, cache_dir=self.cache_dir + "/")
+
+    def test_cache_needs_selection_and_full_warmup(self):
+        with self.assertRaises(ValueError):
+            self.prepare(cache_dir=self.cache_dir)
+        self.second_recipe()
+        with self.assertRaisesRegex(ValueError, "full warm-up"):
+            self.prepare(installed_selection=True, cache_dir=self.cache_dir)
+        self.assertFalse(self.out.exists())
+
+    def test_cache_jobs_differ_only_in_gate_profile_and_log(self):
+        rec = self.cache_pair()
+        self.assertEqual(rec["cache_dir"], self.cache_dir)
+        base = (self.out / "trial.sb").read_text()
+        warm = (self.out / "warmup.sb").read_text()
+        metal = self.cache_dir + "/com.dalcu.mlx-core.mlx-serve"
+        self.assertTrue(base.endswith(f'(allow file-write* (subpath "{metal}"))\n'
+                                      f'(deny file-write-unlink (literal "{metal}"))\n'))
+        self.assertEqual(base.count("(allow file-write"), 1)
+        self.assertNotIn("mlx-serve-warm", base)
+        rule = ('(allow file-write-create (require-all (vnode-type REGULAR-FILE) '
+                f'(regex #"^{self.cache_dir}/mlx-serve-warm/' + '[0-9a-f]' * 16 + '[.]full$")))\n')
+        self.assertEqual(warm, base + rule)
+        normal = plistlib.loads((self.out / "job.plist").read_bytes())
+        first = plistlib.loads((self.out / "warmup.plist").read_bytes())
+        self.assertEqual(normal["ProgramArguments"][7:], rec["spec"]["argv"])
+        for job, enable, profile, log in ((normal, "enabled", "trial.sb", "reuse.log"),
+                                           (first, "warmup-enabled", "warmup.sb", "warmup.log")):
+            self.assertEqual(job.pop("StandardErrorPath"), str(self.target / log))
+            self.assertEqual(job["ProgramArguments"].pop(6), str(self.target / profile))
+            self.assertEqual(job["ProgramArguments"].pop(2), str(self.target / enable))
+        self.assertEqual(first, normal)
+        with self.assertRaises(ValueError):
+            self.verify(rec)
+        with self.assertRaises(ValueError):
+            self.verify(dict(rec, cache_dir=self.cache_dir + "/extra"), phase="warmup")
+        with (self.base / "gate").open() as gate, self.assertRaises(BlockingIOError):
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            self.verify(rec, phase="warmup")
+        for name in ("warmup-enabled", "enabled"):
+            (self.target / name).touch()
+            with self.assertRaisesRegex(ValueError, "unexpected trial entry"):
+                self.verify(rec, phase="warmup")
+            (self.target / name).unlink()
+        (self.target / "trial.sb").write_text(warm)
+        with self.assertRaisesRegex(ValueError, "differs from review"):
+            self.verify(rec, phase="warmup")
+
+    def test_cache_handoff_and_recovery(self):
+        rec = self.cache_pair()
+        models = ["variant", "base"]
+        inventory = dict(roots=[1, 2, 3], markers={}, metal="empty")
+        first, second = [self.target / name for name in cache_trial.LOGS]
+        basic = "Warmup complete (500 ms).\n"
+        full = basic + "First load of this build with this model: compiling\nWarm requests complete (9 of 20, 600 ms).\n"
+        with patch.object(cache_trial, "snapshot", return_value=inventory), \
+                patch.object(cache_trial, "os_build", return_value="build") as os_build:
+            a = self.verify(rec, phase="warmup")
+            inventory.update(markers={"abc": [7, 8]}, metal="populated")
+            first.write_text(full * 2)
+            for previous, passed in ((None, models), ("bad", models), (a, ["base"]), (a, ["base", "base"])):
+                with self.assertRaises(ValueError):
+                    self.verify(rec, phase="populated", previous=previous, passed=passed)
+            first.write_text(full * 2 + "Warm request 10 of 20 failed (error)\n")
+            with self.assertRaisesRegex(ValueError, "engine warm-up"):
+                self.verify(rec, phase="populated", previous=a, passed=models)
+            first.write_text(full * 2)
+            b = self.verify(rec, phase="populated", previous=a, passed=models)
+            for changes in (dict(metal="different"), dict(markers={"other": [7, 8]}), dict(roots=[1, 2, 4])):
+                with patch.dict(inventory, changes), self.assertRaises(ValueError):
+                    self.verify(rec, phase="reuse", previous=b)
+            os_build.return_value = "upgrade"
+            with self.assertRaises(ValueError):
+                self.verify(rec, phase="reuse", previous=b)
+            os_build.return_value = "build"
+            c = self.verify(rec, phase="reuse", previous=b)
+            inventory["metal"] = "new-runtime-state"
+            for text in ("", full + basic, basic * 2 + "Warm requests complete (truncated"):
+                second.write_text(text)
+                with self.assertRaises(ValueError):
+                    self.verify(rec, phase="complete", previous=c, passed=models)
+            second.write_text(basic * 2)
+            self.assertIsNone(self.verify(rec, phase="complete", previous=c, passed=models))
+            with self.assertRaises(ValueError):
+                self.verify(rec, phase="warmup")
+            first.write_text(full * 2 + "changed")
+            with self.assertRaises(ValueError):
+                self.verify(rec, phase="complete", previous=c, passed=models)
+
+    def test_cache_rejects_failures_even_with_completion_lines(self):
+        for warning in (b"Warmup failed (error)", b"[spec-warmup] failed", b"[dsv41] full warmup failed",
+                        b"Timing the drafter's rounds failed", b"Warm request 1 of 20 failed",
+                        b"Warmup complete (partial"):
+            with self.subTest(warning=warning), self.assertRaises(ValueError):
+                cache_trial.batches(b"Warmup complete (100 ms).\n" * 2 + warning, 2, 0)
 
     def test_selection_uses_catalog_default_and_both_settings(self):
         self.second_recipe()
