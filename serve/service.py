@@ -3,8 +3,7 @@
 
 serve.json holds the choices that are the machine's, not a recipe's: the build, how the recipes' environment applies,
 the process-wide flags the recipes disagree on, the default model, and for each model its recipe and pack. Each
-recipe is read from its model repo on GitHub at the commit recipes.json pins, or at the default branch's HEAD while
-it pins none, which is the development setting. Standard library only.
+recipe and its manifests are verified against local content pins. Standard library only.
 
   python3 serve/service.py check                       serve.json against recipes.json; reads nothing else
   python3 serve/service.py paths --home DIR            the service's paths and names, as sh assignments
@@ -15,7 +14,7 @@ it pins none, which is the development setting. Standard library only.
   python3 serve/service.py file-launch --plan JSON --asset-root DIR --key-file PATH [--port N --model ID]
                                                        validate a private file and print a launch specification
   python3 serve/service.py installed --home DIR        the installed files against the plan render recorded, and
-                                                       the commits it read against recipes.json's pins
+                                                       the recipes it read against recipes.json's pins
   python3 serve/service.py facts --home DIR            the recorded plan's facts verify.sh checks, as sh assignments
   python3 serve/service.py listed                      /v1/models's JSON on stdin as verify compares it with facts
   python3 serve/service.py stamp --home DIR            the installed server's state, which install.sh saves at a start
@@ -366,7 +365,8 @@ def model_menu(serve, registry, home, choose):
         print(f"{label:>8}  {i}  {m['name']}  ({'present' if present else 'missing'})", file=stream)
         if not choose:
             r = registry["recipes"][m["recipe"]]
-            print(f"          {m['pack']}  {r['repo']}@{r.get('commit') or 'HEAD'}", file=stream)
+            source = (f"{r['path']}@{r['sha256'][:12]}" if "path" in r else f"{r['repo']}@{r.get('commit') or 'HEAD'}")
+            print(f"          {m['pack']}  {source}", file=stream)
     if saved - set(serve["models"]):
         print("No longer listed: " + ", ".join(sorted(saved - set(serve["models"]))), file=stream)
     if not choose:
@@ -399,11 +399,24 @@ def plan(serve, registry, home, requested=None):
         raise Problems(bad)
     p = paths(home)
     check = recipe_check()
+    if registry.get("schema") == check.LOCAL:
+        errors = check.check_registry(registry)
+        if errors:
+            raise Problems("\n".join(errors))
+    elif registry.get("schema") != "deep-mountain/recipes/v1":
+        raise Problems("unknown recipe registry format")
     names = sorted({serve["models"][i]["recipe"] for i in ids})
     recipes, read = {}, {}
     for n in names:
         entry = registry["recipes"][n]
-        recipe, commit = fetch_recipe(n, entry, p["recipes"] / f"{n}.git")
+        if registry.get("schema") == check.LOCAL:
+            try:
+                recipe, _ = check.local_inputs(n, entry, ROOT)
+            except (OSError, ValueError) as error:
+                raise Problems(f"cannot verify local recipe {n}: {error}") from None
+            commit = entry["sha256"]
+        else:
+            recipe, commit = fetch_recipe(n, entry, p["recipes"] / f"{n}.git")
         bad = check.check(recipe)
         if bad:
             errs += [f"{n} at {commit[:12]}: {b}" for b in bad]
@@ -414,8 +427,9 @@ def plan(serve, registry, home, requested=None):
             errs.append(f"{n} at {commit[:12]}: withdrawn ({recipe['withdrawn'].get('reason')})")
         recipes[n] = recipe
         # pinned is the one fact the commit cannot carry: whether recipes.json named it or HEAD happened to be it.
-        read[n] = {"repo": entry["repo"], "commit": commit, "pinned": bool(entry.get("commit")),
-                   "launch_sha256": recipe["launch_sha256"]}
+        read[n] = ({**entry, "pinned": True} if registry.get("schema") == check.LOCAL else
+                   {"repo": entry["repo"], "commit": commit, "pinned": bool(entry.get("commit"))})
+        read[n]["launch_sha256"] = recipe["launch_sha256"]
     # One process runs one engine, so every recipe it serves has to pin the same one, patches included. serve.json's
     # build names a folder under ~/.mlx-serve/builds, not a pin, so nothing else here would notice; nor would
     # merge_args, once serve.json settles every flag the recipes would otherwise disagree on.
@@ -431,8 +445,8 @@ def plan(serve, registry, home, requested=None):
     build = p["builds"] / serve["build"] / "mlx-serve"
     version = None
     if not os.access(build, os.X_OK):
-        errs.append(f"no build {serve['build']}: {build} is missing. Build it with sh deep-mountain/bench/build.sh "
-                    "from the model repo whose engine it is")
+        errs.append(f"no build {serve['build']}: {build} is missing. Build it with sh ../../bench/build.sh "
+                    "from its recipe directory")
     else:
         out = subprocess.run([str(build), "--version"], capture_output=True, text=True).stdout.split("\n", 1)[0]
         version = out.split()[1] if out.startswith("mlx-serve ") and len(out.split()) > 1 else None
@@ -757,10 +771,10 @@ def pin_lines(pl, serve, registry):
     wanted = {catalog[i]["recipe"] for i in selected if i in catalog}
     read = pl.get("recipes")
     if not isinstance(read, dict) or not read:
-        return ["FAIL  the recorded plan read no recipes: run sh deep-mountain/serve/install.sh"]
+        return ["FAIL  the recorded plan read no recipes: run sh serve/install.sh"]
     out = []
     if pl.get("default") != serve["default"] or serve["default"] not in selected:
-        out.append(f"FAIL  the required default is {serve['default']}: run sh deep-mountain/serve/install.sh")
+        out.append(f"FAIL  the required default is {serve['default']}: run sh serve/install.sh")
     for i, m in selected.items():
         if i not in catalog:
             out.append(f"FAIL  selected model {i} is no longer in serve.json: run install.sh --choose")
@@ -773,19 +787,27 @@ def pin_lines(pl, serve, registry):
         pin = e.get("commit") if isinstance(e, dict) else None
         if n not in read:
             out.append(f"FAIL  {n} is a recipe serve.json serves and the recorded plan never read: "
-                       "run sh deep-mountain/serve/install.sh")
+                       "run sh serve/install.sh")
         elif not isinstance(e, dict):
             out.append(f"FAIL  {n} is in the recorded plan and no longer a recipe in recipes.json: "
-                       "run sh deep-mountain/serve/install.sh")
+                       "run sh serve/install.sh")
         elif n not in wanted:
             out.append(f"FAIL  unused recipe {n} in the recorded plan: run install.sh")
+        elif registry.get("schema") == "deep-mountain/recipes/v2":
+            try:
+                recipe, _ = recipe_check().local_inputs(n, e, ROOT)
+                if r != {**e, "pinned": True, "launch_sha256": recipe["launch_sha256"]}:
+                    raise ValueError("recorded recipe differs from local inputs")
+                out.append(f"ok    {n} matches {e['path']} at {e['sha256'][:12]}")
+            except (OSError, ValueError) as error:
+                out.append(f"FAIL  {n}: {error}")
         elif pin is None:
             out.append(f"ok    {n} is not pinned (development): read HEAD at {at}")
         elif got == pin:
             out.append(f"ok    {n} runs the pinned {at}")
         else:
             out.append(f"FAIL  {n} runs {at}, not the pinned {str(pin)[:12]}: "
-                       "run sh deep-mountain/serve/install.sh")
+                       "run sh serve/install.sh")
     return out
 
 
@@ -796,7 +818,7 @@ def installed(home, serve, registry):
     try:
         pl = json.loads(p["launch"].read_text())
     except (OSError, ValueError) as e:
-        return [f"FAIL  no plan recorded at {p['launch']} ({type(e).__name__}): run sh deep-mountain/serve/install.sh"]
+        return [f"FAIL  no plan recorded at {p['launch']} ({type(e).__name__}): run sh serve/install.sh"]
     out = []
     expect = lambda ok, good, bad: out.append(f"ok    {good}" if ok else f"FAIL  {bad}")
     out += pin_lines(pl, serve, registry)
@@ -805,11 +827,11 @@ def installed(home, serve, registry):
     expect(p["ownership"].is_file() and p["ownership"].read_bytes() == OWNERSHIP_SRC.read_bytes(),
            "login ownership check is installed", "login ownership check differs: run install.sh")
     expect(plist == server_plist(pl, p, generation), f"{p['plist']} runs the recorded plan",
-           f"{p['plist']} is not the recorded plan's: run sh deep-mountain/serve/install.sh")
+           f"{p['plist']} is not the recorded plan's: run sh serve/install.sh")
     # The sandbox the server runs under, byte for byte: nothing else would show an edit to the installed profile.
     expect(p["sandbox"].is_file() and p["sandbox"].read_bytes() == SANDBOX_SRC.read_bytes(),
            f"{p['sandbox']} is this checkout's sandbox profile",
-           f"{p['sandbox']} is not this checkout's config/mlx-serve.sb: run sh deep-mountain/serve/install.sh")
+           f"{p['sandbox']} is not this checkout's config/mlx-serve.sb: run sh serve/install.sh")
     expect(p["health_plist"].is_file() and p["health_plist"].read_bytes() == health_plist(pl, p, generation)
            and p["health_sh"].is_file() and p["health_sh"].read_bytes() == health_script(),
            "the health check is installed", "the health check is not this checkout's: run install.sh")
@@ -944,6 +966,9 @@ def main(argv_=None):
             print(f"/v1/models did not answer with its model list: {type(e).__name__}", file=sys.stderr)
             return 1
         return 0
+    if a.cmd == "paths":
+        sys.stdout.write(sh_paths(a.home))
+        return 0
     serve = json.loads(SERVE_JSON.read_text())
     registry = json.loads(REGISTRY.read_text())
     try:
@@ -951,9 +976,7 @@ def main(argv_=None):
             errs = check_serve(serve, registry)
             print("\n".join(f"FAIL {e}" for e in errs) or "ok   serve.json")
             return 1 if errs else 0
-        if a.cmd == "paths":
-            sys.stdout.write(sh_paths(a.home))
-        elif a.cmd == "models":
+        if a.cmd == "models":
             model_menu(serve, registry, a.home, a.choose)
         elif a.cmd in ("plan", "render"):
             requested = None

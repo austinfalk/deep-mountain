@@ -1,9 +1,12 @@
 # The bench harness
 
 Use this harness to compare a candidate with a recipe's control, check
-answer quality and test reliability. Run commands from the **model
-repository root** with the `deep-mountain/` submodule initialized.
-`bench.py` below means `python3 deep-mountain/bench/bench.py`.
+answer quality and test reliability. Start at the Deep Mountain root and
+run `cd recipes/qwen4-35b-a3b` or `cd recipes/inkling-2-mini`. Stay in that
+recipe directory for all commands below unless a step says otherwise.
+`bench.py` means `python3 ../../bench/bench.py`. The shared harness lives
+in the root `bench/` directory. The recipe's own `bench/` holds settings,
+noise measurements and configurations.
 
 **A benchmark window stops production.** Schedule downtime before running
 one. Reviewing settings, checking steps and inspecting a manifest do not
@@ -18,17 +21,19 @@ Python packages and reference weights.
 1. [Prepare the engine, source tree and pack](../serve/README.md#prepare-the-packs).
    Verify `bin`, `pack` and `src` in `bench/settings.json` independently.
    The builder can reuse an existing binary without fetching sources.
-2. Check `panel.corpus` and `panel.edits`. The frozen texts can require
-   commits older than the engine pin. In the repository for each input,
-   verify its object with `git cat-file -e 'REV^{commit}'` after substituting
-   the revision. A null corpus commit means the recipe's engine pin.
+2. Check `panel.corpus` and `panel.edits`. Each recipe keeps frozen text
+   inputs from the earlier model repository under `bench/frozen/`. Preserve
+   their digests when changing the harness. Engine inputs can require
+   commits older than the engine pin. In the engine source tree, verify the
+   required objects with `git cat-file -e 'REV^{commit}'` after substituting
+   the revision. A null engine corpus commit means the recipe's engine pin.
    If a shallow checkout lacks history, fetch the required history from its
    origin (for example, `git fetch --unshallow origin`), then check again.
    A narrow fetch may miss other branches. Resolve abbreviated IDs in a
    full clone before fetching a specific commit.
 3. Create or reuse the Python environments in `settings.python`. For a
    dedicated tokenizer environment, use Python 3.10 or newer and run
-   `python -m pip install --no-deps --require-hashes -r deep-mountain/bench/requirements.txt`
+   `python -m pip install --no-deps --require-hashes -r ../../bench/requirements.txt`
    inside it. Follow the model's pins for MLX and mlx-lm. For reference scoring, prepare the
    reference weights and a compatible loader. Some model tests also check
    the configured reference on disk.
@@ -36,9 +41,9 @@ Python packages and reference weights.
    corpora. This refreshes the shared series' corpus files.
 
 ```sh
-python3 deep-mountain/bench/bench.py where
-python3 deep-mountain/bench/corpus.py
-python3 deep-mountain/bench/bench.py check bench/configs/control.json
+python3 ../../bench/bench.py where
+python3 ../../bench/corpus.py
+python3 ../../bench/bench.py check bench/configs/control.json
 ```
 
 ## Running it
@@ -47,7 +52,7 @@ This example asks whether 4-bit KV improves default-effort decode speed.
 Use a new name for each trial. The first block refuses to overwrite a config.
 
 ```sh
-bench=deep-mountain/bench/bench.py
+bench=../../bench/bench.py
 ctrl=bench/configs/control.json
 out=$(python3 "$bench" where) && test -n "$out" && (
   set -eC
@@ -83,7 +88,7 @@ After scheduling downtime, alternate the arms. The two pairs below show
 the order only. Adjust repetitions to the measured noise and target effect.
 
 ```sh
-sh deep-mountain/bench/window.sh --detach kv4-trial "$ctrl" "$candidate" "$ctrl" "$candidate"
+sh ../../bench/window.sh --detach kv4-trial "$ctrl" "$candidate" "$ctrl" "$candidate"
 tail -f "$out/logs/window-kv4-trial.log"
 ```
 
@@ -124,8 +129,8 @@ Direct GPU runs through `bench.py` and the refusal judge also require the
 login job to be unloaded. Ownership checks and a lock in one login's home
 cannot prevent a concurrent start by another user.
 
-- Use clean, persistent checkouts. Both commits must be reachable from
-  origin branches. A differing submodule revision counts as a change.
+- Use a clean, persistent checkout at a commit reachable from an origin
+  branch. One commit now identifies both the harness and the recipe.
   The best-effort fetch prunes stale refs. A failed fetch can leave stale
   local refs. Branch rows can inform review. Use main rows for noise.
 - Step paths resolve from the current directory, the model's `bench/`,
@@ -147,7 +152,7 @@ failed restore or hard kill can leave the lock in place.
    `launchctl print` and inspect any surviving mlx-serve processes. An
    inspection error leaves ownership unresolved.
 2. If the bench server needs stopping, run
-   `python3 deep-mountain/bench/bench.py stop` from the recorded checkout
+   `python3 ../../bench/bench.py stop` from the recorded checkout
    with the original results home. Inspect incomplete `server.pid` and
    `server.pid.pending` records manually. Never signal an unverified PID.
 3. Keep the lock until the bench server is gone and the intended production
@@ -157,9 +162,9 @@ failed restore or hard kill can leave the lock in place.
    an already loaded login job, run only the readiness check.
 
    ```sh
-   /usr/bin/python3 -I deep-mountain/serve/ownership.py &&
+   /usr/bin/python3 -I ../../serve/ownership.py &&
      launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.llmserver.mlx-serve.plist" &&
-     /usr/bin/python3 -I deep-mountain/serve/health.py --ready
+     /usr/bin/python3 -I ../../serve/health.py --ready
    ```
 
 4. After recovery, remove only the verified stale markers and use `rmdir`
@@ -175,7 +180,7 @@ with the pack tokenizer after the first token over the remaining time.
 |---|---|---|---|
 | `greedy` | Decode at the panel's low effort, temperature 0 | 6, 384 tokens | tok/s |
 | `t1` | Decode at that effort and the pack's own sampling | 6, 384 tokens | tok/s |
-| `edit` | Whole-file edits of files of the model repo, as settings' `panel.edits` names them, greedy | 3, up to 12,288 tokens | chars/s |
+| `edit` | Greedy whole-file edits of the files in `panel.edits` | 3, up to 12,288 tokens | chars/s |
 | `think` | Coding asks at a set effort | 3, 1,024 tokens | tok/s |
 | `thinkdef` | Coding asks at the server's default effort, as an agent client sends a turn | 6, 2,048 tokens | tok/s |
 | `conc` | 2 and 4 requests at once, greedy | 1 batch each | total tok/s |
@@ -251,10 +256,10 @@ establish full-distribution equivalence.
 Older engines rendered incomplete UTF-8 tokens with a replacement
 character. Newer engines report each fragment as escaped bytes. Keep the
 original files. If `kldcompare` reports that token labels differ, run this
-diagnostic from a model repo with the engine source staged.
+diagnostic from the recipe directory with the engine source staged.
 
 ```sh
-python3 deep-mountain/bench/kld_overlap.py REFERENCE CONTROL CANDIDATE \
+python3 ../../bench/kld_overlap.py REFERENCE CONTROL CANDIDATE \
     --corpus CORPUS --chars 6000
 ```
 
@@ -357,7 +362,7 @@ this screen against a running bench server with a listed model ID, a
 supported effort and a new output path.
 
 ```sh
-python3 deep-mountain/bench/tool_roundtrip.py --model MODEL_ID --effort low --out FILE
+python3 ../../bench/tool_roundtrip.py --model MODEL_ID --effort low --out FILE
 ```
 
 Three requests name a synthetic file directly. Three ask for a file
@@ -376,7 +381,7 @@ On a running bench server started with `bench.py serve CONFIG`, use its
 listed model id and a new output file. Stop it with `bench.py stop` afterwards.
 
 ```sh
-python3 deep-mountain/bench/mixed.py --model MODEL_ID --out FILE --priority --rounds 2
+python3 ../../bench/mixed.py --model MODEL_ID --out FILE --priority --rounds 2
 ```
 
 Compare a cached follow-up alone and during a cold prompt. Check matched
@@ -399,7 +404,7 @@ the listed model IDs in request order. A single `--model` tests just
 that pack. To check a switch and a return, use a fresh output file and run
 
 ```sh
-python3 deep-mountain/bench/vision.py --model FIRST --model SECOND --model FIRST --out FILE
+python3 ../../bench/vision.py --model FIRST --model SECOND --model FIRST --out FILE
 ```
 
 Stop the bench server with `bench.py stop` afterwards. Each visit sends
@@ -419,28 +424,30 @@ budget, and logs what goes wrong. `bench.py serve` takes the lock and
 `bench.py stop` gives it back.
 
 ```sh
-python3 deep-mountain/bench/bench.py serve CONFIG
-python3 deep-mountain/bench/soak.py --config CONFIG --captures DIR --out FILE \
+python3 ../../bench/bench.py serve CONFIG
+python3 ../../bench/soak.py --config CONFIG --captures DIR --out FILE \
     --worker pi=MODEL_A --worker opencode=MODEL_A --worker pi=MODEL_B --requests 1100 --minutes 300
-python3 deep-mountain/bench/bench.py stop
+python3 ../../bench/bench.py stop
 ```
 
 Use a new output file and trusted local captures. `--base` sends the API
 key to the chosen endpoint. Each worker replays captured requests with
-read-only tool results. Report counts, errors, cache reuse, nearest-rank
+read-only tool results. The built-in prompts now refer to files inside the
+selected recipe. Keep soak timings separate from runs using the former
+repository layout. Report counts, errors, cache reuse, nearest-rank
 p95 and maximum first-token and completion times. Review GPU reports and
 host swap activity. Check real interactive clients separately.
 
 ## Watching the sources
 
-`sh deep-mountain/bench/watch.sh` compares recipe and settings pins with
+`sh ../../bench/watch.sh` compares recipe and settings pins with
 public upstreams. Check `NEW` entries and retry unresolved `???` entries.
 [Replay patches](../docs/releases.md#checking-an-upstream-change-before-building)
 before porting a change.
 
 ## Building a candidate
 
-`sh deep-mountain/bench/build.sh NAME [DIFF...]` builds the pinned engine
+`sh ../../bench/build.sh NAME [DIFF...]` builds the pinned engine
 with ordered recipe patches and then the supplied diffs. Choose a fresh
 name. Use the resulting executable as `bin`. `--stock` skips recipe patches,
 `--mlx` rebuilds MLX and `--tag TAG COMMIT` tests a different revision.
@@ -454,9 +461,9 @@ All checkouts of a series share a ledger by default. Keep raw results,
 captures and local paths private.
 
 For legacy results, back up both locations and wait for the lock to
-clear. Unset `BENCH_OUT`. From the model checkout run
-`sh deep-mountain/bench/migrate-home.sh` for the old home first, then
-`sh deep-mountain/bench/migrate-out.sh` for checkout-local results.
+clear. Unset `BENCH_OUT`. From the recipe directory run
+`sh ../../bench/migrate-home.sh` for the old home first, then
+`sh ../../bench/migrate-out.sh` for checkout-local results.
 Inspect any destination conflict before proceeding. See the
 [earlier migration and command reference](https://github.com/austinfalk/deep-mountain/blob/a6466da1101140d045eed9aeef550a7b2f1d8c0f/bench/README.md#where-results-live)
 for legacy worktrees.

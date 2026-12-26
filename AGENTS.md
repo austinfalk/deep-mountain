@@ -1,10 +1,14 @@
 # Working in this repo
 
-The shared tooling for the model repos: the recipe format, the bench
-harness, the machine's setup in serve/ and the repo checks. One
-[mlx-serve](https://github.com/ddalcu/mlx-serve) service serves the default and
-selected models from `serve/serve.json`, each from its own repo's recipe.
-Each model repo holds this repo as a git submodule at `deep-mountain/`.
+This checkout contains the machine setup in `serve/`, benchmark harness
+in `bench/`, shared engine patches in `patches/` and model recipes under
+`recipes/`. One [mlx-serve](https://github.com/ddalcu/mlx-serve) service
+serves the default and selected models from `serve/serve.json`.
+
+Run service and repository checks from the root. Run model-specific
+preparation and benchmark commands from the recipe directory. Keep
+`recipes.json` in sync with recipe and manifest digests. Preserve historical
+release manifests and their evidence. Keep `config.env` private.
 
 - Get explicit approval before merging a pull request or creating a release.
 - Never print or paste an API key or a Hugging Face token. Recipes never

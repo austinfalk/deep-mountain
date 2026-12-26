@@ -515,7 +515,7 @@ class Lock(Case):
             judges = Judges()
             code, _, err = self.audit(judges=judges)
             self.assertEqual((code, judges.loads), (3, []))
-            self.assertIn(f"a server bench.py started in {where}: run python3 deep-mountain/bench/bench.py stop there",
+            self.assertIn(f"a server bench.py started in {where}: run python3 ../../bench/bench.py stop there",
                           err)
             self.assertEqual((rj.LOCK / "bench.py").read_text(), marker)
 
@@ -880,7 +880,7 @@ class Fetch(Case):
         with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
             code = rj.main(["--judge-dir", str(self.jdir), "audit", str(self.pack)])
         self.assertEqual(code, 2)
-        self.assertIn("config.json is missing: run python3 deep-mountain/bench/refusal-judge.py fetch", se.getvalue())
+        self.assertIn("config.json is missing: run python3 ../../bench/refusal-judge.py fetch", se.getvalue())
         self.assertFalse(rj.LOCK.exists())
 
 

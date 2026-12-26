@@ -536,7 +536,7 @@ class Window(Fixture):
         r = subprocess.run(["sh", str(lone / "bench" / "window.sh"), "t", "x.json"], cwd=self.d, env=self.env,
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1)
-        self.assertIn("window not started: no model repo", r.stdout)
+        self.assertIn("window not started: Run from recipes/<model>", r.stdout)
         self.assertIn("DEEP_MOUNTAIN_REPO", r.stdout)
         self.assertEqual(self.calls(), [])
 
@@ -845,7 +845,7 @@ class MigrateHome(Fixture):
         (legacy / "ledger.jsonl").write_text("{}\n")
         r = self.run_sh("migrate-out.sh")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("run sh deep-mountain/bench/migrate-home.sh first", r.stdout)
+        self.assertIn("run sh ../../bench/migrate-home.sh first", r.stdout)
         self.assertTrue(legacy.is_dir() and not legacy.is_symlink() and old.is_dir())
 
 
@@ -947,8 +947,8 @@ class Build(Fixture):
         (self.up / "src" / "note.txt").write_text("work two\n")
         git(self.up, "commit", "-qam", "work two", env=self.env)
         git(self.up, "checkout", "-q", "main", env=self.env)
-        (self.model / "patches").mkdir()
-        (self.model / "patches" / "a.patch").write_text(diff("upstream", "patched"))
+        (self.dm / "patches").mkdir()
+        (self.dm / "patches" / "a.patch").write_text(diff("upstream", "patched"))
         self.recipe()
 
     def recipe(self, engine=None, settings=None):
@@ -956,7 +956,7 @@ class Build(Fixture):
         libllama pinned, and production in ~/.mlx-serve/builds/1.0-model."""
         e = {"git": self.up.as_uri(), "tag": "v1.0", "commit": self.c1,
              "patches": [{"path": "patches/a.patch",
-                          "sha256": sha256((self.model / "patches" / "a.patch").read_bytes())}],
+                          "sha256": sha256((self.dm / "patches" / "a.patch").read_bytes())}],
              "deps": {"zig": {"version": "0.17.0", "sha256": sha256((self.d / "state" / "zig.tar.xz").read_bytes())},
                       "libllama": {"version": "b1", "sha256": sha256(b"llama")}}}
         (self.model / "recipe.json").write_text(json.dumps(

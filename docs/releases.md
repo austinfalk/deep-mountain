@@ -2,45 +2,52 @@
 
 Deep Mountain publishes the tested combination. Each [release](../releases/)
 has a tag, a JSON manifest and Markdown notes. Main can advance between
-releases. For reproduction use the tag and the recipe commits it records.
+releases. Use the tag and the matching layout when reproducing one.
 
-## Installing a release, and the development setting
+## Installing a release
 
 For a custom selection use the [machine guide](../serve/README.md#choose-models)
-and `verify.sh`. The following procedure reproduces every route in the
-release. The strict `--installed` check reports omitted routes as differences.
+and `verify.sh`. The following procedure reproduces every route in a
+release that includes its recipes. The strict `--installed` check reports
+omitted routes as differences.
 
-1. In a dedicated model checkout, initialize the `deep-mountain/` submodule.
-   Fetch its tags and check out the chosen Deep Mountain tag in that
-   submodule. Keep the machine's local `config.env` in the model checkout.
-   A later `git submodule update` can restore the model's recorded revision.
+1. Check out the chosen Deep Mountain tag in a dedicated checkout. Confirm
+   it contains the `recipes/` directory. Keep the serving Mac's reviewed
+   `config.env` at the checkout root, outside version control.
 2. [Prepare every configured pack and the build](../serve/README.md#prepare-the-packs).
-   Use the pinned model revisions for preparation. Keep the previous build,
-   weights and settings available for rollback.
-3. Follow the installation and host checks at the tagged revision from
-   the machine's model checkout. If the tag supports selection, run
-   `sh deep-mountain/serve/install.sh --all` on both fresh installs and
-   upgrades. Earlier installers serve the entire catalog automatically.
-   With the current verifier, run
-   `sh deep-mountain/serve/verify.sh --inference` as the serving user,
-   then complete the [administrator checklist](../serve/README.md#administrator-checklist).
-   Older tags may lack this flag and require elevated verification.
-   Review the tagged instructions and code before using those versions.
+   Use the recipe directories in that same checkout. Keep the previous
+   build, weights, settings and checkout available for rollback.
+3. Follow the installation and host checks at the tagged revision.
+   From the root, use `sh serve/install.sh --all` for a full deployment.
+   Run `sh serve/verify.sh --inference` as the serving user, then complete
+   the [administrator checklist](../serve/README.md#administrator-checklist).
 4. From the tagged Deep Mountain directory run
    `python3 scripts/check-release.py --installed`. Inspect every skipped
    comparison. Refresh [client settings](../serve/clients.md) and test
    the default and other configured routes.
 
-For rollback, restore the previous tag, pinned recipes, build, packs and
+For rollback, restore the previous tag, matching recipes, build, packs and
 machine settings. Repeat installation, verification and client checks.
 
-The installer caches recipe commits and fetches missing ones. A null
-`commit` in [recipes.json](../recipes.json) resolves the default branch's
-HEAD for development. Repository checks require every entry to be pinned.
+### Earlier releases with separate model repositories
+
+The [v26.12.12](../releases/v26.12.12.json) and
+[v26.12.20](../releases/v26.12.20.json) manifests record external Git
+commits. Preserve these pins and the tagged instructions. Use a dedicated
+model checkout with its `deep-mountain/` submodule initialized. Fetch the
+Deep Mountain tags and check out the selected tag inside the submodule.
+Keep `config.env` in the old model checkout. A later `git submodule update`
+can restore that checkout's original pin.
+
+Review the tools at the tag before running them. Older installers can
+ignore options and install the entire catalog. The tagged installer
+can fetch recipe commits into a local cache, and the tagged verifier
+may require administrator access. Retain the old repositories and caches
+if you need to reproduce those versions.
 
 ## What a release does not pin
 
-The manifest freezes the service configuration, recipe revisions and launch
+The manifest freezes the service configuration, recipe identities and launch
 digests, engine commit, ordered patch digest, executable hash, flags and
 qualification evidence references. The release tag fixes the installer,
 sandbox, health check and LaunchAgent templates.
@@ -49,11 +56,12 @@ sandbox, health check and LaunchAgent templates.
   packs using that recipe may require separate preparation. A recorded
   route alone cannot reproduce those weights.
 - **Installed weight contents.** Pack stamps use paths, sizes and times.
-  Use the model repository's manifests for content verification.
+  Use the recipe's manifests for content verification.
 - **The whole build environment.** The executable hash excludes adjacent
   libraries, Metal assets and the toolchain. Preserve the qualified build.
-- **Availability.** Pinned recipe objects must remain reachable. Evidence
-  references point to local measurements. Keep the original records.
+- **Availability.** Preserve the upstream engine and model sources. Earlier
+  releases also need their external recipe commits. Evidence references
+  point to local measurements. Keep the original records.
 - **Machine caches.** For an [isolated cache trial](../serve/cache-trial.md),
   qualify the shader cache and completion files together at the exact
   executable and model paths under test. After an upgrade, rollback or
@@ -62,16 +70,19 @@ sandbox, health check and LaunchAgent templates.
 
 ## Checking an upstream change before building
 
-From Deep Mountain, with local engine and recipe histories, run
+From the Deep Mountain root, with a local engine checkout, run
 
 ```sh
 python3 scripts/check-upstream.py ENGINE_DIR --onto FULL_COMMIT
 ```
 
-Recipe checkouts default to siblings. Use `--recipes DIR` for another parent.
-The script reads the newest release's pinned recipes, checks engine and
-launch digests, hashes patches individually and in concatenated order,
-then replays them in a temporary index at the pin and proposed commit.
+The script checks the newest release against the matching local recipes
+and [shared patches](../patches/). If that manifest uses historical Git pins,
+`--recipes DIR` selects the parent of the old model checkouts. It always
+checks the newest manifest. To check another release, use a checkout
+where that manifest is newest. The script checks engine and launch digests, hashes patches
+individually and in concatenated order, then replays them in a temporary
+index at the pin and proposed commit.
 Omit `--onto` for the pin alone. Inspect the first failing patch before
 porting. A successful replay still needs a build and qualification.
 
@@ -96,28 +107,32 @@ can use different evidence. Preserve that distinction.
 
 ## Cutting one
 
-1. Pin recipe **commits** in `recipes.json` and check [serve.json](../serve/serve.json).
-   For an annotated tag, resolve its commit with `git rev-parse 'TAG^{commit}'`.
-   The patch digest covers the concatenated patch bytes in recipe order.
+1. Verify each local recipe path and the SHA-256 digests for the recipe
+   and its manifests in [recipes.json](../recipes.json) with
+   `python3 scripts/check-recipe.py --registry`. Check
+   [serve.json](../serve/serve.json). The patch digest covers the
+   concatenated patch bytes in recipe order.
 2. After approval, install and verify the intended Deep Mountain revision
-   from the machine's model checkout. Confirm `launch.json` reflects the
-   pins. Qualify the combination above.
+   from the checkout root. Confirm `launch.json` reflects the recorded
+   recipe inputs. Qualify the combination above.
 3. In Deep Mountain, write `releases/NAME.json` and `releases/NAME.md`.
    Use `vYY.MM.DD` and append `.1`, `.2` and so on for additional releases
-   on the same day. Engine tags have their own numbering.
+   on the same day. Engine tags have their own numbering. Use
+   `deep-mountain/release/v1`. Copy each recipe's `path`, `sha256` and
+   `manifests` from the registry and its `launch_sha256` from the verified
+   recipe. Omit the installation record's `pinned` field.
 4. Run the checks below on the proposed release tree. The cut must be the
    newest manifest. Resolve differences and investigate skipped evidence.
 5. Open a pull request. The owner decides when to release, tags the
-   approved commit and publishes the notes. Update consuming submodule
-   pointers through their own reviews.
+   approved commit and publishes the notes. The same tag identifies the
+   server tools, shared patches and both recipe directories.
 
 | Command from Deep Mountain | Scope |
 |---|---|
 | `sh scripts/check.sh origin/main` | Repository checks including manifest consistency and recipe pins. Drift from the latest release is informational. |
 | `python3 scripts/check-release.py --cut NAME` | Compares the newest manifest with this checkout's service configuration and pins. |
-| `python3 scripts/check-release.py --installed` | Compares the newest manifest with the installed plan, executable and cached recipe engine blocks on the serving Mac. |
+| `python3 scripts/check-release.py --installed` | Compares the newest manifest with the installed plan and executable on the serving Mac. |
 
-An offline check cannot establish that remote commits are fetchable.
-The installed check can report informational skips for unavailable files
-or a recipe resolved through HEAD. Read its output alongside the privileged
-verification result.
+An offline check cannot establish that external sources remain available.
+Investigate skipped comparisons and review the administrator checks
+before relying on the result.

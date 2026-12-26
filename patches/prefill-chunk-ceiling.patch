@@ -1,0 +1,254 @@
+diff --git a/src/engines/mlx/admission/admit.zig b/src/engines/mlx/admission/admit.zig
+index a305d473adba5d98f655dd79d6f21781a0b3bc01..9e5e36a5734119308631d8b4d1549709cc9e5f11 100644
+--- a/src/engines/mlx/admission/admit.zig
++++ b/src/engines/mlx/admission/admit.zig
+@@ -52,7 +52,9 @@ pub fn prefillAdmissionBill(config: *const model_mod.ModelConfig, prompt_len: us
+ 
+     // A vision prefill chunks like text since issue #197 (the splice resumes its row index across
+     // chunks). The width comes from `chooseRequestPrefillChunk`, the same rule the scheduler pins
+-    // with. An ungated arch (or an explicit `--prefill-chunk`) gets the load-time pin.
++    // with. An ungated arch gets the load-time pin; an explicit `--prefill-chunk` is the ceiling
++    // the ladder starts from, so a prompt that does not fit at that width is billed narrower
++    // instead of refused.
+     const chosen: u32 = chooseRequestPrefillChunk(
+         config,
+         seq,
+@@ -63,7 +65,14 @@ pub fn prefillAdmissionBill(config: *const model_mod.ModelConfig, prompt_len: us
+         explicitPrefillChunk(),
+         warm,
+     );
+-    const chunk: u64 = @intCast(config.cappedPrefillChunk(generate_mod.effectivePrefillChunk(config.prefillScoreHeadDim(), config.num_attention_heads, prompt_len, config.has_sliding_window, config.isMoe(), config.longCtxGated(), chosen)));
++    const derived: u64 = @intCast(config.cappedPrefillChunk(generate_mod.effectivePrefillChunk(config.prefillScoreHeadDim(), config.num_attention_heads, prompt_len, config.has_sliding_window, config.isMoe(), config.longCtxGated(), chosen)));
++    // On the per-request arch the chooser's width IS the answer, so it bounds the derivation
++    // above: `effectivePrefillChunk` returns an explicit `--prefill-chunk` whatever `pinned_chunk`
++    // it is handed, which snapped the ladder's width back to the flag's and left the bill — and
++    // so the refusal — exactly where it was. Off that arch `chosen` is the load-time pin, and
++    // that pin may not narrow an explicit flag, so the derivation stands alone. Without the flag
++    // the derivation is already `<= chosen`, so no other answer moves either.
++    const chunk: u64 = if (perRequestPrefillChunkEnabled(config)) @min(derived, @as(u64, chosen)) else derived;
+     // RAM hot-cache restores rebind MLX array handles by refcount; they do not
+     // allocate another copy of the cached buffers. `active_mem` above already
+     // includes the resident entry, while `prefillMemoryNeeded` bills the full
+diff --git a/src/engines/mlx/admission/prefill_chunk.zig b/src/engines/mlx/admission/prefill_chunk.zig
+index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f9ead28ae 100644
+--- a/src/engines/mlx/admission/prefill_chunk.zig
++++ b/src/engines/mlx/admission/prefill_chunk.zig
+@@ -266,7 +266,7 @@ fn pinPasses(config: *model_mod.ModelConfig) void {
+ 
+ /// The width a ladder rung actually forwards at for this prompt.
+ fn widthForRung(cfg: *const model_mod.ModelConfig, seq: u64, rung: u32) u32 {
+-    return @intCast(rungWidth(cfg, seq, rung, cfg.longCtxGated()));
++    return @intCast(rungWidth(cfg, seq, rung, cfg.longCtxGated(), 0));
+ }
+ 
+ /// Everything the admission guard bills for one request at one prefill width, so the
+@@ -320,8 +320,10 @@ pub fn perRequestPrefillChunkEnabled(config: *const model_mod.ModelConfig) bool
+ 
+ /// The widest ladder rung this request can afford, priced by the same estimator that admits
+ /// it against post-eviction memory. Candidates are priced at the width the forward will run
+-/// (`effectivePrefillChunk` caps by arch), and the width is returned, not the rung. An explicit
+-/// `--prefill-chunk` wins outright; nothing fitting means the ladder floor.
++/// (`effectivePrefillChunk` caps by arch), and the width is returned, not the rung.
++/// `chunk_ceiling` (0 = none) is an explicit `--prefill-chunk`: the ladder starts at that width
++/// and narrows under it, because `--help` calls the flag "the ceiling, not a floor". Nothing
++/// fitting means the ladder floor.
+ pub fn chooseRequestPrefillChunk(
+     config: *const model_mod.ModelConfig,
+     seq: u64,
+@@ -329,29 +331,29 @@ pub fn chooseRequestPrefillChunk(
+     kv_bits: u64,
+     available: u64,
+     load_time_pin: u32,
+-    chunk_override: u32,
++    chunk_ceiling: u32,
+     warm: WarmPrefix,
+ ) u32 {
+     // The arch gate first: an ungated arch's answer is the load-time pin, as before.
+     if (!perRequestPrefillChunkEnabled(config)) return load_time_pin;
+-    if (chunk_override > 0) return chunk_override;
+     for (PREFILL_CHUNK_LADDER) |rung| {
+-        const width: u64 = rungWidth(config, seq, rung, config.longCtxGated());
++        const width: u64 = rungWidth(config, seq, rung, config.longCtxGated(), chunk_ceiling);
+         const bill = prefillNeededAtChunk(config, seq, max_tokens, kv_bits, width, warm);
+-        const needed = if (width > rungWidth(config, seq, rung, false))
++        const needed = if (width > rungWidth(config, seq, rung, false, chunk_ceiling))
+             bill *| (100 + PREFILL_WIDE_RUNG_MARGIN_PCT) / 100
+         else
+             bill;
+         if (needed <= available) return @intCast(width);
+     }
+-    return @intCast(rungWidth(config, seq, PREFILL_CHUNK_LADDER[PREFILL_CHUNK_LADDER.len - 1], config.longCtxGated()));
++    return @intCast(rungWidth(config, seq, PREFILL_CHUNK_LADDER[PREFILL_CHUNK_LADDER.len - 1], config.longCtxGated(), chunk_ceiling));
+ }
+ 
+ /// The width one ladder rung forwards at. `long_ctx_gated = false` asks what the rung would be
+ /// without the long-context gate, i.e. the width the load-time machine cap still bounds.
+-fn rungWidth(config: *const model_mod.ModelConfig, seq: u64, rung: u32, long_ctx_gated: bool) u64 {
++/// `ceiling` (0 = none) is an explicit `--prefill-chunk`, which no rung may exceed.
++fn rungWidth(config: *const model_mod.ModelConfig, seq: u64, rung: u32, long_ctx_gated: bool, ceiling: u32) u64 {
+     // `effectivePrefillChunk` can return an explicit `--prefill-chunk` verbatim; clamp before narrowing.
+-    return @min(
++    const arch: u64 = @min(
+         @as(u64, generate_mod.effectivePrefillChunk(
+             config.prefillScoreHeadDim(),
+             config.num_attention_heads,
+@@ -363,6 +365,14 @@ fn rungWidth(config: *const model_mod.ModelConfig, seq: u64, rung: u32, long_ctx
+         )),
+         @as(u64, std.math.maxInt(u32)),
+     );
++    // An explicit `--prefill-chunk` outranks the `rung` handed in as `pinned_chunk` — it has to,
++    // or the load-time machine cap would narrow a width the operator asked for. The consequence
++    // is that every rung comes back at the flag's width, so the ladder prices ONE width six
++    // times. Bounding each rung by itself is what makes it a ladder again under the flag. Without
++    // the flag the arch width is already `<= rung` (a `pinned_chunk` only narrows), so no
++    // non-explicit answer moves. A `rung` of 0 means "no pin" there, so there is none to bound by.
++    const by_rung: u64 = if (rung > 0) @min(arch, @as(u64, rung)) else arch;
++    return if (ceiling > 0) @min(by_rung, @as(u64, ceiling)) else by_rung;
+ }
+ 
+ /// Impure wrapper the scheduler reaches through `prefill_request_chunk`, mirroring
+@@ -379,15 +389,19 @@ pub fn requestPrefillChunkNow(
+ ) u32 {
+     const pin: u32 = config.pinned_prefill_chunk;
+     const explicit: u32 = explicitPrefillChunk();
+-    if (explicit > 0) return @intCast(config.cappedPrefillChunk(explicit));
+-    if (!perRequestPrefillChunkEnabled(config)) return pin;
++    // `--help`: "this flag is the ceiling, not a floor". Without the per-request ladder the
++    // ceiling is still the width, exactly as before; with it the ladder starts there and comes
++    // down only when the bill does not fit, so a prompt that fits at no width it allows is
++    // still refused.
++    const ceiling: u32 = if (explicit > 0) @intCast(config.cappedPrefillChunk(explicit)) else 0;
++    if (!perRequestPrefillChunkEnabled(config)) return if (ceiling > 0) ceiling else pin;
+ 
+     const seq: u64 = @intCast(prompt_len);
+     const kv_bits: u64 = if (kv_cfg.scheme == .off) 16 else kv_cfg.bits;
+     const active_mem = system.memoryNow().active;
+     const available: u64 = currentGpuMemoryCeiling(config, active_mem) -| active_mem;
+     const warm = WarmPrefix{ .matched_tokens = warm_matched, .capacity_tokens = warm_capacity, .will_donate = warm_will_donate, .mtp_on = enable_mtp };
+-    const chosen = chooseRequestPrefillChunk(config, seq, max_tokens, kv_bits, available, pin, 0, warm);
++    const chosen = chooseRequestPrefillChunk(config, seq, max_tokens, kv_bits, available, pin, ceiling, warm);
+     if (chosen != pin) {
+         const width: u64 = chosen;
+         const terms = prefillRequestTerms(config, seq, max_tokens, kv_bits, width, warm);
+@@ -1076,7 +1090,7 @@ test "chooseRequestPrefillChunk: WIDEST that fits, at the boundary" {
+         distinct += 1;
+         const bill = prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, width, .{});
+         // A rung the long-context gate widened is taken only past its margin.
+-        const needed = if (width > rungWidth(&cfg, seq, rung, false))
++        const needed = if (width > rungWidth(&cfg, seq, rung, false, 0))
+             bill * (100 + PREFILL_WIDE_RUNG_MARGIN_PCT) / 100
+         else
+             bill;
+@@ -1108,7 +1122,7 @@ test "chooseRequestPrefillChunk: the rung the gate widened clears its bill by th
+     try t.expect(wide_bill > narrow_bill);
+     // 8192 is a width only the gate offers: ungated, this rung forwards at 4096.
+     try t.expectEqual(@as(u32, 8192), widthForRung(&cfg, seq, 8192));
+-    try t.expectEqual(@as(u64, 4096), rungWidth(&cfg, seq, 8192, false));
++    try t.expectEqual(@as(u64, 4096), rungWidth(&cfg, seq, 8192, false, 0));
+ 
+     const with_margin = wide_bill * (100 + PREFILL_WIDE_RUNG_MARGIN_PCT) / 100;
+     try t.expectEqual(@as(u32, 4096), chooseRequestPrefillChunk(&cfg, seq, 2048, kv_bits, wide_bill, pin, 0, .{}));
+@@ -1155,7 +1169,7 @@ test "prefillNeededAtChunk: the deployed pack's 8192 step is at least the measur
+     }
+ }
+ 
+-test "chooseRequestPrefillChunk: the explicit flag and the gate both outrank it" {
++test "chooseRequestPrefillChunk: the explicit flag CAPS it and the gate outranks it" {
+     const qsa_fused_off = qsaScoreFusedOffGuard();
+     defer qsa_fused_off.deinit();
+     const t = std.testing;
+@@ -1164,9 +1178,12 @@ test "chooseRequestPrefillChunk: the explicit flag and the gate both outrank it"
+     const roomy: u64 = 200 * (@as(u64, 1) << 30);
+     const pin = cfg.pinned_prefill_chunk;
+ 
+-    // An explicit `--prefill-chunk` wins outright and is billed as-is.
++    // An explicit `--prefill-chunk` is the ceiling: taken as-is while it fits, never exceeded.
+     try t.expectEqual(@as(u32, 2048), chooseRequestPrefillChunk(&cfg, 300_000, 2048, kv_bits, roomy, pin, 2048, .{}));
+-    try t.expectEqual(@as(u32, 2048), chooseRequestPrefillChunk(&cfg, 300_000, 2048, kv_bits, 0, pin, 2048, .{}));
++    // Nothing fits at the ceiling: the ladder comes down under it instead of keeping it.
++    const under_ceiling = chooseRequestPrefillChunk(&cfg, 300_000, 2048, kv_bits, 0, pin, 2048, .{});
++    try t.expectEqual(widthForRung(&cfg, 300_000, PREFILL_CHUNK_LADDER[PREFILL_CHUNK_LADDER.len - 1]), under_ceiling);
++    try t.expect(under_ceiling < 2048);
+ 
+     // Kill switch: the load-time pin for every request.
+     per_request_chunk_override = false;
+@@ -1214,16 +1231,75 @@ test "admission tries the ladder DOWN before refusing: a prompt that fits only a
+     try t.expect(prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, pin_width, .{}) > available);
+     per_request_chunk_override = null;
+ 
+-    // An explicit `--prefill-chunk` keeps the refusal: the operator chose the width.
++    // An explicit `--prefill-chunk` no longer keeps the refusal: `--help` calls it the ceiling,
++    // not a floor, so the ladder comes down under it to a forward that fits.
+     generate_mod.prefillCli().override = 4096;
+     generate_mod.prefillCli().explicit = true;
+     defer {
+         generate_mod.prefillCli().override = 8192;
+         generate_mod.prefillCli().explicit = false;
+     }
+-    const forced = chooseRequestPrefillChunk(&cfg, seq, 2048, kv_bits, available, pin, explicitPrefillChunk(), .{});
+-    try t.expectEqual(@as(u32, 4096), forced);
+-    try t.expect(prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, forced, .{}) > available);
++    const capped = chooseRequestPrefillChunk(&cfg, seq, 2048, kv_bits, available, pin, explicitPrefillChunk(), .{});
++    try t.expectEqual(floor_width, capped);
++    try t.expect(capped < 4096);
++    try t.expect(prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, capped, .{}) <= available);
++}
++
++test "an explicit --prefill-chunk is a CEILING on the ladder, not a fixed width" {
++    const qsa_fused_off = qsaScoreFusedOffGuard();
++    defer qsa_fused_off.deinit();
++    // The 255K needle at `--prefill-chunk 4096`: billed ~10398 MB against ~8816 MB available
++    // (a multi-GB hot-cache entry was pinned by a 17-token prefix match) and refused with
++    // PrefillDoesNotFit, while the same prompt bills ~8196 MB at width 512. The flag held every
++    // rung at 4096, so the ladder had nothing to come down to.
++    const t = std.testing;
++    const cfg = qwen4RequestTestConfig();
++    const kv_bits: u64 = 8;
++    const seq: u64 = 257_021;
++    const pin = cfg.pinned_prefill_chunk;
++
++    generate_mod.prefillCli().override = 4096;
++    generate_mod.prefillCli().explicit = true;
++    defer {
++        generate_mod.prefillCli().override = 8192;
++        generate_mod.prefillCli().explicit = false;
++    }
++    const ceiling: u32 = explicitPrefillChunk();
++    try t.expectEqual(@as(u32, 4096), ceiling);
++
++    // Each rung is its own width again: the top one is the ceiling, lower ones are under it.
++    try t.expectEqual(ceiling, widthForRung(&cfg, seq, PREFILL_CHUNK_LADDER[0]));
++    try t.expectEqual(@as(u32, 2048), widthForRung(&cfg, seq, 2048));
++    try t.expectEqual(@as(u32, 512), widthForRung(&cfg, seq, PREFILL_CHUNK_LADDER[PREFILL_CHUNK_LADDER.len - 1]));
++
++    // Room for the ceiling: the ceiling, the same answer as before this change.
++    const roomy: u64 = 200 * (@as(u64, 1) << 30);
++    try t.expectEqual(ceiling, chooseRequestPrefillChunk(&cfg, seq, 2048, kv_bits, roomy, pin, ceiling, .{}));
++
++    // One byte short of the ceiling's own bill: narrower, and priced to fit what is left.
++    const at_ceiling = prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, ceiling, .{});
++    const narrowed = chooseRequestPrefillChunk(&cfg, seq, 2048, kv_bits, at_ceiling - 1, pin, ceiling, .{});
++    try t.expect(narrowed < ceiling);
++    try t.expect(prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, narrowed, .{}) <= at_ceiling - 1);
++
++    // qq-1's shape: only the floor's bill is affordable. Whatever the ladder answers, its bill
++    // fits what is available — the invariant that was false while the flag pinned the width.
++    const floor_width = widthForRung(&cfg, seq, PREFILL_CHUNK_LADDER[PREFILL_CHUNK_LADDER.len - 1]);
++    const at_floor = prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, floor_width, .{});
++    try t.expect(at_floor < at_ceiling);
++    const on_a_floor_budget = chooseRequestPrefillChunk(&cfg, seq, 2048, kv_bits, at_floor, pin, ceiling, .{});
++    try t.expect(on_a_floor_budget <= ceiling);
++    try t.expect(prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, on_a_floor_budget, .{}) <= at_floor);
++
++    // Still a ceiling and not a floor: no rung above it is ever chosen, however much is free.
++    for (PREFILL_CHUNK_LADDER) |rung| {
++        try t.expect(widthForRung(&cfg, seq, rung) <= ceiling);
++    }
++
++    // The arch gate still wins: without the per-request ladder the ceiling IS the width.
++    per_request_chunk_override = false;
++    defer per_request_chunk_override = null;
++    try t.expectEqual(pin, chooseRequestPrefillChunk(&cfg, seq, 2048, kv_bits, 0, pin, ceiling, .{}));
+ }
+ 
+ test "the post-eviction re-ask never exceeds what live memory affords, and never runs on an arch that has no per-request width" {

@@ -4,10 +4,10 @@
 # stops the window. Production starts again when the window ends, if this
 # window stopped it, unless --keep-down.
 #
-#   sh deep-mountain/bench/window.sh NAME STEP...              in this shell
-#   sh deep-mountain/bench/window.sh --detach NAME STEP...     as a launchd job, so it
+#   sh ../../bench/window.sh NAME STEP...              in this shell
+#   sh ../../bench/window.sh --detach NAME STEP...     as a launchd job, so it
 #                                                              survives the terminal closing
-#   sh deep-mountain/bench/window.sh --keep-down NAME STEP...  and leave production stopped
+#   sh ../../bench/window.sh --keep-down NAME STEP...  and leave production stopped
 #                                                              at the end, for a study that
 #                                                              needs its memory
 #
@@ -18,7 +18,7 @@
 # against the folder you call from first. Example, a warm-up and a candidate
 # between controls:
 #
-#   sh deep-mountain/bench/window.sh --detach kv4 warm:bench/configs/control.json \
+#   sh ../../bench/window.sh --detach kv4 warm:bench/configs/control.json \
 #       bench/configs/control.json kv4.json bench/configs/control.json kv4.json
 #
 # It refuses to start from a checkout in a temporary folder, or when the model
@@ -29,7 +29,7 @@
 # its rows carry prov.repo_ref; a squash merge plus a deleted branch makes such
 # a commit unfetchable, so those rows are evidence for the merge decision and
 # not for a noise series. Results and logs go to the results home
-# (python3 deep-mountain/bench/bench.py where); the log is logs/window-NAME.log
+# (python3 ../../bench/bench.py where); the log is logs/window-NAME.log
 # there.
 #
 # --detach refuses while the lock is held or the window's launchd job
@@ -51,7 +51,7 @@ while :; do
 	esac
 done
 if [ $# -lt 2 ]; then
-	echo "usage: sh deep-mountain/bench/window.sh [--detach] [--keep-down] NAME STEP..."
+	echo "usage: sh ../../bench/window.sh [--detach] [--keep-down] NAME STEP..."
 	exit 2
 fi
 name=$1
@@ -129,7 +129,9 @@ login_owner || exit 1
 export DM_LOGIN_GENERATION="$_generation"
 readonly DM_LOGIN_GENERATION
 committed "$H" "the harness checkout ($H)"
-committed "$R" "the model repo ($R)"
+if [ "$(git -C "$R" rev-parse --show-toplevel)" != "$(git -C "$H" rev-parse --show-toplevel)" ]; then
+	committed "$R" "the model repo ($R)"
+fi
 cd "$R" || exit 1
 out=$(python3 "$H/bench.py" where) || {
 	echo "window $name not started: nothing stopped"

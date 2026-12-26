@@ -3,17 +3,17 @@
 # LaunchAgent that serves the default and selected extras, behind the API key, on
 # the tailnet. Run as your normal user, since Homebrew refuses root and
 # mlx-serve runs in your login session, where macOS gives it the GPU. From the
-# model repo's top level:
+# Deep Mountain root:
 #
-#     sh deep-mountain/serve/install.sh
+#     sh serve/install.sh
 #
 # The first run, before the Mac is on the tailnet, installs the software and
-# stops. Run it again after sudo sh deep-mountain/serve/tailscale.sh to start
+# stops. Run it again after sudo sh serve/tailscale.sh to start
 # the server. Safe to re-run: the server restarts only when what it runs
 # changed. An administrator publishes the local server separately.
 set +x
 set -eu
-usage="usage: sh deep-mountain/serve/install.sh [--list-models | --choose | --models ID,... | --default-only | --all]"
+usage="usage: sh serve/install.sh [--list-models | --choose | --models ID,... | --default-only | --all]"
 case "$#:${1:-}" in
 	0:|1:--list-models|1:--choose|1:--default-only|1:--all|2:--models) ;;
 	1:--help|1:-h) printf '%s\n' "$usage"; exit 0 ;;
@@ -52,13 +52,13 @@ step "Conflicts"
 # something this setup has tested.
 if [ -d /Applications/Tailscale.app ]; then
 	warn "the Tailscale app is installed. This setup runs Homebrew's tailscaled"
-	warn "instead; running both is untested. Quit the app and remove it before deep-mountain/serve/tailscale.sh."
+	warn "instead; running both is untested. Quit the app and remove it before serve/tailscale.sh."
 fi
 ok "checked"
 
 step "Packages"
 # tailscale for the tailnet; cmake and webp, from upstream mlx-serve's
-# Brewfile, for deep-mountain/bench/build.sh to build the engine.
+# Brewfile, for bench/build.sh to build the engine.
 for f in tailscale cmake webp; do
 	if ! brew list --formula "$f" >/dev/null 2>&1; then
 		require_login
@@ -74,7 +74,7 @@ tmutil addexclusion "$LLM_HOME/.mlx-serve" 2>/dev/null || true
 
 EP=$(endpoint_url) || EP=
 if [ -z "$EP" ]; then
-	printf '\nNext: join the tailnet with\n    sudo sh deep-mountain/serve/tailscale.sh\nthen run this script again to start the server.\n'
+	printf '\nNext: join the tailnet with\n    sudo sh serve/tailscale.sh\nthen run this script again to start the server.\n'
 	[ "$#" -eq 0 ] || info "No model selection saved yet. Repeat your options after joining."
 	exit 0
 fi
@@ -115,7 +115,7 @@ key | grep -Eqx '[A-Za-z0-9]{32,}' \
 step "Server"
 require_login
 changed=$(python3 "$SERVE/service.py" render --home "$LLM_HOME" --endpoint "$EP" "$@") \
-	|| die "nothing was started: fix what is above, then re-run sh deep-mountain/serve/install.sh"
+	|| die "nothing was started: fix what is above, then re-run sh serve/install.sh"
 printf '%s\n' "$changed" | sed -n 's/^\([a-z]*\) \(.*\)/        \1: \2/p'
 require_login
 mkdir -p "$(dirname "$MLX_SERVE_LOG")"
@@ -133,7 +133,7 @@ else
 	fi
 	job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL" && info "restarting with new settings: the endpoint is down until it is back"
 	start_job "gui/$LLM_UID" "$MLX_SERVE_LABEL" "$MLX_SERVE_PLIST" \
-		|| die "the server did not start, so the endpoint is down. Read $MLX_SERVE_LOG, fix the cause, then re-run sh deep-mountain/serve/install.sh"
+		|| die "the server did not start, so the endpoint is down. Read $MLX_SERVE_LOG, fix the cause, then re-run sh serve/install.sh"
 	ok "started $MLX_SERVE_LABEL"
 fi
 
@@ -154,7 +154,7 @@ until curl -q --noproxy '*' -s -o /dev/null -m 5 -w '%{http_code}' "http://$LLM_
 	n=$((n + 1))
 	if [ $n -ge 120 ] || crash_looping || ! job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL"; then
 		tail -15 "$MLX_SERVE_LOG" 2>/dev/null | sed 's/^/        log: /'
-		die "the server did not come up, so the endpoint is down. Read $MLX_SERVE_LOG, fix the cause, then re-run sh deep-mountain/serve/install.sh"
+		die "the server did not come up, so the endpoint is down. Read $MLX_SERVE_LOG, fix the cause, then re-run sh serve/install.sh"
 	fi
 	sleep 5
 done
@@ -178,10 +178,10 @@ fi
 
 facts=$(python3 "$SERVE/service.py" facts --home "$LLM_HOME") || die "no plan recorded: re-run this script"
 eval "$facts"
-printf '\nConfigured client URL (unverified): %s/v1\nModels:   %s (default %s)\nKey:      %s\nClients:  %s (deep-mountain/serve/clients.md)\n\nNext:\n' \
+printf '\nConfigured client URL (unverified): %s/v1\nModels:   %s (default %s)\nKey:      %s\nClients:  %s (serve/clients.md)\n\nNext:\n' \
 	"$EP" "$SERVE_IDS" "$SERVE_DEFAULT" "$KEY_FILE" "$CLIENTS_DIR"
 if [ ! -f "$SSHD_DROPIN" ] && ! launchctl print "system/$L_PF" >/dev/null 2>&1; then
 	printf '    Prepare access and harden the Mac (serve/README.md, step 6).\n'
 fi
 printf '    Have an administrator check or publish the route (serve/README.md, step 7).\n'
-printf '    Run sh deep-mountain/serve/verify.sh before connecting clients.\n'
+printf '    Run sh serve/verify.sh before connecting clients.\n'

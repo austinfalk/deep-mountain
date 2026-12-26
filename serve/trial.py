@@ -68,7 +68,7 @@ def plan_for(home, review, *, installed_selection=False):
     asset_copy._layout(review["sha256"], review["links"])
     check_packs(review["links"])
     recipes = {}
-    for name, pin in inventory["commits"].items():
+    for name, pin in (inventory["recipe_pins"] if "recipe_pins" in inventory else inventory["commits"]).items():
         recipe, _ = layout.recipe_inputs(service.paths(home)["recipes"], name, pin)
         if recipe.get("withdrawn") or recipe["model"] != name:
             raise ValueError("invalid trial recipe")

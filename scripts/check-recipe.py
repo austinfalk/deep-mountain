@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Check a model repo's recipe.json against schema/recipe.v1.json, then what a schema cannot say: its launch_sha256,
+"""Check a model directory's recipe.json against schema/recipe.v1.json, then what a schema cannot say: its launch_sha256,
 its patches' checksums and that the files it names exist, and that it holds no personal path or token.
 
-  python3 scripts/check-recipe.py [--repo DIR] [RECIPE]   # RECIPE defaults to DIR/recipe.json; DIR to the cwd's repo
+  python3 scripts/check-recipe.py [--repo DIR] [RECIPE]   # RECIPE defaults to DIR/recipe.json; DIR to the current directory
   python3 scripts/check-recipe.py --hash RECIPE           # print the launch_sha256 the recipe should hold
   python3 scripts/check-recipe.py --registry [FILE]       # check recipes.json (default: this repo's)
 
@@ -10,7 +10,7 @@ The launch hash is the sha256 of the canonical JSON (sorted keys, no spaces, UTF
 every bench run records it, so a result is bound to the whole launch, not only the binary. Exits 1 with a FAIL
 line for each problem. Standard library only.
 """
-import argparse, hashlib, json, math, re, subprocess, sys
+import argparse, hashlib, json, math, re, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -117,7 +117,7 @@ def check(recipe, repo=None):
                      f"{launch_sha256(recipe)}: update it, which starts the evidence over")
     if repo is not None:
         for p in recipe["engine"]["patches"]:
-            f = repo / p["path"]
+            f = (repo.parent.parent if repo.parent.name == "recipes" else repo) / p["path"]
             if not f.is_file():
                 fails.append(f"engine.patches: {p['path']} is not in the repo")
             elif hashlib.sha256(f.read_bytes()).hexdigest() != p["sha256"]:
@@ -132,12 +132,86 @@ def check(recipe, repo=None):
     return fails
 
 
+LOCAL = "deep-mountain/recipes/v2"
+
+
+def local_entry(name, entry):
+    """Validate the path and content pins without accessing the filesystem."""
+    if (not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name)
+            or not isinstance(entry, dict) or set(entry) != {"path", "sha256", "manifests"}
+            or entry["path"] != f"recipes/{name}"):
+        raise ValueError(f"invalid local recipe entry for {name}")
+    hashes = entry["manifests"]
+    if (not isinstance(hashes, dict) or not {"pack", "source"} <= hashes.keys() <= {"pack", "source", "draft"}
+            or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v)
+                   for v in [entry["sha256"], *hashes.values()])):
+        raise ValueError(f"invalid content pins for {name}")
+
+
+def local_inputs(name, entry, root=ROOT):
+    """Verify each input once and return the bytes actually checked."""
+    local_entry(name, entry)
+    base = root / entry["path"]
+
+    def read(path, expected):
+        if not path.is_relative_to(root) or ".." in path.parts or not path.is_file():
+            raise ValueError(f"unsafe or missing recipe input for {name}")
+        if path.resolve(strict=True) != path:
+            raise ValueError(f"unsafe recipe input for {name}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"{name}: {path.name} differs from its digest")
+        return data
+
+    recipe = json.loads(read(base / "recipe.json", entry["sha256"]))
+    errors = check(recipe)
+    if errors or recipe["model"] != name:
+        raise ValueError(f"{name}: " + ("; ".join(errors) or "recipe model mismatch"))
+    inputs = {k: w["manifest"] for k, w in recipe["weights"].items() if "manifest" in w}
+    if inputs.keys() != entry["manifests"].keys():
+        raise ValueError(f"{name}: incomplete manifest pins")
+    blobs = {role: read(base / path, entry["manifests"][role]) for role, path in inputs.items()}
+    if recipe["weights"]["pack"].get("manifest_sha256", entry["manifests"]["pack"]) != entry["manifests"]["pack"]:
+        raise ValueError(f"{name}: pack digest mismatch")
+    for patch in recipe["engine"]["patches"]:
+        read(root / patch["path"], patch["sha256"])
+    return recipe, blobs
+
+
+def check_local(reg, root):
+    errors = check_registry(reg)
+    if errors:
+        return errors
+    entries = reg["recipes"]
+    if set(entries) != {p.parent.name for p in (root / "recipes").glob("*/recipe.json")}:
+        errors.append("recipes.json: registry and local recipe folders disagree")
+    engines = set()
+    for name, entry in entries.items():
+        try:
+            recipe, _ = local_inputs(name, entry, root)
+            engines.add(canonical(recipe["engine"]))
+            errors += check(recipe, root / entry["path"])
+        except (ValueError, OSError) as error:
+            errors.append(f"{name}: {error}")
+    if len(engines) > 1:
+        errors.append("local recipes must agree on the shared engine and patches")
+    return errors
+
+
 def check_registry(reg):
-    """FAIL lines for recipes.json: each model's repo, and the commit that pins its recipe. A null commit reads the
-    default branch's HEAD, which is the development setting, so a release pins one."""
+    """Check local content pins or the legacy registry format used by older releases."""
     if not isinstance(reg, dict) or not isinstance(reg.get("recipes", {}), dict):
         return ["recipes.json: must be an object whose recipes is an object"]
     fails = []
+    if reg.get("schema") == LOCAL:
+        if set(reg) != {"schema", "recipes"} or not reg.get("recipes"):
+            return ["recipes.json: expected a nonempty local registry"]
+        for name, entry in reg["recipes"].items():
+            try:
+                local_entry(name, entry)
+            except ValueError as error:
+                fails.append(str(error))
+        return fails
     if reg.get("schema") != "deep-mountain/recipes/v1":
         fails.append("recipes.json: schema must be deep-mountain/recipes/v1")
     for model, e in (reg.get("recipes") or {}).items():
@@ -159,19 +233,25 @@ def check_registry(reg):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("recipe", nargs="?")
-    p.add_argument("--repo", help="the model repo the recipe's paths are in (default: the cwd's git top level)")
+    p.add_argument("--repo", help="the model repo the recipe's paths are in (default: the current directory)")
     p.add_argument("--hash", action="store_true", help="print the recipe's launch_sha256 and exit")
     p.add_argument("--registry", nargs="?", const=str(REGISTRY), help="check recipes.json instead")
     a = p.parse_args(argv)
     if a.registry:
         try:
-            fails = check_registry(json.loads(Path(a.registry).read_text(encoding="utf-8")))
+            source = Path(a.registry).resolve()
+            reg = json.loads(source.read_text(encoding="utf-8"))
+            if isinstance(reg, dict) and reg.get("schema") == LOCAL:
+                fails = check_local(reg, source.parent)
+            elif source == REGISTRY:
+                fails = ["the checkout requires the local v2 recipe registry"]
+            else:
+                fails = check_registry(reg)
         except (OSError, ValueError) as e:
             fails = [f"{a.registry}: {e}"]
         what = f"recipes.json: {a.registry}"
     else:
-        repo = Path(a.repo) if a.repo else Path(subprocess.run(["git", "rev-parse", "--show-toplevel"],
-                                                               capture_output=True, text=True).stdout.strip() or ".")
+        repo = Path(a.repo or ".").resolve()
         path = Path(a.recipe) if a.recipe else repo / "recipe.json"
         try:
             recipe = json.loads(path.read_text(encoding="utf-8"))

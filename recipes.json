@@ -1,7 +1,22 @@
 {
-  "schema": "deep-mountain/recipes/v1",
+  "schema": "deep-mountain/recipes/v2",
   "recipes": {
-    "inkling-2-mini": {"repo": "austinfalk/inkling-2-mini-m1-max", "commit": "0d657e09937c7c3fccfc2babf6c562f44f07bef8"},
-    "qwen4-35b-a3b": {"repo": "austinfalk/qwen4-35b-a3b-m1-max", "commit": "43864606325732e8404d8ead3c4290503456b9de"}
+    "inkling-2-mini": {
+      "path": "recipes/inkling-2-mini",
+      "sha256": "57211fa902ec8b2548e53f82628bfcbab2193b5ab336eb246b90931f652624b8",
+      "manifests": {
+        "source": "97f569afa68a19841e935fdf497816086f238dd0204de8bc8c9b007b5ba7658b",
+        "draft": "8d8878b01aa0174df69093270b50c178efbb61669dd37508fdbe8ec63222feb5",
+        "pack": "6fe3c38fa493bcdfab03933531752c52f7c59d1d23d77aede3278ba6f0b0bd04"
+      }
+    },
+    "qwen4-35b-a3b": {
+      "path": "recipes/qwen4-35b-a3b",
+      "sha256": "7861d890df145a724c280b813d0419723d0443195c3423ca4cde2d597927630f",
+      "manifests": {
+        "source": "e65a0b86ba8e20364519cf667a44983b8419010e5b748a03e010efebad0678bf",
+        "pack": "eba856341696c56cb531065a1d430b5c4f83b3ea1d68d760a5f82517cacc6920"
+      }
+    }
   }
 }

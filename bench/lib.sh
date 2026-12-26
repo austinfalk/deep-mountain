@@ -12,18 +12,19 @@
 # holds this folder for its whole run, whichever model repo it runs from.
 LOCK=$HOME/.mlx-serve/window.lock
 
-# The model repo, found as bench.py finds it: $DEEP_MOUNTAIN_REPO, else the
-# repo that holds this checkout as a submodule, else the working folder's repo
-# when it has a recipe.json. Prints its absolute path; fails when none.
+# Use the nearest recipe directory. Do not choose a model implicitly at the root.
 model_repo() {
-	_r=${DEEP_MOUNTAIN_REPO:-}
-	[ -n "$_r" ] || _r=$(git -C "$H" rev-parse --show-superproject-working-tree 2>/dev/null)
-	if [ -z "$_r" ]; then
-		_r=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$_r/recipe.json" ] || _r=
-	fi
-	[ -n "$_r" ] && (cd "$_r" 2>/dev/null && pwd)
+    _r=${DEEP_MOUNTAIN_REPO:-}
+    if [ -z "$_r" ]; then
+        _r=$PWD
+        while [ ! -f "$_r/recipe.json" ]; do
+            [ "$_r" != / ] && [ ! -e "$_r/.git" ] || return 1
+            _r=$(dirname "$_r")
+        done
+    fi
+    (cd "$_r" 2>/dev/null && pwd)
 }
-NO_REPO="no model repo: run it from a model repo's top level, or set DEEP_MOUNTAIN_REPO to one"
+NO_REPO="Run from recipes/<model> or set DEEP_MOUNTAIN_REPO to a recipe directory"
 
 # Who holds the lock and what to do, from the marker its holder wrote in it.
 held_by() {
@@ -60,7 +61,7 @@ held_by() {
 		if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
 			echo "bench.py pid $_pid in $_where; wait for it to end"
 		else
-			echo "a server bench.py serve started in $_where. Run python3 deep-mountain/bench/bench.py stop there; see bench/README.md for recovery"
+			echo "a server bench.py serve started in $_where. Run python3 ../../bench/bench.py stop there; see bench/README.md for recovery"
 		fi
 	else
 		echo "another window, a build, or a script that took the lock. See bench/README.md for recovery"

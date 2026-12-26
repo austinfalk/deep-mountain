@@ -14,11 +14,16 @@ CONFIG = SERVE / "config"
 
 
 def sh(script, env=None, serve=SERVE):
-    """Runs script in sh after sourcing serve's lib.sh, with LLM_REPO set unless env sets it."""
-    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"),
-           **({"LLM_REPO": "/nonexistent"} if env is None else env)}
-    r = subprocess.run(["sh", "-c", f'SERVE="$1"; . "$SERVE/lib.sh"; {script}', "sh", str(serve)],
-                       capture_output=True, text=True, env=env)
+    """Source a scratch copy so tests never execute the operator's configuration."""
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), **(env or {})}
+    with tempfile.TemporaryDirectory() as tmp:
+        if serve == SERVE:
+            serve = Path(tmp) / "serve"
+            serve.mkdir()
+            shutil.copy(SERVE / "lib.sh", serve)
+            shutil.copytree(CONFIG, serve / "config")
+        r = subprocess.run(["sh", "-c", f'SERVE="$1"; . "$SERVE/lib.sh"; {script}', "sh", str(serve)],
+                           capture_output=True, text=True, env=env)
     return r.returncode, r.stdout, r.stderr
 
 
@@ -193,20 +198,15 @@ class Watchdog(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
-    """serve/ reads the machine's settings from the config.env of the model repo that holds it as deep-mountain/."""
-    SUBMODULE = '[submodule "deep-mountain"]\n\tpath = deep-mountain\n\turl = https://example.com/deep-mountain.git\n'
+    """Settings are shared by every recipe in this checkout."""
 
-    def layout(self, config=None, gitmodules=SUBMODULE, top="model"):
-        """A model repo, top/, holding deep-mountain/serve/lib.sh, its .gitmodules and its config.env. With top="",
-        a clone of its own: deep-mountain/ in a plain folder that may hold a .gitmodules and a config.env."""
+    def layout(self, config=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        top = Path(tmp.name) / top
-        serve = top / "deep-mountain" / "serve"
+        top = Path(tmp.name) / "deep-mountain"
+        serve = top / "serve"
         serve.mkdir(parents=True)
         shutil.copy(SERVE / "lib.sh", serve / "lib.sh")
-        if gitmodules is not None:
-            (top / ".gitmodules").write_text(gitmodules)
         if config is not None:
             (top / "config.env").write_text(config)
         return serve
@@ -214,7 +214,7 @@ class Settings(unittest.TestCase):
     def settings(self, serve, env=None):
         return sh('printf "%s %s %s\\n" "$LLM_DISABLE_SLEEP" "$LLM_BATTERY_SHUTDOWN_PCT" "$LLM_TAG"', env or {}, serve)
 
-    def test_the_model_repo_config_env_sets_them(self):
+    def test_root_config_env_sets_them(self):
         rc, out, err = self.settings(self.layout(config="LLM_DISABLE_SLEEP=yes\nLLM_BATTERY_SHUTDOWN_PCT=20\n"))
         self.assertEqual((rc, out), (0, "yes 20 \n"), err)
 
@@ -222,20 +222,15 @@ class Settings(unittest.TestCase):
         rc, out, err = self.settings(self.layout())
         self.assertEqual((rc, out), (0, "no 15 \n"), err)
 
-    def test_a_model_repo_script_names_its_repo(self):
-        other = self.layout(config="LLM_TAG=tag:a\n").parent.parent
+    def test_old_model_override_cannot_redirect_settings(self):
+        other = self.layout(config="LLM_TAG=tag:a\n").parent
         rc, out, err = self.settings(self.layout(config="LLM_TAG=tag:b\n"), {"LLM_REPO": str(other)})
-        self.assertEqual((rc, out), (0, "no 15 tag:a\n"), err)
+        self.assertEqual((rc, out), (0, "no 15 tag:b\n"), err)
 
-    def test_outside_a_model_repo_it_stops(self):
-        """Run from a deep-mountain clone of its own, it would apply the defaults, or a stray config.env, to the
-        machine. A clone is named deep-mountain/ too, so the folder above it has to declare it a submodule."""
-        for case, gitmodules in (("no .gitmodules", None),
-                                 ("another submodule", self.SUBMODULE.replace("= deep-mountain\n", "= deep-mountain-old\n"))):
-            with self.subTest(case=case):
-                rc, _, err = self.settings(self.layout(config="LLM_DISABLE_SLEEP=yes\n", gitmodules=gitmodules, top=""))
-                self.assertEqual(rc, 1)
-                self.assertIn("no model repo", err)
+    def test_unrelated_parent_configuration_is_ignored(self):
+        serve = self.layout()
+        (serve.parent.parent / "config.env").write_text("exit 91\n")
+        self.assertEqual(self.settings(serve)[:2], (0, "no 15 \n"))
 
 
 if __name__ == "__main__":

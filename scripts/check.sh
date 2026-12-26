@@ -1,12 +1,5 @@
 #!/bin/sh
-# Run every check CI runs on a repo's tree and commits: deep-mountain itself, or a
-# model repo that holds deep-mountain as a submodule. Run it from the repo's top
-# level before each commit. CI also scans the PR's title and body and requires
-# its ## Tradeoffs section (check-tradeoffs.sh).
-#
-#     sh scripts/check.sh [BASE]                 # in deep-mountain
-#     sh deep-mountain/scripts/check.sh [BASE]    # in a model repo
-#
+# Run sh scripts/check.sh [BASE] from the checkout before each commit.
 # It refuses while a GPU job holds ~/.mlx-serve/window.lock (gpu-free.sh), unless a
 # CPU slot runs it (BENCH_CPU_SLOT) or the window itself does (BENCH_LOCK_HELD=1).
 # It runs, on the repo the working directory is in:
@@ -15,7 +8,6 @@
 #   - check-public.sh, the scan for identifying details and tokens
 #   - check-old-paths.sh, the scan for results paths from before the results home
 #   - check-metal.py, that no test loads MLX (the GPU) without DM_METAL_TESTS=1
-#   - check-recipe.py on recipe.json, when the repo has one
 #   - check-recipe.py on deep-mountain's recipes.json, and check-release.py on every manifest
 #     in its releases/ (main may be ahead of the newest release; check-release.py --cut is the
 #     check at release time)
@@ -43,17 +35,15 @@ done
 run sh "$D/check-public.sh"
 run sh "$D/check-old-paths.sh"
 run python3 "$D/check-metal.py"
-[ ! -f recipe.json ] || run python3 "$D/check-recipe.py" --repo .
-# deep-mountain's own data, from beside this script whichever repo the working directory is in: the model
-# repos and the commits they are pinned at, and every release manifest on its own. The release run says
-# whether main is the newest release or ahead of it, and fails on neither: what holds a manifest to
-# serve.json is check-release.py --cut NAME, at release time. Both are gated on recipes.json, so deleting
-# releases/ fails the run instead of skipping the gate.
-[ ! -f "$D/../recipes.json" ] || run python3 "$D/check-recipe.py" --registry
-[ ! -f "$D/../recipes.json" ] || run python3 "$D/check-release.py"
+if python3 "$D/check-recipe.py" --registry; then
+	run sh "$D/check-patch.sh"
+else
+	rc=1
+fi
+run python3 "$D/check-release.py"
 # The repo's own checks; these four are the shared ones, run above or by CI on the PR body.
 for c in $(git ls-files 'scripts/check-*.sh'); do
-	case $c in scripts/check.sh | scripts/check-public.sh | scripts/check-old-paths.sh | scripts/check-tradeoffs.sh) continue ;; esac
+	case $c in scripts/check.sh | scripts/check-patch.sh | scripts/check-public.sh | scripts/check-old-paths.sh | scripts/check-tradeoffs.sh) continue ;; esac
 	run sh "$c" "$@"
 done
 if [ $# -gt 0 ]; then

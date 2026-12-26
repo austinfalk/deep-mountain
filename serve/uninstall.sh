@@ -1,8 +1,8 @@
 #!/bin/sh
 # Remove the model server that install.sh installed, then what harden.sh
-# installed. From the model repo's top level:
+# installed. From the Deep Mountain root:
 #
-#     sudo sh deep-mountain/serve/uninstall.sh
+#     sudo sh serve/uninstall.sh
 #
 # Deliberately leaves the models, the builds, the API key, the served links,
 # model-settings.json, the client configs, the logs, the packages,

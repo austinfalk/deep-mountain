@@ -14,7 +14,7 @@ case $#:${1:-} in
 	0:) inference=no ;;
 	1:--inference) inference=yes ;;
 	4:--client) inference=no ;;
-	*) echo "usage: sh deep-mountain/serve/verify.sh [--inference | --client local|https SPEC CLIENT_KEY_FILE]" >&2; exit 2 ;;
+	*) echo "usage: sh serve/verify.sh [--inference | --client local|https SPEC CLIENT_KEY_FILE]" >&2; exit 2 ;;
 esac
 readonly verify_uid inference
 
@@ -76,12 +76,12 @@ if job_loaded "gui/$LLM_UID/$MLX_SERVE_LABEL"; then
 elif [ "$(stat -f %Su /dev/console)" != "$LLM_USER" ]; then
 	fail "$MLX_SERVE_LABEL is not running: $LLM_USER is not logged in. Log in (over Screen Sharing), then re-run"
 else
-	fail "$MLX_SERVE_LABEL is not loaded (re-run sh deep-mountain/serve/install.sh)"
+	fail "$MLX_SERVE_LABEL is not loaded (re-run sh serve/install.sh)"
 fi
 if health_current; then
 	pass "$HEALTH_LABEL loaded: it restarts the server after a lost GPU context"
 else
-	fail "$HEALTH_LABEL registration is missing or stale (re-run sh deep-mountain/serve/install.sh)"
+	fail "$HEALTH_LABEL registration is missing or stale (re-run sh serve/install.sh)"
 fi
 version=$("$SERVE_BUILD" --version 2>/dev/null | awk 'NR == 1 && $1 == "mlx-serve" {print $2}')
 expect "mlx-serve build" "${version:-none}" "${SERVE_VERSION:-the recorded one}"
@@ -94,7 +94,7 @@ else
 	if [ "$(ps -ww -o command= -p "$pid")" = "$SERVE_COMMAND" ]; then
 		pass "mlx-serve runs the recorded plan's command line"
 	else
-		fail "mlx-serve runs another command line than the recorded plan's: it started before the last install, or someone changed it (re-run sh deep-mountain/serve/install.sh)"
+		fail "mlx-serve runs another command line than the recorded plan's: it started before the last install, or someone changed it (re-run sh serve/install.sh)"
 	fi
 fi
 expect "key file permissions" "$(stat -f %Sp:%Su "$KEY_FILE" 2>/dev/null)" "-rw-------:$LLM_USER"
@@ -119,7 +119,7 @@ if [ -n "$pid" ]; then
 	# serving. A missing stamp must not read as a match with a missing file.
 	stamp=$(python3 "$SERVE/service.py" stamp --home "$LLM_HOME" 2>/dev/null)
 	if [ -z "$stamp" ]; then
-		fail "could not read the installed server's state: no plan recorded (re-run sh deep-mountain/serve/install.sh)"
+		fail "could not read the installed server's state: no plan recorded (re-run sh serve/install.sh)"
 	else
 		expect "the running server started from the installed plan and profile" \
 			"$(cat "$SERVE_STARTED" 2>/dev/null || echo none)" "$stamp"
@@ -133,7 +133,7 @@ fi
 # Live, under the installed profile, as the account that runs the server.
 under_sandbox() { "$SANDBOX_EXEC" -f "$SANDBOX_PROFILE" "$@"; }
 if ! under_sandbox /usr/bin/true 2>/dev/null; then
-	fail "$SANDBOX_EXEC cannot run a command under $SANDBOX_PROFILE, so the server cannot start (re-run sh deep-mountain/serve/install.sh)"
+	fail "$SANDBOX_EXEC cannot run a command under $SANDBOX_PROFILE, so the server cannot start (re-run sh serve/install.sh)"
 else
 	# A refusal counts only where the same request answers without the
 	# sandbox: sandbox-exec exits before curl runs on a profile it cannot
@@ -179,12 +179,12 @@ if [ "$ts_paths" = "$TAILSCALED" ] && [ ! -L "$TAILSCALED" ] \
 	&& root_only /usr/local "$(dirname "$TAILSCALED")" "$TAILSCALED" && [ ! -f "$P_BREW_TAILSCALED" ]; then
 	pass "tailscaled runs from $TAILSCALED with the expected ownership and modes"
 else
-	fail "tailscaled runs from $(printf '%s' "${ts_paths:-nowhere}" | tr '\n' ' '), not only a root-owned $TAILSCALED (re-run sudo sh deep-mountain/serve/tailscale.sh)"
+	fail "tailscaled runs from $(printf '%s' "${ts_paths:-nowhere}" | tr '\n' ' '), not only a root-owned $TAILSCALED (re-run sudo sh serve/tailscale.sh)"
 fi
 if cmp -s "$SERVE/config/$L_TAILSCALED.plist" "$P_TAILSCALED"; then
 	pass "tailscaled restarts if it exits ($P_TAILSCALED)"
 else
-	fail "$P_TAILSCALED is not serve/'s, which restarts tailscaled if it exits (re-run sudo sh deep-mountain/serve/tailscale.sh)"
+	fail "$P_TAILSCALED is not serve/'s, which restarts tailscaled if it exits (re-run sudo sh serve/tailscale.sh)"
 fi
 
 [ "$FAILS" -eq 0 ] || die "service checks failed before key access"
@@ -221,7 +221,7 @@ else
 fi
 
 if is_laptop && [ "$LLM_DISABLE_SLEEP" = yes ]; then
-	if job_loaded "system/$L_WATCHDOG"; then pass "battery watchdog loaded"; else fail "battery watchdog is not loaded (run sudo sh deep-mountain/serve/harden.sh)"; fi
+	if job_loaded "system/$L_WATCHDOG"; then pass "battery watchdog loaded"; else fail "battery watchdog is not loaded (run sudo sh serve/harden.sh)"; fi
 fi
 
 if [ "$inference" = no ]; then

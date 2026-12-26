@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fail on a results path from before the results home, which is
-# ~/.deep-mountain/bench/SERIES (python3 deep-mountain/bench/bench.py where):
+# ~/.deep-mountain/bench/SERIES (python3 bench/bench.py where):
 # a model repo's bench/out, ~/.mlx-serve/bench/SERIES, or the one-time
 # migrate-out.sh and migrate-home.sh that moved them. Where those paths are
 # still on a machine, they are links to the results home, and the links go
@@ -51,7 +51,7 @@ cut -c1-200 "$hits" | sed 's/^/FAIL /' >>"$out"
 
 if [ -s "$out" ]; then
 	cat "$out"
-	echo 'A results path from before the results home: name the results home instead (python3 deep-mountain/bench/bench.py where)'
+	echo 'A results path from before the results home: name the results home instead (python3 bench/bench.py where)'
 	exit 1
 fi
 printf 'ok   results paths: none from before the results home\n'

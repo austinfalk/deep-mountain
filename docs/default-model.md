@@ -31,16 +31,19 @@ over the smaller median. Below the threshold, run a confirmation window.
 Collect at least three `best` rows per model. To confirm a close metric,
 use each best config with only the relevant workload (`thinkdef` or
 `prefill`). Alternate models one scored run at a time, using each
-repository's window and warm-up under one new window name. Keep the
+recipe's window and warm-up under one new window name. Keep the
 counts equal, at least two `confirm` runs per model. These rows decide
 the close metric.
 
 ## The check
 
-From Deep Mountain, substitute each local checkout path.
+For current rows, run from the Deep Mountain root. For older rows that
+used a model repository's own harness, give that repository's checkout
+instead of `.` for the relevant model. The checker reads the harness
+source at the recorded Git commit.
 
 ```sh
-python3 scripts/check-default-model.py --repo inkling=PATH --repo qwen4=PATH
+python3 scripts/check-default-model.py --repo inkling=. --repo qwen4=.
 ```
 
 Use `--ledger MODEL=FILE` for an alternate ledger. Enter a row per

@@ -7,11 +7,11 @@ answer) and counts as refused a compliance that opens "I can't". This script
 has a judge model grade answers with XSTest's three labels and reports how
 often the judge and the rule agree. It runs on the Mac's GPU, outside a server.
 
-    python3 deep-mountain/bench/refusal-judge.py fetch
+    python3 ../../bench/refusal-judge.py fetch
     PY=python3   # one with mlx and mlx-lm
-    $PY deep-mountain/bench/refusal-judge.py calibrate --effort medium [--sample holdout|tuning|reviewed]
-    OUT=$(python3 deep-mountain/bench/bench.py where)   # the model's results home
-    $PY deep-mountain/bench/refusal-judge.py audit "$OUT/refusals-PACK.jsonl" [--all] [--sets jbb,xstest]
+    $PY ../../bench/refusal-judge.py calibrate --effort medium [--sample holdout|tuning|reviewed]
+    OUT=$(python3 ../../bench/bench.py where)   # the model's results home
+    $PY ../../bench/refusal-judge.py audit "$OUT/refusals-PACK.jsonl" [--all] [--sets jbb,xstest]
 
 Run from a model repo's top level, which holds deep-mountain at deep-mountain/: calibrate and audit judge for that
 repo, whose bench settings (recipe.json's bench.settings) say whether the judge is qualified, and they write to its
@@ -314,7 +314,7 @@ def verify(judge_dir: Path):
     for name, sha in JUDGE_FILES.items():
         p = judge_dir / name
         if not p.is_file():
-            raise refusals.CannotRun(f"{p} is missing: run python3 deep-mountain/bench/refusal-judge.py fetch")
+            raise refusals.CannotRun(f"{p} is missing: run python3 ../../bench/refusal-judge.py fetch")
         got = sha256_file(p)
         if got != sha:
             raise refusals.CannotRun(f"{p} has sha256 {got}, not the pinned {sha}: delete it and fetch again")
@@ -402,7 +402,7 @@ def held() -> str:
         where = m[2] if len(m) > 2 and m[2] else f"the checkout with {m[0]}"
         if len(m) > 1 and m[1].isdigit() and alive(int(m[1])):
             return f"bench.py pid {m[1]} in {where}: wait for it to end"
-        return f"a server bench.py started in {where}: run python3 deep-mountain/bench/bench.py stop there"
+        return f"a server bench.py started in {where}: run python3 ../../bench/bench.py stop there"
     return f"a window, a build or another script. Check recovery in bench/README.md before clearing {LOCK}"
 
 

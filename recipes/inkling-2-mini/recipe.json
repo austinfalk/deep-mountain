@@ -1,0 +1,103 @@
+{
+  "schema": "deep-mountain/recipe/v1",
+  "model": "inkling-2-mini",
+  "variant": "8bit",
+  "machine": {
+    "chip": "apple-m1-max",
+    "memory_gb": 64
+  },
+  "engine": {
+    "name": "mlx-serve",
+    "git": "https://github.com/ddalcu/mlx-serve.git",
+    "tag": "main",
+    "commit": "513700ca3f578a6a2d286e13109abe123c199a60",
+    "patches": [
+      {
+        "path": "patches/inkling2-m1.patch",
+        "sha256": "80aecfa4bcb53b949fef89afe07249b2327ec172e9a116618669a20400444fcb"
+      },
+      {
+        "path": "patches/inkling2-m1-speed.patch",
+        "sha256": "fe9476475ab83547b89dd173c11c31d4465aa5cf67439eb9c01bf58411ebd820"
+      },
+      {
+        "path": "patches/per-model-buffer-limits.patch",
+        "sha256": "c2936332bf284d6b657bbcce15e34538d7660893e46bd9d786d1efefc27b9270"
+      },
+      {
+        "path": "patches/prefill-chunk-ceiling.patch",
+        "sha256": "7bd24329a0220776831feda1ba7ba70166bfa840873c10bdb778b1f61c7228d1"
+      },
+      {
+        "path": "patches/restore-lien.patch",
+        "sha256": "8df96ac60918bb8091b91ab8246e1985ce512e8ce1f0e9c3e981e6b2f3669927"
+      },
+      {
+        "path": "patches/qwen4-tool-opener.patch",
+        "sha256": "0842452a8000b919aad334133062ec65d3bbead6f12b416ffe7d9b948fa68ba6"
+      }
+    ],
+    "deps": {
+      "zig": {
+        "version": "0.17.1",
+        "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"
+      },
+      "libllama": {
+        "version": "b13435",
+        "sha256": "af3eea9ca23bff3c5d7734c76315e8833f15a90889405ca9750de575337f6310"
+      }
+    }
+  },
+  "weights": {
+    "source": {
+      "ref": "thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
+      "manifest": "config/model-source.sha256"
+    },
+    "draft": {
+      "ref": "incoai/Inkling-2-Mini-DFlash2@4f9088ea66c21f2b99ed657d1941c306b03e84d2",
+      "manifest": "config/draft-source.sha256"
+    },
+    "pack": {
+      "id": "Inkling-2-Mini-8bit",
+      "make": "scripts/1-install.sh",
+      "manifest": "config/model-pack.sha256",
+      "manifest_sha256": "6fe3c38fa493bcdfab03933531752c52f7c59d1d23d77aede3278ba6f0b0bd04",
+      "convert": {
+        "converter": "tests/convert_inkling2.py",
+        "requirements": "config/convert-requirements.txt",
+        "requirements_sha256": "133d9c0bf108cbd2e7ab6985851dafa834fd09bc4adfe3994d12f264696b0e25"
+      }
+    }
+  },
+  "launch": {
+    "args": {
+      "--ctx-size": "262144",
+      "--kv-quant": "8",
+      "--prefix-cache-mem": "8GB",
+      "--prefill-chunk": "4096",
+      "--warmup-full": null,
+      "--max-resident-models": "3"
+    },
+    "env": {
+      "MLX_MAX_MB_PER_BUFFER": "1000000",
+      "MLX_MAX_OPS_PER_BUFFER": "100"
+    }
+  },
+  "launch_sha256": "8804ce28ec6816f171a10efdcafb2cb64f1e8189203dbc4a097d62b20c6eab32",
+  "needs": null,
+  "bench": {
+    "series": "inkling",
+    "noise": "bench/noise.json",
+    "settings": "bench/settings.json"
+  },
+  "evidence": {
+    "release": null,
+    "windows": [],
+    "instrument": null,
+    "kld": null,
+    "gates": null,
+    "refusals": null,
+    "decision_card": null
+  },
+  "withdrawn": null
+}

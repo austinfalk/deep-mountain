@@ -3,7 +3,7 @@
 spec sheet or another study: square FP16 products at 4096 and 8192, and MLX's mx.sum over 2 and 4 GB of FP16, the
 probe a measured 365 GB/s on an M1 Max came from. Prints one JSON row.
 
-  python deep-mountain/bench/probe.py [--cpu]
+  python ../../bench/probe.py [--cpu]
 
 bench.py probe runs it with an MLX python (settings python.mlx, or BENCH_MLX_PY) under the GPU lock and appends the
 row to probe.jsonl in the results folder. --cpu

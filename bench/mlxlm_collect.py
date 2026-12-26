@@ -1,7 +1,7 @@
 """Upstream tests/inkling2_kld.py `collect`, run in-process by mlx-lm (ml-explore/mlx-lm#2086) instead of over HTTP: the same corpus,
 cut the same way, and the same JSON (token strings, top-K {token: logprob}, the text token's logprob).
 Run by `bench.py kldref`, with settings python.mlxlm, the corpus at --root (corpus/kld in the results folder):
-   PYTHON -I deep-mountain/bench/mlxlm_collect.py --root CORPUS_KLD MODEL_DIR OUT [--chars N] [--stream] [--prov FILE]
+   PYTHON -I ../../bench/mlxlm_collect.py --root CORPUS_KLD MODEL_DIR OUT [--chars N] [--stream] [--prov FILE]
                                                   [files...]
 --prov writes what ran (MLX, mlx-lm and its commit, --stream) to FILE, after OUT.
 --stream (settings reference_stream) is for weights larger than memory: it runs the model a layer at a time, each layer's

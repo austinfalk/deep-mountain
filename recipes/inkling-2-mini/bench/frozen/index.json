@@ -1,0 +1,20 @@
+{
+  "355ab4e/scripts/lib.sh.txt": "5def78fd9d6e671d3b434abccca14b670f542ada3b9b499193f2f8151075af8e",
+  "355ab4e/scripts/uninstall.sh.txt": "74349fa6a3aebe7b35f72a02f209a5514b95398bfbf3fa7b289f2d6c1a512deb",
+  "355ab4e/scripts/verify.sh.txt": "93b6b26e834676596d74a588efe0ca4c76bef8b2fb9b3aa936c3282a30366a23",
+  "754d87d/README.md.txt": "fe627762f363ef629d2d2fea7269ee87d6041b402e28fbdb27b60d292b7da895",
+  "754d87d/docs/clients.md.txt": "017093868ec2edb89309328d9cd8fb5310b92f2797d6afc4aa7e32ea0675ec53",
+  "754d87d/docs/findings.md.txt": "76008d6843101b336ef8bed940e59be064e179074c79ada4d48c53da2b10f8a4",
+  "754d87d/scripts/1-install.sh.txt": "97ccee4b7f1ce0740b915b304c6017989645bb289066caa17a25b5c42fedd57d",
+  "754d87d/scripts/2-tailscale.sh.txt": "0f32242af45762aa696f6fe7469b14cd4cfac71b6122aa34ca824a0d528daf49",
+  "754d87d/scripts/3-services.sh.txt": "ac00efda8a5f893b08a8eb58978e9ce52b3e5a5d8c8f414abbc91f1a7c9c041f",
+  "754d87d/scripts/4-harden.sh.txt": "724fe13cedf84b68ecfc0e428d946a6de64ce81f29e28557d698c6e08d94bab0",
+  "754d87d/scripts/check-public.sh.txt": "b1a51f3ec884dc0d7273aebad6120e0aea02c3db2274016a57016c91e1d5a65a",
+  "754d87d/scripts/lib.sh.txt": "b33193994d1f2f14214042f7de364e6201aee4dd50aa588d0a3fcb76c857ca26",
+  "754d87d/scripts/test-variant.sh.txt": "381230c456a1e066401a137b6ba391ba03faad8ca13c7eb5f55dd5f31e50a517",
+  "754d87d/scripts/uninstall.sh.txt": "e9b7d95be70dc2d604b4913a9237c26e0e889b749c72a9dc255c3172584122aa",
+  "754d87d/scripts/variant.sh.txt": "3fcdf7924e0ac916b5b013f2342c7d6f5cf87a2955bc7793bfce9eb6e1906ef5",
+  "754d87d/scripts/verify.sh.txt": "c9c888c8567f3ce7b7c705c19662389a8606a0c6044d22caff23b943c7137c5d",
+  "7f56c5d/patches/inkling2-m1-speed.patch.txt": "581aa7804ccb5880f087765f2973273983d43a5201b5dbe18975b159b69d3bee",
+  "7f56c5d/patches/inkling2-m1.patch.txt": "0f6b8f0d985facacf4b2acdcb147477e0f5dd2d995463be6553944216b144536"
+}

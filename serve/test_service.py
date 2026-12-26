@@ -741,10 +741,10 @@ class Pins(Base):
         self.assertIn(f"ok    {B} runs the pinned {commit[:12]}", self.installed())
         self.registry["recipes"][B]["commit"] = "c" * 40
         self.assertIn(f"FAIL  {B} runs {commit[:12]}, not the pinned {'c' * 12}: "
-                      "run sh deep-mountain/serve/install.sh", self.installed())
+                      "run sh serve/install.sh", self.installed())
         del self.registry["recipes"][B]
         self.assertIn(f"FAIL  {B} is in the recorded plan and no longer a recipe in recipes.json: "
-                      "run sh deep-mountain/serve/install.sh", self.installed())
+                      "run sh serve/install.sh", self.installed())
 
     def test_only_a_selected_recipe_missing_from_the_record_fails(self):
         self.render()
@@ -755,7 +755,7 @@ class Pins(Base):
         del pl["recipes"][A]
         self.p["launch"].write_text(json.dumps(pl))
         self.assertIn(f"FAIL  {A} is a recipe serve.json serves and the recorded plan never read: "
-                      "run sh deep-mountain/serve/install.sh", self.installed(serve))
+                      "run sh serve/install.sh", self.installed(serve))
 
     def test_a_record_that_names_no_recipes_fails(self):
         self.render()
@@ -763,7 +763,7 @@ class Pins(Base):
         del pl["recipes"]
         self.p["launch"].write_text(json.dumps(pl))
         self.assertEqual(self.installed()[0], "FAIL  the recorded plan read no recipes: "
-                                              "run sh deep-mountain/serve/install.sh")
+                                              "run sh serve/install.sh")
 
 
 class Installed(Base):
@@ -909,10 +909,15 @@ class Lib(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = tmp.name
 
+        self.serve = Path(self.home) / "serve"
+        self.serve.mkdir()
+        for name in ("lib.sh", "service.py", "ownership.py"):
+            shutil.copy(SERVE / name, self.serve)
+
     def sh(self, script, env=None):
-        r = subprocess.run(["sh", "-c", f'SERVE="$1"; . "$SERVE/lib.sh"; {script}', "sh", str(SERVE)],
+        r = subprocess.run(["sh", "-c", f'SERVE="$1"; . "$SERVE/lib.sh"; {script}', "sh", str(self.serve)],
                            capture_output=True, text=True,
-                           env={"PATH": os.environ["PATH"], "HOME": self.home, "LLM_REPO": "/nonexistent",
+                           env={"PATH": os.environ["PATH"], "HOME": self.home,
                                 **(env or {})})
         return r.returncode, r.stdout, r.stderr
 

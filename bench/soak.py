@@ -2,10 +2,10 @@
 """A production-shaped soak of a running bench server, a request budget long, with each model it serves getting its
 own traffic:
 
-    python3 deep-mountain/bench/bench.py serve CONFIG    # in the model repo: takes the GPU lock
-    python3 deep-mountain/bench/soak.py --config CONFIG --captures DIR --out FILE \\
+    python3 ../../bench/bench.py serve CONFIG    # in the model repo: takes the GPU lock
+    python3 ../../bench/soak.py --config CONFIG --captures DIR --out FILE \\
         --worker pi=MODEL_ID --worker opencode=MODEL_ID [--worker ...] [--requests 1100] [--minutes 300]
-    python3 deep-mountain/bench/bench.py stop            # stops the server and gives the lock back
+    python3 ../../bench/bench.py stop            # stops the server and gives the lock back
 
 Each worker replays one client's captured request as that client sends a turn (system prompt, tool schemas,
 sampling keys, effort, message format) against one model id, which every request names, so a shared server's
@@ -46,11 +46,11 @@ MEM_EVERY_S = 600  # a memory and CPU row this often
 # Asks over a model repo's own files, each with its follow-ups: what a user asks in a session on the repo.
 TASKS = [
     ("Read recipe.json and explain what each launch flag does.",
-     ["Which of those flags changes memory use? Check deep-mountain/bench/README.md with grep.",
+     ["Which of those flags changes memory use? Check bench/README.md with grep.",
       "Summarize that in three bullets."]),
-    ("Find where the GPU lock is taken in deep-mountain/bench/bench.py and describe the locking protocol.",
-     ["What happens if the holder dies? Look at deep-mountain/bench/window.sh too."]),
-    ("Look at deep-mountain/bench/test_bench.py and add a test for keep_rule() when both arms have one run. Make the "
+    ("Find where the GPU lock is used in scripts/ and describe the locking protocol.",
+     ["What happens if the holder dies? Look at scripts/lib.sh too."]),
+    ("Look at bench/test_recipe.py and add a test for a missing pinned patch. Make the "
      "edit.", ["Now explain the test you added in two sentences."]),
     ("Read bench/noise.json and list each series with the windows it was measured over.",
      ["Which metric has the largest noise?", "Write that answer as a short note in docs/notes.md."]),
@@ -58,8 +58,8 @@ TASKS = [
      ["Shorter, please: one line per file."]),
     ("Read README.md and summarize how this repo serves its model.",
      ["Which of those steps would a client like OpenCode notice?"]),
-    ("What does deep-mountain/scripts/check.sh check? Read it and the scripts it calls.",
-     ["Add a check that fails when a tracked file contains a tab character. Edit the script."]),
+    ("What does bench/test_recipe.py check? Read it and the configuration it tests.",
+     ["Add a check that fails when a tracked file contains a tab character. Edit the test file."]),
 ]
 LONG_FOLLOWUPS = ["Which file in the pasted source restarts the server, and how?",
                   "Name two functions in the pasted source that handle the prefix cache, with a one-line summary each.",

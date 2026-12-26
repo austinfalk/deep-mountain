@@ -4,7 +4,7 @@
 # leave a link at the old path, so every old path, a checkout's bench/out link
 # included, still reads the same files.
 #
-#   sh deep-mountain/bench/migrate-home.sh
+#   sh ../../bench/migrate-home.sh
 #
 # Run it from the model repo's top level, with BENCH_OUT unset. It takes the
 # GPU lock for every step, so it refuses while a window or another GPU job holds

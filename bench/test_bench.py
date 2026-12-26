@@ -1520,7 +1520,7 @@ class Steps(unittest.TestCase):
             patch(self, LEGACY_OUT=t / "out", OUT=shared)
             self.assertIsNone(b.unmigrated("run", []))  # no bench/out of its own
             b.LEGACY_OUT.mkdir()
-            self.assertIn("sh deep-mountain/bench/migrate-out.sh", b.unmigrated("run", []))
+            self.assertIn("sh ../../bench/migrate-out.sh", b.unmigrated("run", []))
             self.assertIn("migrate-out.sh", b.unmigrated("show", []))
             self.assertIn("migrate-out.sh", b.unmigrated("compare", ["-1", "vs", "--ledger", "x", "-2"]))
             self.assertIn("migrate-out.sh", b.unmigrated("noise", ["control"]))
@@ -1533,7 +1533,7 @@ class Steps(unittest.TestCase):
             b.LEGACY_OUT.rmdir()
             old = home / ".mlx-serve" / "bench" / "fixture"
             old.mkdir(parents=True)  # the series' old home, not yet moved
-            self.assertIn("sh deep-mountain/bench/migrate-home.sh", b.unmigrated("run", []))
+            self.assertIn("sh ../../bench/migrate-home.sh", b.unmigrated("run", []))
             self.assertIn("migrate-home.sh", b.unmigrated("check", ["control.json"]))
             for cmd, args in (("stop", []), ("where", []), ("check", [])):
                 self.assertIsNone(b.unmigrated(cmd, args), cmd)
@@ -1709,7 +1709,7 @@ class Steps(unittest.TestCase):
         (b.OUT / "corpus" / "grow.txt").unlink()
         code, _, err = bench_check("--from", str(self.d), "gates:good.json")
         self.assertEqual(code, 1)
-        self.assertIn(f"no corpus {b.OUT / 'corpus' / 'grow.txt'}: run python3 deep-mountain/bench/corpus.py", err)
+        self.assertIn(f"no corpus {b.OUT / 'corpus' / 'grow.txt'}: run python3 ../../bench/corpus.py", err)
         patch(self, MLX_PY=Path(sys.executable), Tok=None)
         self.assertEqual(bench_check("--from", str(self.d), "probe"), (0, "probe\n", ""))
 
@@ -1773,11 +1773,11 @@ class Steps(unittest.TestCase):
         python, and neither kld nor kvmem takes an argument."""
         patch(self, KLD_PY=self.d / "src" / "tests" / "inkling2_kld.py", OUT=self.d / "out",
               MLX_PY=self.d / "nopython")
-        corpus_msg = lambda f: f"no corpus {b.OUT / 'corpus' / 'kld' / f}: run python3 deep-mountain/bench/corpus.py"
+        corpus_msg = lambda f: f"no corpus {b.OUT / 'corpus' / 'kld' / f}: run python3 ../../bench/corpus.py"
         for st in ("kld:good.json", "instrument:good.json"):
             errs = b.check_step(st, [self.d])[1]
             self.assertEqual(len(errs), 1 + len(b.KLD_FILES))
-            self.assertIn(f"no {b.KLD_PY}: sh deep-mountain/bench/build.sh clones mlx-serve's source there", errs[0])
+            self.assertIn(f"no {b.KLD_PY}: sh ../../bench/build.sh clones mlx-serve's source there", errs[0])
             self.assertEqual(corpus_msg(b.KLD_FILES[0]), errs[1])
         b.KLD_PY.parent.mkdir(parents=True)
         b.KLD_PY.write_text("")
@@ -2002,7 +2002,7 @@ class Prompts(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             corpus.main()
         self.assertIn("no mlx-serve commit 00000000 in", str(e.exception.code))
-        self.assertIn("run sh deep-mountain/bench/build.sh first", str(e.exception.code))
+        self.assertIn("run sh ../../bench/build.sh first", str(e.exception.code))
 
     def test_tokenizer_where_mlx_serve_reads_it(self):
         """The pack's own tokenizer.json, else tokenizer-compat/'s, as in Qwen's release."""
@@ -2110,7 +2110,7 @@ class Kld(unittest.TestCase):
         self.assertIn("NO VERDICT: cannot score x", self.kld_step([0.5, 0.5]))
 
     @unittest.skipUnless(REAL_KLD_PY and REAL_KLD_PY.is_file(),
-                         "no upstream source tree: sh deep-mountain/bench/build.sh clones it (settings src)")
+                         "no upstream source tree: sh ../../bench/build.sh clones it (settings src)")
     def test_corpus_is_upstreams(self):
         """The frozen corpus is the collector's own default list, so a short run reads what upstream's does."""
         tree = ast.parse(REAL_KLD_PY.read_text())
@@ -2429,7 +2429,7 @@ class Kld(unittest.TestCase):
         b.KLD_PY = self.d / "gone.py"
         with self.assertRaises(SystemExit) as e:
             b.kld_compare("control", "cand", builds)
-        self.assertIn("sh deep-mountain/bench/build.sh", str(e.exception))
+        self.assertIn("sh ../../bench/build.sh", str(e.exception))
 
     def test_engine_of(self):
         """A binary's release, from the one version string inside it; none when it names two, or is gone."""

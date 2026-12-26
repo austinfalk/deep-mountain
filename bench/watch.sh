@@ -4,7 +4,7 @@
 # for. It reads public APIs and changes nothing, so it runs during a window.
 # Run it at the start of a session, from the model repo's top level:
 #
-#   sh deep-mountain/bench/watch.sh
+#   sh ../../bench/watch.sh
 #
 # The pins are the recipe's: each Hugging Face repo in weights (source,
 # adapter, draft, and the pack when it is one), with how many of the files

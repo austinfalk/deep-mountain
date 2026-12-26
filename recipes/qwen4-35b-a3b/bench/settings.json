@@ -1,0 +1,174 @@
+{
+  "model": "qwen4",
+  "port": 8002,
+  "bin": "~/.mlx-serve/builds/main-513700ca-b0154b3f/mlx-serve",
+  "pack": "~/.mlx-serve/models/Qwen4-35B-A3B-8bit",
+  "src": "~/.mlx-serve/builds/qwen4-src",
+  "reference": "~/.mlx-serve/reference/Qwen--Qwen4-35B-A3B@c93e56b8",
+  "reference_stream": true,
+  "python": {
+    "mlxlm": "~/.mlx-serve/builds/venv-qwen4-convert/bin/python",
+    "tokenizer": "~/.mlx-serve/builds/venv-qwen4-bench/bin/python",
+    "mlx": "~/.mlx-serve/builds/venv-qwen4-convert/bin/python"
+  },
+  "panel": {
+    "name": "qwen4-1",
+    "efforts": {
+      "greedy": "none",
+      "t1": "none",
+      "edit": "none",
+      "think": "low",
+      "thinkdef": null,
+      "conc": "none",
+      "prefill": null,
+      "follow": "none",
+      "depth": "none"
+    },
+    "legacy": {
+      "name": "qwen4-1",
+      "panel_effort": {
+        "greedy": "none",
+        "t1": "none",
+        "edit": "none",
+        "think": "low",
+        "thinkdef": null,
+        "conc": "none",
+        "prefill": null,
+        "follow": "none",
+        "depth": "none"
+      },
+      "efforts": {
+        "greedy": "none",
+        "t1": "none",
+        "edit": "none",
+        "think": "low",
+        "thinkdef": null,
+        "conc": "none",
+        "prefill": null,
+        "follow": "none",
+        "depth": "none"
+      }
+    },
+    "edits": {
+      "commit": "5c73812be0531615acb3440dafec2c2b264ce83b",
+      "files": [
+        [
+          "scripts/lib.sh",
+          "stop_job",
+          "halt_job"
+        ],
+        [
+          "scripts/fetch.sh",
+          "size_of",
+          "file_size"
+        ],
+        [
+          "scripts/check-public.sh",
+          "search",
+          "scan"
+        ]
+      ]
+    },
+    "corpus": {
+      "gate": {
+        "from": "src",
+        "commit": "c05df81c58d671a718e067b63ebba7e2d2f86f6d",
+        "files": [
+          "README.md",
+          "docs/cli.md",
+          "docs/models.md",
+          "docs/performance.md",
+          "docs/known-issues.md",
+          "docs/faq.md",
+          "docs/integrations.md",
+          "docs/building.md",
+          "scripts/build-mlx.sh",
+          "scripts/fetch-llama.sh",
+          "scripts/fetch-zig.sh"
+        ]
+      },
+      "grow": {
+        "commit": "c05df81c58d671a718e067b63ebba7e2d2f86f6d"
+      },
+      "kld": {
+        "commit": "c05df81c58d671a718e067b63ebba7e2d2f86f6d",
+        "patches": null
+      }
+    }
+  },
+  "efforts": [
+    "none",
+    "low",
+    "high",
+    "xhigh"
+  ],
+  "gates": {
+    "bounds_provisional": true,
+    "graded": [
+      "none",
+      "low"
+    ],
+    "followtools": "high",
+    "needle": {
+      "effort": "none",
+      "reply": 1024,
+      "tokens_per_target": 0.957
+    }
+  },
+  "drafter": "mtp",
+  "kv_theory": {
+    "bf16": 21120,
+    "kv8": 11520
+  },
+  "text_bar": {
+    "greedy": [
+      0.7,
+      0.3
+    ],
+    "t1": [
+      1.25,
+      0.3
+    ],
+    "edit": [
+      2.85,
+      1.2
+    ],
+    "think": [
+      1.1,
+      0.3
+    ],
+    "thinkdef": [
+      1.6,
+      0.6
+    ]
+  },
+  "text_bar_one": {
+    "greedy": [
+      0.75,
+      0.35
+    ],
+    "t1": [
+      1.6,
+      0.5
+    ],
+    "edit": [
+      5.25,
+      1.5
+    ],
+    "think": [
+      1.5,
+      0.3
+    ],
+    "thinkdef": [
+      2.3,
+      0.75
+    ]
+  },
+  "judge_qualified": [
+    "medium",
+    "40fcea9577d22b26d1302be8b911736d1937e8efcc7e9833094f6ed396098a8c"
+  ],
+  "watch": {
+    "match": "qwen4|mtp|m1|sampl|fix"
+  }
+}

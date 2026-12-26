@@ -1,10 +1,10 @@
 #!/bin/sh
 # Once, in each model repo checkout that holds results of its own: move its
-# bench/out to the results home (python3 deep-mountain/bench/bench.py where)
+# bench/out to the results home (python3 ../../bench/bench.py where)
 # and leave a link in its place, so every bench/out/... path still reads the
 # same files.
 #
-#   sh deep-mountain/bench/migrate-out.sh
+#   sh ../../bench/migrate-out.sh
 #
 # Run it from the model repo's top level. It refuses while a window or another
 # GPU job holds the lock (a window writes to bench/out), and when the results
@@ -31,7 +31,7 @@ out=$(python3 "$H/bench.py" where 2>/dev/null) || {
 }
 old=$HOME/.mlx-serve/bench/$(basename "$out")
 if [ -z "${BENCH_OUT:-}" ] && [ -d "$old" ] && [ ! -L "$old" ]; then
-	echo "$old still holds this series' results: run sh deep-mountain/bench/migrate-home.sh first"
+	echo "$old still holds this series' results: run sh ../../bench/migrate-home.sh first"
 	exit 1
 fi
 [ ! -L "$out" ] || {
