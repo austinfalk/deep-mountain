@@ -85,7 +85,7 @@
       "properties": {
         "args": {
           "type": "object",
-          "propertyNames": {"pattern": "^--[a-z0-9][a-z0-9-]*$", "not": {"pattern": "^--(model|model-dir|host|port|api-key(-[a-z-]+)?)$"}},
+          "propertyNames": {"pattern": "^--[a-z0-9][a-z0-9-]*$", "not": {"pattern": "^--(model|model-dir|host|port|reserved-fds|api-key(-[a-z-]+)?)$"}},
           "additionalProperties": {"type": ["string", "null"], "description": "null for a flag that takes no value"}
         },
         "env": {

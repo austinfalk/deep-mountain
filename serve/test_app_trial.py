@@ -1,0 +1,295 @@
+"""Offline checks for the signed trial. All processes, HTTP and signing checks are synthetic."""
+
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import stat
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import app_plan
+import app_trial as trial
+from app_worker import Refused
+
+
+DEFAULT = "qwen4-35b-a3b-spellbreaker"
+OTHER = "inkling-2-mini"
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.use = stack.enter_context
+        self.home = Path(self.use(tempfile.TemporaryDirectory())).resolve()
+        self.use(patch.dict(os.environ, HOME=str(self.home)))
+        self.app = self.home / "Candidate.app"
+        self.app.mkdir()
+
+
+class Launch(Fixture):
+    def test_checked_catalog_and_sandbox_command(self):
+        plan = app_plan.plan()
+        self.assertEqual(plan["default"], DEFAULT)
+        self.assertEqual(next(iter(plan["models"])), DEFAULT)
+        served = self.app / "Contents/Resources/Assets/served"
+        settings = app_plan.settings(self.app, plan)
+        self.assertEqual(settings[str(served / DEFAULT)], {})
+        self.assertIn("max_ops_per_buffer", settings[str(served / OTHER)])
+        for catalog in (True, False):
+            args = app_plan.render(self.app, plan, 52345, 4, 5, 6, catalog_only=catalog)
+            self.assertEqual(args[0], str(self.app / "Contents/MacOS" / trial.app_bundle.ENGINE))
+            expected = {"--model-dir": str(served), "--host": trial.service.HOST, "--port": "52345",
+                        "--reserved-fds": "4,5", "--api-key-file": "/dev/fd/6", "--log-file": "off"}
+            if catalog:
+                self.assertNotIn("--model", args)
+            else:
+                expected["--model"] = str(served / DEFAULT)
+            for flag, value in expected.items():
+                self.assertEqual(args.count(flag), 1)
+                self.assertEqual(args[args.index(flag) + 1], value)
+            for flag in ("--no-plugins", "--api-key-strict", "--serve"):
+                self.assertEqual(args.count(flag), 1)
+            self.assertFalse({"--api-key", "--api-key-env"}.intersection(args))
+
+    def test_subset_requires_default_and_unique_known_models(self):
+        self.assertEqual(list(app_plan.plan([OTHER, DEFAULT])["models"]), [DEFAULT, OTHER])
+        for selection in ([OTHER], [DEFAULT, DEFAULT], [DEFAULT, "unknown"]):
+            with self.subTest(selection=selection), self.assertRaises(ValueError):
+                app_plan.plan(selection)
+
+    def test_rejects_override_flags_and_descriptor_confusion(self):
+        plan = app_plan.plan()
+        for flag, value in (("--api-key", "fixture"), ("--reserved-fds", "8,9"), ("--host", "other"),
+                            ("--prefill-chunk", "--api-key-env"), ("--plugins", None)):
+            changed = dict(plan, args={**plan["args"], flag: value})
+            with self.subTest(flag=flag), self.assertRaises(trial.service.Problems):
+                app_plan.render(self.app, changed, 52345, 4, 5, 6)
+        for args in ((trial.service.PORT, 4, 5, 6), (52345, 4, 5, 5), (52345, 2, 4, 5)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                app_plan.render(self.app, plan, *args)
+
+
+class Admission(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.assets = self.home / "assets.json"
+        self.assets.write_text("{}")
+        self.receipt = self.home / "receipt.json"
+        self.record = {"plan": {"default": DEFAULT, "ctx": 1}, "code": {"engine": "reviewed"}}
+        self.review = self.use(patch.object(app_plan, "receipt", return_value=self.record))
+        self.run_trial = self.use(patch.object(trial, "run"))
+        self.use(patch.object(sys, "platform", "darwin"))
+        self.use(patch.object(os, "geteuid", return_value=501))
+        self.use(patch.object(os, "umask"))
+
+    def invoke(self, *flags):
+        args = ["app_trial.py", str(self.app), "--assets", str(self.assets), "--identity", "fixture",
+                "--team", "fixture", "--model", DEFAULT, *flags]
+        with patch.object(sys, "argv", args), redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+            trial.main()
+            return output.getvalue()
+
+    def test_inspection_does_not_run_the_worker(self):
+        self.assertEqual(json.loads(self.invoke("--inspect")), self.record)
+        self.run_trial.assert_not_called()
+        self.review.assert_called_once_with(self.app, "fixture", "fixture", {}, [DEFAULT])
+
+    def test_requires_one_mode_and_review_for_execution(self):
+        for args in ((), ("--inspect", "--catalog"), ("--inspect", "--receipt", str(self.receipt)),
+                     ("--catalog",), ("--smoke",)):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                self.invoke(*args)
+        for stop in (patch.object(os, "geteuid", return_value=0), patch.object(sys, "platform", "linux")):
+            with stop, self.assertRaises(SystemExit):
+                self.invoke("--inspect")
+        self.review.assert_not_called()
+        self.run_trial.assert_not_called()
+
+    def test_compares_the_entire_receipt_before_execution(self):
+        for changed in (dict(self.record, code={}), dict(self.record, plan={"default": DEFAULT, "ctx": True})):
+            self.receipt.write_text(json.dumps(changed))
+            with self.assertRaises(Refused):
+                self.invoke("--smoke", "--receipt", str(self.receipt))
+        self.run_trial.assert_not_called()
+        self.receipt.write_text(json.dumps(self.record, indent=2))
+        for mode in ("--catalog", "--smoke"):
+            self.invoke(mode, "--receipt", str(self.receipt))
+            self.run_trial.assert_called_with(self.app, self.record["plan"], mode == "--catalog")
+
+
+class Isolation(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.data = self.home / "Library/Containers" / trial.app_bundle.APP_ID / "Data"
+        self.data.mkdir(parents=True)
+        self.settings = self.data / ".mlx-serve/model-settings.json"
+        self.normal = self.home / ".mlx-serve/model-settings.json"
+        self.normal.parent.mkdir(mode=0o700)
+        self.normal.write_text("unchanged")
+
+    def test_initialization_requires_matching_container_metadata(self):
+        metadata = self.data.parent / ".com.apple.containermanagerd.metadata.plist"
+        with patch.object(trial.app_worker, "unprivileged"), patch.object(trial.subprocess, "run") as launch:
+            launch.return_value.stdout = b"mlx-serve fixture"
+            with self.assertRaisesRegex(Refused, "engine version"):
+                trial.initialize(self.app)
+            launch.return_value.stdout = b"mlx-serve " + trial.app_build.VERSION.encode("ascii")
+            metadata.write_bytes(plistlib.dumps({"MCMMetadataIdentifier": "other"}))
+            with self.assertRaises(Refused):
+                trial.initialize(self.app)
+            metadata.write_bytes(plistlib.dumps({"MCMMetadataIdentifier": trial.app_bundle.APP_ID}))
+            self.assertEqual(trial.initialize(self.app), self.data)
+            self.assertEqual(launch.call_args.args[0], [self.app / "Contents/MacOS" / trial.app_bundle.ENGINE,
+                                                       "--version"])
+
+    def test_private_settings_removed_on_failure(self):
+        expected = app_plan.settings(self.app, app_plan.plan())
+        with self.assertRaisesRegex(RuntimeError, "interrupted"), trial.model_settings(self.data, expected) as check:
+            check()
+            self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
+            self.assertEqual(json.loads(self.settings.read_bytes()), expected)
+            raise RuntimeError("interrupted")
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(self.normal.read_text(), "unchanged")
+
+    def test_preserves_preexisting_and_replaced_settings(self):
+        self.settings.parent.mkdir(mode=0o700)
+        self.settings.write_text("unrecognized")
+        with self.assertRaises((Refused, FileExistsError)), trial.model_settings(self.data, {}):
+            self.fail("overwrote existing settings")
+        self.assertEqual(self.settings.read_text(), "unrecognized")
+        self.settings.rename(self.data / "old")
+        with self.assertRaises(Refused), trial.model_settings(self.data, {}) as check:
+            self.settings.rename(self.data / "moved")
+            self.settings.write_text("replacement")
+            with self.assertRaises(Refused):
+                check()
+        self.assertEqual(self.settings.read_text(), "replacement")
+
+    def test_refuses_settings_redirected_to_login_home(self):
+        self.settings.parent.symlink_to(self.normal.parent)
+        with self.assertRaises(Refused), trial.model_settings(self.data, {}):
+            self.fail("used login settings")
+        self.assertEqual(self.normal.read_text(), "unchanged")
+
+    def test_window_refuses_running_engine_or_competing_controller(self):
+        lock = trial.service.paths(self.home)["lock"]
+        with patch.object(trial.subprocess, "run") as lookup, patch.object(trial.service, "login_generation") as owner:
+            for status, generation in ((0, "legacy"), (2, "legacy"), (1, "other")):
+                lookup.return_value = Mock(returncode=status, stdout=b"", stderr=b"")
+                owner.return_value = generation
+                with self.assertRaises(Refused), trial.window():
+                    self.fail("entered a contested window")
+                self.assertFalse(lock.exists())
+            owner.return_value = "legacy"
+            with trial.window() as owns:
+                owns()
+                self.assertTrue(lock.is_dir())
+            self.assertFalse(lock.exists())
+            with self.assertRaises(Refused), trial.window() as owns:
+                lock.rename(self.home / "original")
+                lock.mkdir()
+                with self.assertRaises(Refused):
+                    owns()
+            self.assertTrue(lock.is_dir())
+
+
+class Readiness(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.plan = app_plan.plan([DEFAULT, OTHER])
+        self.client = self.use(patch.object(trial.http.client, "HTTPConnection")).return_value
+        self.check = Mock(return_value=None)
+        self.requests = []
+        self.now = 0
+        self.client.request.side_effect = self.record
+        self.rows = {"data": [{"id": name, "loaded": name == DEFAULT, "context_length": self.plan["ctx"]}
+                              for name in self.plan["models"]]}
+        self.chat = {"model": DEFAULT, "choices": [{"finish_reason": "stop", "message": {"content": "6"}}]}
+
+    def record(self, method, path, body, headers):
+        self.assertFalse(self.client.auto_open)
+        self.requests.append((self.now, method, path, headers.get("Authorization"), json.loads(body) if body else None))
+
+    def replies(self, *responses):
+        def reply(value):
+            response = Mock(status=value if isinstance(value, int) else 200)
+            response.read.return_value = json.dumps(value).encode()
+            return response
+
+        self.client.getresponse.side_effect = [reply(value) for value in responses]
+
+    def rehearse(self, catalog_only=False):
+        listener = Mock()
+        listener.getsockname.return_value = (trial.service.HOST, 52345)
+        session = (Mock(), "fixture", self.check)
+        clock = Mock()
+        clock.monotonic.side_effect = lambda: self.now
+        clock.sleep.side_effect = lambda seconds: setattr(self, "now", self.now + seconds)
+        with patch.object(trial, "window", return_value=nullcontext(Mock())), \
+                patch.object(trial.subprocess, "run"), patch.object(trial.app_worker, "Inspector"), \
+                patch.object(trial, "initialize", return_value=self.home), \
+                patch.object(trial, "model_settings", return_value=nullcontext(Mock())), \
+                patch.object(trial.app_worker, "reservation", return_value=nullcontext(listener)), \
+                patch.object(trial.app_worker, "trial", return_value=nullcontext(session)), \
+                patch.object(trial, "time", clock):
+            trial.run(self.app, self.plan, catalog_only)
+
+    def test_no_credential_before_connected_worker_check(self):
+        def reject():
+            self.client.connect.assert_called_once()
+            raise Refused("changed")
+
+        with self.assertRaises(Refused):
+            trial.request(52345, reject, "/v1/models", 200, "fixture")
+        self.client.request.assert_not_called()
+        self.client.close.assert_called_once()
+
+    def test_authentication_default_chat_and_second_catalog_after_renewal(self):
+        self.replies(401, 401, self.rows, {"status": "ok"}, self.chat, self.rows, {"status": "ok"})
+        self.rehearse()
+        models = ("GET", "/v1/models")
+        self.assertEqual([req[1:4] for req in self.requests],
+                         [(*models, None), (*models, "Bearer wrong"), (*models, "Bearer fixture"),
+                          ("GET", "/health", None), ("POST", "/v1/chat/completions", "Bearer fixture"),
+                          (*models, "Bearer fixture"), ("GET", "/health", None)])
+        self.assertEqual(self.requests[4][4]["model"], DEFAULT)
+        self.assertGreater(self.requests[5][0], trial.app_lease.LIFETIME)
+        self.assertEqual(self.client.close.call_count, len(self.requests))
+        self.assertGreaterEqual(self.check.call_count, 2 * len(self.requests))
+
+    def test_catalog_only_never_generates_and_refuses_a_later_load(self):
+        unloaded = {"data": [dict(row, loaded=False) for row in self.rows["data"]]}
+        self.replies(401, 401, unloaded, self.rows)
+        with self.assertRaises(Refused):
+            self.rehearse(catalog_only=True)
+        self.assertEqual([req[2] for req in self.requests], ["/v1/models"] * 4)
+        self.assertEqual(self.requests[-1][3], "Bearer fixture")
+
+    def test_rejects_wrong_default_after_renewal(self):
+        changed = {"data": list(reversed(self.rows["data"]))}
+        self.replies(401, 401, self.rows, {"status": "ok"}, self.chat, changed)
+        with self.assertRaises(Refused):
+            self.rehearse()
+        self.assertGreater(self.requests[-1][0], trial.app_lease.LIFETIME)
+
+    def test_refuses_open_access_wrong_context_or_wrong_answer(self):
+        wrong = {"data": [dict(row, context_length=1) for row in self.rows["data"]]}
+        incorrect = {"model": DEFAULT, "choices": [{"finish_reason": "stop", "message": {"content": "7"}}]}
+        for responses in ((200,), (401, 200), (401, 401, wrong),
+                          (401, 401, self.rows, {"status": "ok"}, incorrect),
+                          (401, 401, self.rows, {"status": "loading"}),
+                          (401, 401, self.rows, {"status": "ok"}, dict(self.chat, model=OTHER))):
+            self.replies(*responses)
+            with self.assertRaises(Refused):
+                trial.probe(52345, self.check, "fixture", self.plan, False)
+
+
+if __name__ == "__main__":
+    unittest.main()

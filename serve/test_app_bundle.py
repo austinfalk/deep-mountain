@@ -64,6 +64,13 @@ class Packaging(unittest.TestCase):
                 bundle.prepare(self.build, self.sums, None, self.fingerprint, self.team)
             assemble.assert_not_called()
 
+    def test_model_options_require_reviewed_assets(self):
+        with patch.object(bundle, "assemble") as assemble:
+            for kwargs in ({"home": self.root}, {"models": ["trial"]}):
+                with self.assertRaises(ValueError):
+                    bundle.prepare(self.build, self.sums, **kwargs)
+            assemble.assert_not_called()
+
     def test_destination_must_be_new_and_separate_from_source(self):
         self.dest.mkdir()
         for out in (self.dest, self.build / "Unsafe.app", self.root / "wrong"):
@@ -108,6 +115,7 @@ class Packaging(unittest.TestCase):
             return tool.call_args_list
 
         calls = sign(meta, bundle.RIGHTS)
+        self.assertTrue(all(c.kwargs["timeout"] > 120 for c in calls))
         self.assertNotIn("--deep", calls[0].args)
         self.assertIn("--deep", calls[1].args)
         self.assertIn(self.fingerprint, calls[1].args[-2])

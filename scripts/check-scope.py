@@ -27,7 +27,7 @@ def measured(base, head):
     recipes = sorted(p for p in existing if p.endswith("/recipe.json") and len(p.split("/")) == 3)
     if not recipes:  # initial import
         return []
-    bad = [p for p in changes if p.startswith("patches/")]
+    bad = [p for p in changes if p.startswith(("patches/", "serve/patches/"))]
     for path in recipes:
         folder = path.rsplit("/", 1)[0]
         bad += [p for p in changes if p.startswith((folder + "/bench/configs/", folder + "/bench/frozen/"))]

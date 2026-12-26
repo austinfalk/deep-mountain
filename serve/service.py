@@ -42,9 +42,9 @@ KEY_ENV = "MLX_SERVE_API_KEY"  # the key reaches mlx-serve in this variable, rea
 CLIENT_KEY = "~/.config/llm-server/api-key"  # where a client keeps the key
 OUTPUT_TOKENS = 32768  # a client's output limit; it counts thinking
 HEALTH_EVERY_S = 60
-# Flags serve/ sets itself: a recipe never holds the first eight (schema/recipe.v1.json), and launchd keeps the log.
+# The launcher owns the model, endpoints and credentials. Only a controller can supply socket descriptors.
 OWNED = ("--model", "--model-dir", "--host", "--port", "--api-key", "--api-key-env", "--api-key-file",
-         "--api-key-strict", "--log-file")
+         "--api-key-strict", "--reserved-fds", "--log-file")
 # A recipe's environment that mlx-serve can take per model, from model-settings.json (Inkling repo's
 # patches/per-model-buffer-limits.patch), and the setting each becomes.
 PER_MODEL = {"MLX_MAX_OPS_PER_BUFFER": "max_ops_per_buffer", "MLX_MAX_MB_PER_BUFFER": "max_mb_per_buffer"}

@@ -29,7 +29,7 @@ code -E -e '(cat|head|tail|less|more)[[:space:]]([^|>]*[[:space:]])?"?\$\{?HF_TO
 code -E -e '(^|[;&|({!]|\$\(|(then|do|else|if|until|while)[[:space:]])[[:space:]]*(/bin/)?launchctl[[:space:]]+(bootout|bootstrap)' -- 'recipes/*/scripts/*.sh' \
 	| while IFS= read -r l; do fail "$l: the server's LaunchAgent is serve's: run its install.sh"; done
 
-if git ls-files -s -- recipes patches | grep -Eq '^(120000|160000) '; then
+if git ls-files -s -- recipes patches serve/patches | grep -Eq '^(120000|160000) '; then
 	fail 'recipes and patches must contain regular files only'
 fi
 if [ $# -gt 0 ]; then
