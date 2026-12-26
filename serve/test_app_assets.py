@@ -75,6 +75,14 @@ class Assets(unittest.TestCase):
             self.replace(app_assets, "_clonefile", shutil.copyfile)
         self.review = self.manifest()
 
+        files = {k: v for k, v in self.review["sha256"].items() if not k.startswith("builds/")}
+        pins = app_assets.pack_digests(files, self.review["links"])
+        catalog = json.loads(service.SERVE_JSON.read_bytes())
+        catalog["app_default"] = "variant"
+        for name, digest in pins.items():
+            catalog["models"][name]["app_sha256"] = digest
+        service.SERVE_JSON.write_text(json.dumps(catalog))
+
     def unlock(self):
         for folder, _, _ in os.walk(self.home):
             os.chmod(folder, 0o700)
@@ -136,6 +144,42 @@ class Assets(unittest.TestCase):
             files["models/plain/config.json"] = config
             package()
         self.assertEqual((dest / "Contents/Resources/Assets/served/base/model.safetensors").read_text(), "org/pack")
+
+    def test_selection_without_app_default_refused_before_copy_or_signing(self):
+        with patch.object(app_bundle, "assemble") as assemble, patch.object(app_bundle, "tool") as tool:
+            for ids in (["base"], ["variant", "variant"], ["variant", "unknown"]):
+                with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, "select the default"):
+                    app_bundle.prepare(self.root, {}, assets=self.review, home=self.home, models=ids)
+            assemble.assert_not_called()
+            tool.assert_not_called()
+
+    def test_rehashed_variant_still_needs_the_recorded_pack_digest(self):
+        self.shard.write_text("changed")
+        for subset in ((), ("variant",)):
+            review = self.manifest(subset)
+            with self.subTest(subset=subset), self.assertRaisesRegex(ValueError, "pack digest"):
+                app_assets.selection(self.home, review, subset)
+        review = self.manifest()
+        self.assertEqual(app_assets.selection(self.home, review, ["plain"])[0]["models"], ["plain"])
+        with self.assertRaisesRegex(ValueError, "pack digest"):
+            app_assets.selection(self.home, review, ["variant"])
+
+    def test_pack_hash_binds_metadata_links_and_shared_drafter(self):
+        files = {k: v for k, v in self.review["sha256"].items() if not k.startswith("builds/")}
+        links = self.review["links"]
+        pins = app_assets.pack_digests(files, links)
+        self.assertEqual(pins, app_assets.pack_digests(dict(reversed(list(files.items()))), links))
+        for name, changed_routes in (("models/variant/config.json", {"variant"}),
+                                     ("drafters/shared/config.json", {"base", "variant"})):
+            changed = app_assets.pack_digests({**files, name: "a" * 64}, links)
+            self.assertEqual({k for k in pins if pins[k] != changed[k]}, changed_routes)
+        swapped = dict(links)
+        a, b = "served/variant", "served/base"
+        swapped[a], swapped[b] = swapped[b], swapped[a]
+        changed = app_assets.pack_digests(files, swapped)
+        self.assertEqual({k for k in pins if pins[k] != changed[k]}, {"base", "variant"})
+        with self.assertRaises(ValueError):
+            app_assets.pack_digests({**files, "models/unserved/config.json": "0" * 64}, links)
 
     def test_all_routes_shared_drafter_and_nested_pack(self):
         files, links = self.stage()

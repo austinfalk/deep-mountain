@@ -139,6 +139,8 @@ def prepare(build, sums, output=None, identity=None, team=None, *, assets=None, 
         raise ValueError("use a physical build directory without sudo")
     if assets is None and (models or home is not None):
         raise ValueError("model selection and source home require a reviewed asset manifest")
+    if assets is not None:
+        app_assets.selected_ids(json.loads(service.SERVE_JSON.read_bytes()), models)
     home = home or Path.home()
     if output is None:
         if identity is not None or team is not None:

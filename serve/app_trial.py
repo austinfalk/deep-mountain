@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import app_build
@@ -27,6 +28,13 @@ def require(value, message):
         raise app_worker.Refused(message)
 
 
+def require_idle():
+    """A lock alone does not establish that the previous service has exited."""
+    status = subprocess.run(["/usr/bin/pgrep", "-x", app_bundle.ENGINE], capture_output=True, timeout=5)
+    require(status.returncode == 1 and not status.stdout and not status.stderr, "stop other engines first")
+    require(service.login_generation() == "legacy", "an independent controller owns the service")
+
+
 @contextmanager
 def window():
     """Take the same exclusive directory as benchmarks. Never stop a running server."""
@@ -38,9 +46,7 @@ def window():
         require(os.path.samestat(original, lock.lstat()), "trial lock changed")
 
     try:
-        status = subprocess.run(["/usr/bin/pgrep", "-x", app_bundle.ENGINE], capture_output=True, timeout=5)
-        require(status.returncode == 1 and not status.stdout and not status.stderr, "stop other engines first")
-        require(service.login_generation() == "legacy", "an independent controller owns the service")
+        require_idle()
         yield owns
     finally:
         owns()
@@ -98,7 +104,7 @@ def model_settings(home, expected):
         path.unlink()
 
 
-def request(port, check, path, status, token=None, body=None):
+def request(port, check, path, status, token=None, body=None, *, api_key_header=False):
     """No redirects or reconnects. Check worker identity on this connection before authentication."""
     client = http.client.HTTPConnection(service.HOST, port, timeout=120)
     try:
@@ -106,7 +112,9 @@ def request(port, check, path, status, token=None, body=None):
         client.auto_open = False
         check()
         headers = {"Content-Type": "application/json"}
-        if token:
+        if api_key_header:
+            headers["X-Api-Key"] = token
+        elif token:
             headers["Authorization"] = "Bearer " + token
         client.request("POST" if body else "GET", path, json.dumps(body) if body else None, headers)
         response = client.getresponse()
@@ -124,7 +132,7 @@ def catalog(port, check, token, plan, catalog_only):
     rows = request(port, check, "/v1/models", 200, token)["data"]
     require(sorted(row["id"] for row in rows) == sorted(plan["models"]), "unexpected catalog")
     if catalog_only:
-        require(not any(row.get("loaded") for row in rows), "unexpected model load")
+        require(all(row.get("loaded") is False for row in rows), "expected an explicitly unloaded catalog")
         return
     require(rows[0]["id"] == plan["default"] and rows[0].get("loaded") is True
             and all(row["context_length"] == plan["ctx"] for row in rows), "wrong active model or context")
@@ -137,12 +145,60 @@ def probe(port, check, token, plan, catalog_only):
     catalog(port, check, token, plan, catalog_only)
     if catalog_only:
         return
+    request(port, check, "/metrics", 401)
+    for invalid in ("", "wrong"):
+        request(port, check, "/v1/models", 401, invalid, api_key_header=True)
+    rows = request(port, check, "/v1/models", 200, token, api_key_header=True)["data"]
+    require(sorted(row["id"] for row in rows) == sorted(plan["models"]), "alternate header catalog differs")
     body = {"model": plan["default"], "messages": [{"role": "user", "content": "What is 3+3? Digits only."}],
             "temperature": 0, "max_tokens": 16, "reasoning_effort": "none"}
+    for invalid in (None, "wrong"):
+        request(port, check, "/v1/chat/completions", 401, invalid, body)
     response = request(port, check, "/v1/chat/completions", 200, token, body)
     answer, = response["choices"]
     require(response["model"] == plan["default"] and answer["finish_reason"] == "stop"
             and answer["message"]["content"].strip() == "6", "default-model smoke failed")
+
+
+def catalog_recovery(listener, inspector, plan, start, authorize):
+    """Withdraw at renewal and require a new credential on the same reserved socket."""
+    port = listener.getsockname()[1]
+    generation = inspector.generation(listener)
+    withdraw = threading.Event()
+    declined = threading.Event()
+
+    def first():
+        require(authorize() is None, "trial authorization lost")
+        if withdraw.is_set():
+            declined.set()
+            raise app_worker.Refused("intentional end of catalog trial")
+
+    retired = None
+    try:
+        with start(first) as (child, token, check):
+            probe(port, check, token, plan, True)
+            # Only the renewal thread calls first() after withdrawal. Wait
+            # inside the context so cleanup cannot cause the observed exit.
+            withdraw.set()
+            require(declined.wait(app_lease.LIFETIME + 1), "no renewal after withdrawal")
+            require(child.wait(timeout=60) == 0, "ungraceful catalog retirement")
+            retired = token
+    except app_lease.LeaseError:
+        # The normal post-yield check now has an expired lease. An earlier
+        # lease failure must never authorize a replacement.
+        if retired is None:
+            raise
+    else:
+        raise app_worker.Refused("retired lease still accepted")
+
+    require(inspector.generation(listener) == generation, "reservation changed between workers")
+    with start(authorize) as (_, token, check):
+        require(token != retired, "repeated disposable credential")
+        request(port, check, "/v1/models", 401, retired)
+        opened = time.monotonic()
+        probe(port, check, token, plan, True)
+        time.sleep(max(0, opened + app_lease.LIFETIME + 1 - time.monotonic()))
+        catalog(port, check, token, plan, True)
 
 
 def run(app, plan, catalog_only):
@@ -159,14 +215,24 @@ def run(app, plan, catalog_only):
                 check_settings()
 
             render = partial(app_plan.render, app, plan, catalog_only=catalog_only)
-            with app_worker.trial(listener, inspector, render, home, subprocess.DEVNULL, authorize) as session:
+
+            def start(permission):
+                # Initialization can take minutes. Recheck before both the
+                # initial and replacement workers, never during renewal.
+                owns()
+                require_idle()
+                return app_worker.trial(listener, inspector, render, home, subprocess.DEVNULL, permission)
+
+            if catalog_only:
+                return catalog_recovery(listener, inspector, plan, start, authorize)
+            with start(authorize) as session:
                 _, token, check = session
                 port = listener.getsockname()[1]
                 opened = time.monotonic()
-                probe(port, check, token, plan, catalog_only)
+                probe(port, check, token, plan, False)
                 # Verify a second authenticated response beyond the first grant.
                 time.sleep(max(0, opened + app_lease.LIFETIME + 1 - time.monotonic()))
-                catalog(port, check, token, plan, catalog_only)
+                catalog(port, check, token, plan, False)
 
 
 def main():

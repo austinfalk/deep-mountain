@@ -374,6 +374,10 @@ withdraw its route before running a worker.
 
 ## Prepare a restricted trial
 
+This earlier system job uses `sandbox-exec`. The
+[signed app](app-sandbox.md#protected-copy-checks) has a separate
+controller and runs the worker under Apple App Sandbox.
+
 This opt-in path prepares a temporary system job for **one model** by default.
 An explicit second mode prepares **the full installed selection** for testing
 model switches. Both modes use one engine, one gate and one trial port. The
@@ -561,6 +565,7 @@ only if the model supports disabling reasoning.
 | `args` | Server-wide overrides. Resolve flags here when recipes differ or only some specify a flag. |
 | `default` | Login model loaded at startup, listed first and selected by generated clients |
 | `app_default` | First model for the signed App Sandbox build, required when preparing its plan |
+| `models` → `app_sha256` | Digest of a model's served link and reviewed pack and drafter contents for the signed app |
 | `models` | Each client ID maps to a recipe, pack folder, display name, input types and thinking levels. |
 
 The served directory contains links to the selected packs. An entry for
@@ -576,7 +581,8 @@ loopback. File writes, process execution and Mach IPC remain possible.
 The serving account can replace the profile. Verification checks the
 installed files, running plan and kernel egress policy.
 
-The login job and restricted trial both depend on `sandbox-exec`. Apple
+The login job and the earlier restricted system trial both depend on
+`sandbox-exec`. Apple
 [deprecated this command](https://developer.apple.com/forums/thread/661939).
 The separate [signed trial](app-sandbox.md) uses
 [App Sandbox](https://developer.apple.com/documentation/security/app-sandbox).

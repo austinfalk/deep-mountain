@@ -22,6 +22,7 @@
   },
   "models": {
     "inkling-2-mini": {
+      "app_sha256": "d078f7dc6110fd82c82086d45cda2f0cd61adac2de2e487a2cbfdc0f0d2a846d",
       "pack": "Inkling-2-Mini-8bit",
       "recipe": "inkling-2-mini",
       "settings": {
@@ -30,6 +31,7 @@
       }
     },
     "inkling-2-mini-spellbreaker": {
+      "app_sha256": "5f6c7c38c11050500d5a8ea06f5beefdb1f5b7bcd01265c47a8f232fe196248c",
       "pack": "Inkling-2-Mini-Spellbreaker-8bit",
       "recipe": "inkling-2-mini",
       "settings": {
@@ -38,11 +40,13 @@
       }
     },
     "qwen4-35b-a3b": {
+      "app_sha256": "adecdca48cc96829b80832202af60f7687f36f93027d5ff24062f980424cb794",
       "pack": "Qwen4-35B-A3B-8bit",
       "recipe": "qwen4-35b-a3b",
       "settings": {}
     },
     "qwen4-35b-a3b-spellbreaker": {
+      "app_sha256": "979d0c3e3f37ed1722cf67b60bfb0abb0fc073b98c95e6d328eb32a50b756c75",
       "pack": "Qwen4-35B-A3B-Spellbreaker-8bit",
       "recipe": "qwen4-35b-a3b",
       "settings": {}
@@ -69,5 +73,27 @@
   },
   "recipes_sha256": "095f0e6ed9e19055a0e0fe118ce20aa7d8e7c4f3a6d089930856a10cf92faf0a",
   "schema": "deep-mountain/app-candidate/v1",
-  "serve_sha256": "03270bf476bc7a51ef106f19756eb61b96f2488a2ba0ee40b39cf185f74a73b6"
+  "serve_sha256": "ce6c1bdb6e969f71020fec043589a42799f438d8ada78b99628c952ba8e92fb4",
+  "sources_sha256": {
+    "bench/build.sh": "4c9a85018a53a4955b40f13d2d2344492d9ee72904f54d8197d342a35d74d85a",
+    "bench/lib.sh": "b1d10eedef4aeb91d3a815a65a3cdba1603198b0433f49948c4eb7693c2aa415",
+    "schema/recipe.v1.json": "982aa799db2f78db711e780bc7825bc51957b97fbe3af145a554b3fa6405afa0",
+    "scripts/check-app-candidate.py": "b451d034cf87040424f1210b6e8b950803ad402199d2c487f885a96b51898772",
+    "scripts/check-recipe.py": "73adf1b4ff02d5606c54c73683ab68ac77e933710f81b27e21a452bc3d9e99b6",
+    "serve/app_assets.py": "c95678f35fa981d45adf1179e5bd56ef122931b913c42d2e85ab7cef2f2978e4",
+    "serve/app_background.py": "05813416ea4ba1abf5b86eaca39de6011df3dab1ab7b796d93029c45f33ae004",
+    "serve/app_build.py": "da650fca27dc25c2f84ce674d0b5013fb2a9e81ebe77e304291959a6ce040f81",
+    "serve/app_bundle.py": "3cf88c27a80e5bcb678f00082f7d2dc5605ad18a59b7a542578f37c92f871ede",
+    "serve/app_identity.c": "a1e85ebcc846c410876c5780741b21f93994927b68cbe625e73ee3ca4d6f5e53",
+    "serve/app_lease.py": "ce8bf1286d019b2c3f33753847d0eb1bfab6e844bdde6d2cf718ba92903259ac",
+    "serve/app_plan.py": "8de3c754dc50a862ae6539425cb0699ce611a10bfbaa2f51767cc31c74de8eac",
+    "serve/app_protected.py": "3a219d5459ae9b98a4207c52f5e1af8321275b6b77fac29fe05a1afc8af2a70d",
+    "serve/app_reservation.py": "4c3f770da922eed697d62655493eecf92e9ad1a7295bcde370f8da3a123a18c5",
+    "serve/app_trial.py": "e4493e0dcdd7ca3e70da7f49f9c4da913dd71802add83527b7792da1ac7fd6d7",
+    "serve/app_worker.py": "4982e61270d15e18a73899bb047ee50c0cc456be35d2a8fed2ed5a3c9f6f4787",
+    "serve/asset_copy.py": "09be8db686eea81dc5c7a92c8be666c34299604fac3e735474ab7b247342fa63",
+    "serve/layout.py": "dd2a92b9ea6af2ddad7a3d26dc1d9882ca4b9d9dd7bda04484ada316938d21ac",
+    "serve/ownership.py": "26407fc9624e32c30e5c35eb5bc69a77baa59d5d8a861be0780ff71ddbdcfd09",
+    "serve/service.py": "dc092168d426e76542075cd3fe0a321584446944b9bf523b8d8e5e4d8b820656"
+  }
 }

@@ -20,15 +20,8 @@ def plan(models=()):
     errors = service.check_serve(catalog, registry) + checker.check_registry(registry)
     if errors or registry.get("schema") != checker.LOCAL or catalog["env"] != "per-model":
         raise ValueError("expected the local catalog with per-model settings")
-    selected = list(models or catalog["models"])
-    default = catalog.get("app_default")
-    if default is None:
-        raise ValueError("the signed app needs an explicit app_default")
-    if (len(selected) != len(set(selected)) or default not in selected or
-            not set(selected) <= catalog["models"].keys()):
-        raise ValueError("select the default and each optional model at most once")
-
-    ids = [default, *sorted(set(selected) - {default})]
+    ids = app_assets.selected_ids(catalog, models)
+    default = ids[0]
     specs = {i: catalog["models"][i] for i in ids}
     recipes = {}
     for name in sorted({m["recipe"] for m in specs.values()}):

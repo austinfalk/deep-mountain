@@ -122,7 +122,11 @@ def check_serve(serve, registry):
         if not isinstance(m, dict):
             errs.append(f"{where}: must be an object")
             continue
-        errs += [f"{where}: unknown field {k}" for k in sorted(set(m) - {"recipe", "pack", "name", "input", "thinking"})]
+        fields = {"recipe", "pack", "name", "input", "thinking", "app_sha256"}
+        errs += [f"{where}: unknown field {k}" for k in sorted(set(m) - fields)]
+        if "app_sha256" in m and (not isinstance(m["app_sha256"], str)
+                                  or not re.fullmatch("[a-f0-9]{64}", m["app_sha256"])):
+            errs.append(f"{where}: app_sha256 must be a lowercase SHA-256 digest")
         if m.get("recipe") not in recipes:
             errs.append(f"{where}: recipe {m.get('recipe')!r} is not in recipes.json ({', '.join(recipes)})")
         if not isinstance(m.get("pack"), str) or not PACK.match(m["pack"]):

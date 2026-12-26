@@ -1,9 +1,11 @@
 """Clone reviewed model data into a local app and check its signed resource seal."""
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import stat
 import sys
 
@@ -63,6 +65,44 @@ def _tree(root, files, links):
         _check_xattrs(root / path)
 
 
+def selected_ids(catalog, models):
+    """One selection rule for assembly, inspection and startup."""
+    default = catalog.get("app_default")
+    if not isinstance(default, str) or default not in catalog["models"]:
+        raise ValueError("the signed app needs an explicit app_default")
+    selected = list(models or catalog["models"])
+    if (len(selected) != len(set(selected)) or default not in selected or
+            not set(selected) <= catalog["models"].keys()):
+        raise ValueError("select the default and each optional model at most once")
+    if any("app_sha256" not in catalog["models"][i] for i in selected):
+        raise ValueError("the signed app requires a content digest for each selected pack")
+    return [default, *sorted(set(selected) - {default})]
+
+
+def pack_digests(files, links):
+    """Commit to the exact files and links reachable from each served ID, independent of its install path."""
+    asset_copy._layout(files, links)
+    digests, used = {}, set()
+    for alias in sorted(k for k in links if k.startswith("served/")):
+        folder = os.path.normpath(Path(alias).parent / links[alias])
+        folders = {folder}
+        selected = {alias: links[alias]}
+        drafter = folder + "/drafter"
+        if drafter in links:
+            selected[drafter] = links[drafter]
+            folders.add(os.path.normpath(Path(folder) / links[drafter]))
+        hashes = {name: val for name, val in files.items() if str(Path(name).parent) in folders}
+        if any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in hashes.values()):
+            raise ValueError("expected SHA-256 for each file")
+        used.update(hashes)
+        used.update(selected)
+        data = json.dumps({"sha256": hashes, "links": selected}, sort_keys=True, separators=(",", ":"))
+        digests[Path(alias).name] = hashlib.sha256(data.encode()).hexdigest()
+    if not digests or used != files.keys() | links.keys():
+        raise ValueError("unreferenced model files or links")
+    return digests
+
+
 def selection(home, reviewed, models):
     """Require an exact installed inventory. Narrow a full review only by explicit ID."""
     if not isinstance(reviewed, dict):
@@ -70,8 +110,9 @@ def selection(home, reviewed, models):
     subset = models and reviewed.get("models") == list(models)
     inventory = layout.inventory(home, models if subset else ())
     sums = layout.reviewed_hashes(inventory, reviewed)
+    catalog = json.loads(service.SERVE_JSON.read_bytes())["models"]
     if not models:
-        if set(inventory["models"]) != set(json.loads(service.SERVE_JSON.read_bytes())["models"]):
+        if set(inventory["models"]) != set(catalog):
             raise ValueError("full packaging requires every catalog model")
     elif not subset:
         inventory = layout.inventory(home, models)
@@ -79,6 +120,9 @@ def selection(home, reviewed, models):
             if not inventory[field].items() <= reviewed[field].items():
                 raise ValueError("trial assets differ from the reviewed inventory")
     files = {k: sums[k] for k in inventory["sizes"] if k.startswith(("models/", "drafters/"))}
+    expected = {name: catalog[name].get("app_sha256") for name in inventory["models"]}
+    if pack_digests(files, inventory["links"]) != expected:
+        raise ValueError("signed pack digest differs from the catalog")
     return inventory, files, inventory["links"]
 
 

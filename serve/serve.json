@@ -11,6 +11,7 @@
   "app_default": "qwen4-35b-a3b-spellbreaker",
   "models": {
     "qwen4-35b-a3b": {
+      "app_sha256": "adecdca48cc96829b80832202af60f7687f36f93027d5ff24062f980424cb794",
       "recipe": "qwen4-35b-a3b",
       "pack": "Qwen4-35B-A3B-8bit",
       "name": "Qwen4 35B A3B",
@@ -25,6 +26,7 @@
       }
     },
     "qwen4-35b-a3b-spellbreaker": {
+      "app_sha256": "979d0c3e3f37ed1722cf67b60bfb0abb0fc073b98c95e6d328eb32a50b756c75",
       "recipe": "qwen4-35b-a3b",
       "pack": "Qwen4-35B-A3B-Spellbreaker-8bit",
       "name": "Qwen4 35B A3B Spellbreaker",
@@ -39,6 +41,7 @@
       }
     },
     "inkling-2-mini": {
+      "app_sha256": "d078f7dc6110fd82c82086d45cda2f0cd61adac2de2e487a2cbfdc0f0d2a846d",
       "recipe": "inkling-2-mini",
       "pack": "Inkling-2-Mini-8bit",
       "name": "Inkling 2 Mini",
@@ -54,6 +57,7 @@
       }
     },
     "inkling-2-mini-spellbreaker": {
+      "app_sha256": "5f6c7c38c11050500d5a8ea06f5beefdb1f5b7bcd01265c47a8f232fe196248c",
       "recipe": "inkling-2-mini",
       "pack": "Inkling-2-Mini-Spellbreaker-8bit",
       "name": "Inkling 2 Mini Spellbreaker",

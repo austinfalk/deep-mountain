@@ -5,30 +5,65 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "serve"))
+import app_assets
 import app_build
 import app_bundle
 import app_plan
+import app_protected
+import layout
 import service
+
+
+SOURCES = (
+    "bench/build.sh", "bench/lib.sh", "schema/recipe.v1.json", "scripts/check-app-candidate.py",
+    "scripts/check-recipe.py",
+    "serve/app_assets.py", "serve/app_background.py", "serve/app_build.py", "serve/app_bundle.py", "serve/app_identity.c",
+    "serve/app_lease.py", "serve/app_plan.py", "serve/app_protected.py", "serve/app_reservation.py",
+    "serve/app_trial.py", "serve/app_worker.py", "serve/asset_copy.py", "serve/layout.py",
+    "serve/ownership.py", "serve/service.py",
+)
+
+
+def source_digests():
+    """Pin the local build and admission code alongside the upstream engine and patch inputs."""
+    hashes = {}
+    for name in SOURCES:
+        path = service.ROOT / name
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError("candidate source redirected")
+        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
 
 
 def check_clients(plan, catalog):
     """Exercise the normal client renderer on the app selection in memory. No endpoint or key access."""
     clients = {i: {k: catalog[i][k] for k in ("name", "thinking", "input")} for i in plan["models"]}
-    files = service.client_files(dict(plan, clients=clients), "https://example.invalid")
+    endpoint = "https://example.invalid"
+    files = service.client_files(dict(plan, clients=clients), endpoint)
     default = plan["default"]
     pi = json.loads(files["pi-settings.json"])
-    models = json.loads(files["pi-models.json"])["providers"]["tailnet"]["models"]
+    providers = json.loads(files["pi-models.json"])["providers"]
+    pi_provider = providers["tailnet"]
     code = json.loads(files["opencode.json"])
-    if (pi["defaultModel"] != default or pi["defaultProvider"] != "tailnet" or
-            [m["id"] for m in models] != list(plan["models"]) or
-            code["model"] != "tailnet/" + default or
-            list(code["providers"]["tailnet"]["models"]) != list(plan["models"]) or
-            [s for s in files["openai.env"].decode().splitlines() if s.startswith("OPENAI_MODEL=")]
-            != ["OPENAI_MODEL=" + default]):
+    provider = code["providers"]["tailnet"]
+    model = "tailnet/" + default
+    agents = {name: {"model": model} for name in ("title", "summary", "compaction")}
+    env = [s for s in files["openai.env"].decode().splitlines() if s and not s.startswith("#")]
+    if (pi["defaultModel"] != default or pi["defaultProvider"] != "tailnet" or pi["enabledModels"] != ["tailnet/*"]
+            or pi["defaultThinkingLevel"] != "high" or list(providers) != ["tailnet"]
+            or [m["id"] for m in pi_provider["models"]] != list(clients)
+            or code["model"] != model or code["agents"] != agents or list(code["providers"]) != ["tailnet"]
+            or list(provider["models"]) != list(clients)
+            or env != ["OPENAI_BASE_URL=" + endpoint + "/v1", "OPENAI_MODEL=" + default]):
         raise ValueError("client selection differs from the app")
+    if (pi_provider["baseUrl"] != endpoint + "/v1" or provider["settings"]["baseURL"] != endpoint + "/v1"
+            or pi_provider["apiKey"] != "!cat " + service.CLIENT_KEY
+            or provider["settings"]["apiKey"] != "{file:" + service.CLIENT_KEY + "}"):
+        raise ValueError("unexpected client endpoint or key reference")
 
 
 def snapshot():
@@ -62,8 +97,10 @@ def snapshot():
         "schema": "deep-mountain/app-candidate/v1",
         "serve_sha256": hashlib.sha256(serve).hexdigest(),
         "recipes_sha256": hashlib.sha256(registry).hexdigest(),
+        "sources_sha256": source_digests(),
         "default": plan["default"],
-        "models": {name: {"recipe": m["recipe"], "pack": m["pack"], "settings": plan["models"][name]["settings"]}
+        "models": {name: {"recipe": m["recipe"], "pack": m["pack"], "app_sha256": m["app_sha256"],
+                          "settings": plan["models"][name]["settings"]}
                    for name, m in catalog.items()},
         "args": plan["args"],
         "recipes": pins,
@@ -77,13 +114,67 @@ def render(inputs):
     return json.dumps(inputs, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
 
+def read_private(path):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate field")
+        return result
+
+    if path.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError("oversized local record")
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def reviewed_digests(manifest):
+    """Compute proposed content pins for review, never edit the catalog or imply trust."""
+    inventory = layout.inventory(Path.home())
+    sums = layout.reviewed_hashes(inventory, manifest)
+    if set(inventory["models"]) != json.loads(service.SERVE_JSON.read_bytes())["models"].keys():
+        raise ValueError("review the full installed selection")
+    files = {k: v for k, v in sums.items() if k.startswith(("models/", "drafters/"))}
+    return app_assets.pack_digests(files, inventory["links"])
+
+
+def binding(candidate, build, receipt):
+    """Correlate operator-reviewed records. Only a fresh inspection can establish what was signed."""
+    if (not isinstance(build, dict) or set(build) != set(layout.BUILD_FILES) or
+            any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in build.values())):
+        raise ValueError("invalid build inventory")
+    plan = app_plan.plan()
+    if (set(receipt) != {"schema", "inputs", "plan", "code", "sha256", "links"} or
+            render(receipt["plan"]) != render(plan) or list(receipt["plan"]["models"]) != list(plan["models"])):
+        raise ValueError("unexpected launch plan")
+    app_protected.inventory(receipt)
+    pins = app_assets.pack_digests(receipt["sha256"], receipt["links"])
+    if pins != {k: v["app_sha256"] for k, v in candidate["models"].items()}:
+        raise ValueError("unexpected signed assets")
+    for name in ("LICENSE", "LICENSE-APACHE-2.0", "NOTICE", "lib/mlx.metallib"):
+        if receipt["code"]["Contents/Resources/" + Path(name).name] != build[name]:
+            raise ValueError("changed resource")
+    # Mach-O load commands and signatures change in assembly. Bind both records
+    # without claiming that the signed bytes equal the unsigned build.
+    return hashlib.sha256(render([candidate, build, receipt]).encode()).hexdigest()
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--print", action="store_true", dest="generate", help="write canonical JSON to stdout")
+    mode.add_argument("--pack-digests", type=Path, metavar="ASSETS",
+                      help="derive proposed per-model digests from a reviewed full inventory on the serving Mac")
     mode.add_argument("manifest", type=Path, nargs="?", help="candidate JSON to verify")
+    cli.add_argument("--bind", nargs=2, type=Path, metavar=("BUILD", "RECEIPT"),
+                     help="print a private digest binding the full local build and inspection records")
     args = cli.parse_args(argv)
+    if not args.manifest and args.bind:
+        cli.error("--bind requires an existing candidate manifest")
     try:
+        if args.pack_digests:
+            if os.geteuid() == 0:
+                raise ValueError("run as the serving user")
+            sys.stdout.write(render(reviewed_digests(read_private(args.pack_digests))))
+            return 0
         current = snapshot()
         expected = render(current)
         if args.generate:
@@ -91,12 +182,14 @@ def main(argv=None):
             return 0
         raw = args.manifest.read_bytes()
         if raw == expected.encode():
+            if args.bind:
+                print(binding(current, *(read_private(path) for path in args.bind)))
             return 0
         old = json.loads(raw)
         fields = [k for k in current if not isinstance(old, dict) or k not in old or render(current[k]) != render(old[k])]
         print("Candidate input drift in " + (", ".join(fields) or "extra fields or formatting"), file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, service.Problems):
-        print("Cannot verify candidate JSON, catalog, recipe pins, patch bytes or policy.", file=sys.stderr)
+        print("Cannot verify candidate inputs or local records.", file=sys.stderr)
     return 1
 
 

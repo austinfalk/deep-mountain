@@ -1,6 +1,6 @@
 """Borrow the protected gate and the launchd socket for one restricted trial.
 
-The caller must verify the exact system job, its sole Sockets entry, account
+The caller must verify the launchd domain, exact job, sole Sockets entry, account
 and groups, release, local volume, maintenance hold and old worker absence.
 Require a fresh one-use decision before each start. Pass verify_gate() in
 pass_fds, keep this context through child exit, and never unlock the shared
@@ -29,7 +29,7 @@ def _system():
         raise Refused("restricted activation requires macOS")
     unprivileged()
     if os.getgid() == 0 or os.getppid() != 1:
-        raise Refused("expected an unprivileged system job")
+        raise Refused("expected an unprivileged child of launchd")
     return ctypes.CDLL(None, use_errno=True)
 
 

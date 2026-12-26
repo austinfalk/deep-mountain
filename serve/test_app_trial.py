@@ -1,6 +1,6 @@
 """Offline checks for the signed trial. All processes, HTTP and signing checks are synthetic."""
 
-from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -74,6 +74,22 @@ class Launch(Fixture):
                 path.write_text(json.dumps(catalog))
                 with self.assertRaises(ValueError):
                     app_plan.plan()
+
+    def test_missing_pack_digests_are_allowed_only_for_login_or_unselected_routes(self):
+        catalog = json.loads(trial.service.SERVE_JSON.read_bytes())
+        registry = json.loads(trial.service.REGISTRY.read_bytes())
+        catalog["models"][OTHER].pop("app_sha256")
+        path = self.home / "catalog.json"
+        self.use(patch.object(trial.service, "SERVE_JSON", path))
+        path.write_text(json.dumps(catalog))
+        self.assertFalse(trial.service.check_serve(catalog, registry))
+        with self.assertRaisesRegex(ValueError, "content digest"):
+            app_plan.plan()
+        self.assertEqual(app_plan.plan([DEFAULT])["default"], DEFAULT)
+        for bad in (False, "A" * 64, "b" * 63, [], "0" * 64 + "\n"):
+            with self.subTest(bad=bad):
+                catalog["models"][OTHER]["app_sha256"] = bad
+                self.assertTrue(trial.service.check_serve(catalog, registry))
 
     def test_subset_requires_default_and_unique_known_models(self):
         self.assertEqual(list(app_plan.plan([OTHER, DEFAULT])["models"]), [DEFAULT, OTHER])
@@ -233,7 +249,9 @@ class Readiness(Fixture):
 
     def record(self, method, path, body, headers):
         self.assertFalse(self.client.auto_open)
-        self.requests.append((self.now, method, path, headers.get("Authorization"), json.loads(body) if body else None))
+        self.assertFalse("Authorization" in headers and "X-Api-Key" in headers)
+        auth = ("X-Api-Key " + headers["X-Api-Key"]) if "X-Api-Key" in headers else headers.get("Authorization")
+        self.requests.append((self.now, method, path, auth, json.loads(body) if body else None))
 
     def replies(self, *responses):
         def reply(value):
@@ -243,7 +261,7 @@ class Readiness(Fixture):
 
         self.client.getresponse.side_effect = [reply(value) for value in responses]
 
-    def rehearse(self, catalog_only=False):
+    def rehearse(self, catalog_only=False, *, idle=None, cycle=None):
         listener = Mock()
         listener.getsockname.return_value = (trial.service.HOST, 52345)
         session = (Mock(), "fixture", self.check)
@@ -251,6 +269,8 @@ class Readiness(Fixture):
         clock.monotonic.side_effect = lambda: self.now
         clock.sleep.side_effect = lambda seconds: setattr(self, "now", self.now + seconds)
         with patch.object(trial, "window", return_value=nullcontext(Mock())), \
+                patch.object(trial, "require_idle", side_effect=idle), \
+                patch.object(trial, "catalog_recovery", side_effect=cycle or trial.catalog_recovery), \
                 patch.object(trial.subprocess, "run"), patch.object(trial.app_worker, "Inspector"), \
                 patch.object(trial, "initialize", return_value=self.home), \
                 patch.object(trial, "model_settings", return_value=nullcontext(Mock())), \
@@ -269,30 +289,131 @@ class Readiness(Fixture):
         self.client.request.assert_not_called()
         self.client.close.assert_called_once()
 
+    def test_stops_on_competition_after_initialization_or_between_workers(self):
+        with self.assertRaises(Refused):
+            self.rehearse(idle=Refused("new owner"))
+
+        def two_starts(listener, inspector, plan, start, authorize):
+            with start(authorize):
+                pass
+            with start(authorize):
+                self.fail("unexpected replacement")
+
+        with self.assertRaises(Refused):
+            self.rehearse(True, idle=[None, Refused("new engine")], cycle=two_starts)
+        self.client.request.assert_not_called()
+        self.client.connect.assert_not_called()
+
+    def smoke_prefix(self):
+        return [401, 401, self.rows, {"status": "ok"}, 401, 401, 401, self.rows, 401, 401]
+
     def test_authentication_default_chat_and_second_catalog_after_renewal(self):
-        self.replies(401, 401, self.rows, {"status": "ok"}, self.chat, self.rows, {"status": "ok"})
+        self.replies(*self.smoke_prefix(), self.chat, self.rows, {"status": "ok"})
         self.rehearse()
         models = ("GET", "/v1/models")
+        chat = ("POST", "/v1/chat/completions")
         self.assertEqual([req[1:4] for req in self.requests],
                          [(*models, None), (*models, "Bearer wrong"), (*models, "Bearer fixture"),
-                          ("GET", "/health", None), ("POST", "/v1/chat/completions", "Bearer fixture"),
+                          ("GET", "/health", None), ("GET", "/metrics", None),
+                          (*models, "X-Api-Key "), (*models, "X-Api-Key wrong"), (*models, "X-Api-Key fixture"),
+                          (*chat, None), (*chat, "Bearer wrong"), (*chat, "Bearer fixture"),
                           (*models, "Bearer fixture"), ("GET", "/health", None)])
-        self.assertEqual(self.requests[4][4]["model"], DEFAULT)
-        self.assertGreater(self.requests[5][0], trial.app_lease.LIFETIME)
+        self.assertEqual(self.requests[-3][4]["model"], DEFAULT)
+        self.assertEqual([req[4] for req in self.requests if req[1] == "POST"], [self.requests[-3][4]] * 3)
+        self.assertGreater(self.requests[-2][0], trial.app_lease.LIFETIME)
         self.assertEqual(self.client.close.call_count, len(self.requests))
         self.assertGreaterEqual(self.check.call_count, 2 * len(self.requests))
 
+    def test_stops_at_each_unprotected_route_or_invalid_alternate_catalog(self):
+        for index, response in enumerate(self.smoke_prefix()):
+            if response != 401 and index != 7:
+                continue
+            with self.subTest(index=index), self.assertRaises(Refused):
+                self.replies(*self.smoke_prefix()[:index], {"data": []})
+                trial.probe(52345, self.check, "fixture", self.plan, False)
+
     def test_catalog_only_never_generates_and_refuses_a_later_load(self):
         unloaded = {"data": [dict(row, loaded=False) for row in self.rows["data"]]}
-        self.replies(401, 401, unloaded, self.rows)
+        self.replies(401, 401, unloaded, 401, 401, 401, unloaded, self.rows)
         with self.assertRaises(Refused):
-            self.rehearse(catalog_only=True)
-        self.assertEqual([req[2] for req in self.requests], ["/v1/models"] * 4)
-        self.assertEqual(self.requests[-1][3], "Bearer fixture")
+            self.recovery()
+        self.assertEqual([req[2] for req in self.requests], ["/v1/models"] * 8)
+        self.assertEqual(self.requests[-1][3], "Bearer second")
+
+    def test_unloaded_catalog_requires_evidence_on_every_row(self):
+        for fields in ({}, {"loaded": None}, {"loaded": 0}, {"loaded": True}):
+            bad = {"data": [{"id": DEFAULT, "loaded": False}, dict(fields, id=OTHER)]}
+            self.replies(401, 401, bad)
+            with self.subTest(fields=fields), self.assertRaises(Refused):
+                self.rehearse(catalog_only=True)
+
+    def recovery(self, *, renewal=True, status=0, generations=(7, 7), second="second", lost=True):
+        listener, inspector = Mock(), Mock()
+        listener.getsockname.return_value = (trial.service.HOST, 52345)
+        inspector.generation.side_effect = generations
+        first = Mock()
+        first.wait.return_value = status
+        withdrawn = trial.threading.Event()
+        declined = Mock()
+        self.starts = []
+
+        @contextmanager
+        def start(authorize):
+            authorize()
+            self.starts.append(authorize)
+            if len(self.starts) == 1:
+                yield first, "initial", self.check
+                if lost:
+                    raise trial.app_lease.LeaseError()
+            else:
+                first.wait.assert_called_once()
+                declined.set.assert_called_once()
+                yield Mock(), second, self.check
+
+        def on_renewal(timeout):
+            self.assertTrue(withdrawn.is_set())
+            if renewal:
+                with self.assertRaises(Refused):
+                    self.starts[0]()
+            return declined.set.called
+
+        declined.wait.side_effect = on_renewal
+        with patch.object(trial, "threading") as threads, patch.object(trial.time, "sleep") as sleep:
+            threads.Event.side_effect = [withdrawn, declined]
+            trial.catalog_recovery(listener, inspector, self.plan, start, Mock(return_value=None))
+            self.assertGreater(sleep.call_args[0][0], trial.app_lease.LIFETIME)
+
+    def test_catalog_uses_fresh_approval_and_rejects_old_credential(self):
+        unloaded = {"data": [dict(row, loaded=False) for row in self.rows["data"]]}
+        self.replies(401, 401, unloaded, 401, 401, 401, unloaded, unloaded)
+        self.recovery()
+        self.assertEqual([req[3] for req in self.requests],
+                         [None, "Bearer wrong", "Bearer initial", "Bearer initial",
+                          None, "Bearer wrong", "Bearer second", "Bearer second"])
+        self.assertIsNot(self.starts[0], self.starts[1])
+
+    def test_no_replacement_on_ambiguous_retirement_or_early_lease_loss(self):
+        unloaded = {"data": [dict(row, loaded=False) for row in self.rows["data"]]}
+        for opts in (dict(renewal=False), dict(status=1), dict(generations=(1, 2)), dict(lost=False)):
+            self.replies(401, 401, unloaded)
+            with self.subTest(opts=opts), self.assertRaises(Refused):
+                self.recovery(**opts)
+            self.assertEqual(len(self.starts), 1)
+        self.check.side_effect = trial.app_lease.LeaseError()
+        with self.assertRaises(trial.app_lease.LeaseError):
+            self.recovery()
+        self.assertEqual(len(self.starts), 1)
+
+    def test_catalog_refuses_credential_reuse_and_acceptance_of_retired_key(self):
+        unloaded = {"data": [dict(row, loaded=False) for row in self.rows["data"]]}
+        for second in ("initial", "second"):
+            self.replies(401, 401, unloaded, unloaded)
+            with self.subTest(second=second), self.assertRaises(Refused):
+                self.recovery(second=second)
 
     def test_rejects_wrong_default_after_renewal(self):
         changed = {"data": list(reversed(self.rows["data"]))}
-        self.replies(401, 401, self.rows, {"status": "ok"}, self.chat, changed)
+        self.replies(*self.smoke_prefix(), self.chat, changed)
         with self.assertRaises(Refused):
             self.rehearse()
         self.assertGreater(self.requests[-1][0], trial.app_lease.LIFETIME)
@@ -300,10 +421,9 @@ class Readiness(Fixture):
     def test_refuses_open_access_wrong_context_or_wrong_answer(self):
         wrong = {"data": [dict(row, context_length=1) for row in self.rows["data"]]}
         incorrect = {"model": DEFAULT, "choices": [{"finish_reason": "stop", "message": {"content": "7"}}]}
-        for responses in ((200,), (401, 200), (401, 401, wrong),
-                          (401, 401, self.rows, {"status": "ok"}, incorrect),
+        for responses in ((401, 401, wrong), (*self.smoke_prefix(), incorrect),
                           (401, 401, self.rows, {"status": "loading"}),
-                          (401, 401, self.rows, {"status": "ok"}, dict(self.chat, model=OTHER))):
+                          (*self.smoke_prefix(), dict(self.chat, model=OTHER))):
             self.replies(*responses)
             with self.assertRaises(Refused):
                 trial.probe(52345, self.check, "fixture", self.plan, False)

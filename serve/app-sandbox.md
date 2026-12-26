@@ -9,9 +9,10 @@ uses its original launcher.
 
 The trial places the engine under [Apple App Sandbox](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox).
 The controller runs outside that sandbox as the user who started the trial.
-It binds one loopback socket on a new port. Only that listener, a private
-control stream and an unlinked, read-only credential file pass to the
-engine in addition to standard input and output. The engine has no incoming
+The local CLI binds one loopback socket on a new port. It passes that
+listener, a private control stream and an unlinked, read-only credential
+file to the engine in addition to standard input and output. The protected
+trial also passes a read-only gate descriptor. The engine has no incoming
 or outgoing network entitlement. It can answer on the inherited listener.
 An authorized client can still exchange data over an
 [established TCP connection](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.server).
@@ -27,7 +28,9 @@ Run as the ordinary signing user. The trial tools run without sudo.
 
 Packaging needs an existing unified installation, including the launch
 record, build, per-model settings, model links and selected weights. This
-guide assumes all four packs are installed. The signed app uses
+guide assumes all four packs are installed. Keep reviewed copies of both
+Spellbreaker variants. The recipes alone cannot recreate them.
+The signed app uses
 `app_default` in [serve.json](serve.json), currently Qwen4 Spellbreaker.
 The login service and generated client files keep their own `default`,
 regular Qwen4. To test just the app's default
@@ -69,10 +72,24 @@ including its default, settings, recipe pins and model links.
 python3 serve/layout.py --hash >"$scratch/assets.json"
 ```
 
-Independent review also needs the expected digest of each variant and
-of the unpinned metadata. A list generated
-from a local copy alone cannot establish its origin. Neither an app nor a
-model pack belongs in Git.
+Check the origin of each variant and any metadata outside the recipe
+manifests. A digest computed from a local copy alone cannot establish its
+origin. Neither an app nor a model pack belongs in Git.
+
+Each `app_sha256` in [serve.json](serve.json) identifies the reviewed
+pack, including its metadata, served link and any shared drafter files
+and link. Assembly and inspection check each selected route separately.
+An edited file and a fresh inventory of that file still fail the earlier
+pin. To compare proposed pins for **all four** routes, use a full
+inventory and run the following on the serving Mac.
+
+```sh
+python3 scripts/check-app-candidate.py --pack-digests "$scratch/assets.json"
+```
+
+This prints one digest per model. Compare each result independently and
+review differences before changing a pin. A changed pin needs a new
+candidate and fresh measurements.
 
 ## Sign and verify
 
@@ -113,6 +130,20 @@ the local receipt outside the bundle. Any change of model, code or signing
 identity requires a fresh review. This development build has no secure
 timestamp or notarization. Do not distribute it.
 
+For a full four-model build, record a private digest tying the reviewed
+source snapshot, build inventory and inspection receipt together.
+
+```sh
+python3 scripts/check-app-candidate.py docs/app-candidate.json \
+  --bind "$scratch/build.json" "$scratch/receipt.json" >"$scratch/binding.sha256" || exit 1
+```
+
+Keep that digest with the operator's trusted records. Compare it again
+after fresh inspection, before staging. This step checks the launch plan,
+asset digests and unchanged non-code resources. The executable and
+libraries change during signing. Keep both inventories and verify the
+actual signature separately.
+
 ## Rehearse without publishing
 
 Arrange local recovery and independent management. Record the serving
@@ -123,9 +154,12 @@ Stop the health monitor first and then the server. Prevent automatic
 relaunch. Confirm both jobs, the listener and the GPU workload are gone.
 Keep the route down throughout the test.
 
-The commands below refuse a busy benchmark lock, an existing engine or
-independent service ownership. They leave any existing controller and
-the route alone.
+The commands below refuse a busy benchmark lock, an existing engine,
+an independent ownership marker or a competing system job. An idle
+background user job can exist without any of those signals. Before
+starting a local trial, verify separately that no background holder is
+registered and the protected gate is free. Stop if you cannot verify
+either condition. The commands leave the route and any controller alone.
 
 ```sh
 python3 serve/app_trial.py "$app" --assets "$scratch/assets.json" \
@@ -141,11 +175,20 @@ settings for the final absolute paths and refuses to overwrite existing
 settings. It retires the unchanged file after the worker exits. The app's
 own caches may persist between trials.
 
-The catalog test checks authentication, all selected IDs and a renewed
-lease with no model preloaded. The weights remain readable in this mode.
-The smoke test loads the configured
-default and requires an exact short answer. Both use a fresh credential
-with no persistent path. The controller inspects the child, the socket
+The catalog test checks authentication and every selected ID with no
+model preloaded. The weights remain readable in this mode. At renewal,
+the controller declines further service and waits for a clean exit. It
+checks the socket generation again before starting a second catalog
+worker. The new worker must reject the first credential, accept its own
+and remain available past its initial grant.
+
+The smoke test loads the configured default. It checks that anonymous
+metrics are denied, both supported authentication headers work for the
+catalog and a chat request with a missing or wrong key is rejected. The
+same chat with a valid key must return an exact short answer.
+
+Both tests use a fresh credential with no persistent path.
+The controller inspects the child, the socket
 generation and the kernel's network denials before admission and renewal.
 A successful send does not confirm renewal. The worker must acknowledge
 each response. The controller checks the catalog again after the initial
@@ -153,22 +196,32 @@ permission has expired.
 
 ## Protected copy checks
 
-Two helper modules support a separate rehearsal under a service account.
-The local CLI above never calls them. They do not grant access, install
-a daemon, or accept a production port.
+Three helper modules support a separate rehearsal under a service account.
+The local CLI above never calls them. This repository supplies neither
+the privileged installer nor the site-specific controller (`holder.py`).
+The helpers cannot grant access, install a daemon or accept a production port.
 
 - [app_protected.py](app_protected.py) takes a trusted inspection receipt
   and checks an administrator-owned copy under the service group. It
   rehashes the complete bundle and checks the sealed resources, library
   load paths and signatures. Provision the receipt and controller outside
   the app. Keep the entire parent path under administrator control.
+- [app_background.py](app_background.py) renders and checks the exact
+  launchd job in the service account's background user domain. The caller
+  supplies a reviewed `holder.py` in the protected trial directory. It must
+  verify the account, home, interpreter, files and loaded job independently.
+  Socket demand can launch the holder. It cannot authorize an engine start.
 - [app_reservation.py](app_reservation.py) takes a lock on the existing
   gate and activates a single launchd test listener. The controller checks
   that the locked file is unchanged and passes its descriptor through to
   the worker. Close the descriptor after worker exit. Explicitly unlocking
   it could release the worker's lock.
 
-The separate controller calls `app_protected.verify`, holds
+The operator must hold the login service's benchmark lock for the entire
+protected trial, including staging and cleanup. Verify that the background
+domain exists for the service account. A running system job or a GUI
+login provides different conditions. The separate controller calls
+`app_protected.verify`, holds
 `open_gate(GATE)` and `activate(inspector)` through worker exit, and calls
 `app_worker.trial` with `gate=verify_gate()`. Its authorization callback
 must recheck the gate and the decision to continue at every renewal.
@@ -188,6 +241,11 @@ time to drain. If identity, settings or ownership change, inspect the
 evidence before removing a lock or restarting. Do not substitute an
 unconfined engine.
 
+Before restoring the login service, verify that the temporary job has
+been removed from its exact launchd domain and that the holder, worker
+and socket are gone. Check that the protected gate is free. Preserve the
+maintenance lock if any of those checks fail.
+
 Restore only the previous jobs and settings from the deployment checkout.
 Confirm local readiness, listener ownership, missing-credential rejection
 and authenticated model listing. Restore the monitor and verify it before
@@ -195,7 +253,7 @@ restoring the recorded HTTPS mapping. Run `sh serve/verify.sh --inference`
 there. This check uses the original login key and the restored route. A
 fresh client should also check its default and any explicit model choice.
 
-These tests establish local behavior for one generation. The owner of
+These tests establish local behavior during a controlled trial. The owner of
 a scratch app can change its permissions. A protected service also
 needs an immutable deployment, separate service account, independently
 reserved listener, controlled recovery and tested rollback. Review

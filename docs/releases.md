@@ -9,11 +9,13 @@ releases. Use the tag and the matching layout when reproducing one.
 The [App Sandbox trial](../serve/app-sandbox.md) adds one service patch
 after the six shared recipe patches. The [candidate inputs](app-candidate.json)
 record the ordered digest of all seven, the unified recipe pins, catalog,
-default, per-model settings, flags and expected entitlement. The checker
-also renders Pi, OpenCode and OpenAI-compatible settings in memory with
-a placeholder address. It verifies the app's default and route order
-without installing client files. Check these inputs at the reviewed
-revision before building.
+default, per-model settings, flags and expected entitlement. They also
+pin the build scripts, packaging and worker control code, including
+the native listener inspector. The checker renders client settings in
+memory with a placeholder address. It verifies Pi and OpenCode route
+order, auxiliary agent choices, endpoint and key references, plus the
+OpenAI-compatible model and base URL. It installs no client files.
+Check these inputs at the reviewed revision before building.
 
 ```sh
 python3 scripts/check-app-candidate.py docs/app-candidate.json
@@ -21,9 +23,11 @@ python3 scripts/check-app-candidate.py docs/app-candidate.json
 
 For a new candidate, use `--print` to write a separate proposed JSON file.
 Review the differences before updating the recorded inputs. Retain the
-build inventory and signed receipt privately. This check establishes
-source consistency only. It cannot inspect an installed worker, verify a
-signing certificate or confer a release verdict.
+build inventory, signed receipt and [local binding](../serve/app-sandbox.md#sign-and-verify)
+privately. The source check confirms the expected pack digests. Assembly
+and inspection compare the reviewed inventory to those digests. Neither
+the source check nor a digest of the local records can inspect a live
+worker or establish the origin of a repacked variant.
 
 The existing release manifests cover the login service. The signed worker
 has a different executable, permissions and startup procedure. Keep its
