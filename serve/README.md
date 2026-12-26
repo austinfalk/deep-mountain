@@ -362,6 +362,12 @@ be needed to install protected assets for another identity, regenerate
 settings for that location and verify ownership. Never run this checkout
 with sudo to create a protected release.
 
+## Prepare an App Sandbox candidate
+
+The [local packaging guide](app-sandbox.md) covers a static rehearsal,
+team signing, model access and rollback. This path leaves the installed
+service unchanged.
+
 ## Prepare a restricted trial
 
 This opt-in path prepares a temporary system job for **one model** by default.
