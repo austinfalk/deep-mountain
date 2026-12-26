@@ -2,9 +2,8 @@
 
 The [login installer](README.md#steps-on-a-new-mac) still starts regular
 Qwen4. The [signed app](app-sandbox.md) loads Qwen4 Spellbreaker first.
-The controller below is an opt-in design for serving after FileVault
-unlock and desktop login. Locking the screen should keep the service
-available. Signing out ends authorization.
+The controller requires an authorized desktop session. The worker can
+serve while the screen is locked. Signing out ends authorization.
 
 **This checkout cannot install or start the three jobs.** It supplies
 their definitions, controller logic and verification tools. The operator
@@ -189,10 +188,27 @@ the original service, monitor and route.
 
 Both runs used disposable credentials and a separate loopback port.
 The operator supplied startup and monitoring in the three-job run.
-The new automatic path still needs a live check. For performance, see the earlier
+For performance, see the earlier
 [signed candidate measurements](../docs/app-candidate.md).
 
-## Before changing production
+## Live handoff
+
+On 26 December 2026 the installed system supervisor started both user
+jobs in an existing desktop session. The signed worker loaded Qwen4
+Spellbreaker first. The original login jobs were inactive.
+
+With the screen locked, a client on the serving Mac used the dedicated
+HTTPS route. An anonymous catalog request returned 401. With the existing
+credential the client saw all four models and received the expected
+answer from Spellbreaker. The worker and route remained active after
+the operator exited.
+
+This handoff used an existing Background domain. Startup after a real
+restart and FileVault login remains unverified. Before a planned restart,
+pause clients, withdraw the route, drain requests and confirm clean
+retirement. An uncleared active marker blocks service on the next boot.
+
+## Deployment checklist
 
 1. Verify the protected installation on the Mac. Confirm that the system
    supervisor starts both user jobs and monitors the worker independently.

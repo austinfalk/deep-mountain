@@ -1,7 +1,9 @@
 # Set up the Mac
 
-One mlx-serve LaunchAgent serves the default and your chosen extras from
-[serve.json](serve.json).
+This guide installs one login LaunchAgent for the models selected in
+[serve.json](serve.json). If the [after-login controller](controller.md)
+owns the listener, follow its retirement and rollback instructions
+before switching back to the login service.
 Run service commands from the **Deep Mountain root**. Both
 [recipe directories](../recipes/) share the same installer, engine
 patches and [machine settings](#settings). When moving from separate
@@ -376,9 +378,10 @@ live service before starting a trial worker.
 For a separate service account, review the
 [after-login controller](controller.md). The system job reserves
 the port while a Background job starts the worker and an Aqua job supplies
-the credential. The three jobs ran together in a temporary rehearsal.
-Automatic startup and recovery after a restart still need verification on
-the Mac. The login installer does not load these jobs.
+the credential. In the [live handoff](controller.md#live-handoff), the
+system job started both user jobs during an existing desktop session.
+Startup after a real restart still needs verification. The login installer
+does not load these jobs.
 
 ## Prepare a restricted trial
 

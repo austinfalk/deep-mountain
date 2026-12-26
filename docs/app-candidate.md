@@ -5,8 +5,9 @@ The signed app preloaded **Qwen4 Spellbreaker**. It also served regular
 Qwen4 and both Inkling 2 Mini variants. This default reflects the
 operator's choice. The login service kept regular Qwen4.
 
-The results support local trials. Permanent startup, the live credential
-and adoption through the remote endpoint remain unverified.
+These measurements cover the local trials. The later
+[live handoff](../serve/controller.md#live-handoff) used the existing
+credential and verified HTTPS while the screen was locked.
 
 - **Startup.** The [protected trial](#isolation-and-recovery) worked
   in the service account's existing background domain. The system
@@ -469,7 +470,6 @@ record also interrupted earlier comparisons.
 - The [signed worker](../serve/app-sandbox.md) used a local Apple
   Development identity with Hardened Runtime and App Sandbox. Its native
   process and sandbox inspection calls need checking after OS changes.
-- Each accepted window restored the original jobs and the previous
-  dedicated HTTPS mapping. The app never received the production key
-  or served remote users. Cold boot, permanent supervision, a production
-  credential handoff and client adoption still require a separate cutover.
+- Each measurement window restored the original jobs and the previous
+  dedicated HTTPS mapping. The trials used disposable credentials and
+  local clients. They did not measure performance over the remote route.
