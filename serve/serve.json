@@ -7,7 +7,7 @@
     "--prefill-chunk": "4096",
     "--prefix-cache-mem": "8GB"
   },
-  "default": "qwen4-35b-a3b",
+  "default": "qwen4-35b-a3b-spellbreaker",
   "models": {
     "qwen4-35b-a3b": {
       "recipe": "qwen4-35b-a3b",

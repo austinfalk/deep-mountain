@@ -273,8 +273,12 @@ sh serve/install.sh --list-models
 
 The list shows the required default, optional model IDs, selected extras
 (`[x]`) and pack folders. `present` checks only for `config.json`. Verify
-weights against the recipe's manifest. Each recipe describes one pack.
-Prepare an additional variant separately only if you want to serve it.
+each pack against its own manifest. The default is
+`qwen4-35b-a3b-spellbreaker`. Its separate pack is required even with
+`--default-only`. The Qwen4 recipe prepares the regular pack. If you only
+have that pack, set `default` in [serve.json](serve.json) to
+`qwen4-35b-a3b` before installation and review the local difference before
+comparing against a release.
 See [release limitations](../docs/releases.md#what-a-release-does-not-pin).
 
 1. Open the [Qwen4 guide](../recipes/qwen4-35b-a3b/README.md) or

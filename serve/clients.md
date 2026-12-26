@@ -27,6 +27,14 @@ server's SSH destination. This replaces the local key after a successful copy.
 )
 ```
 
+## Default model
+
+Newly generated settings select `qwen4-35b-a3b-spellbreaker` by default.
+Existing clients that explicitly request `qwen4-35b-a3b` continue to use
+regular Qwen4 when that route is installed. Sandbox permissions on the
+server do not restrict the tools a client can run. Review file, shell
+and network permissions in each client before enabling automatic actions.
+
 ## Discover the models
 
 Export `ENDPOINT` as the trusted endpoint **without** `/v1` or a trailing
