@@ -68,16 +68,18 @@ def deadline():
 
 
 class Link:
-    def __init__(self, stream, peer, spawn_lock):
+    def __init__(self, stream, peer, spawn_lock, *, audit_session=None):
         self.stream = stream
         self.peer = peer
+        self.audit_session = audit_session
         self.spawn_lock = spawn_lock
         self._lock = threading.Lock()
         self.verify()
 
     def verify(self):
         p = self.peer
-        require(controller_peer.verify(self.stream, pid=p.pid, uid=p.uid, gid=p.gid) == p)
+        require(controller_peer.verify(self.stream, pid=p.pid, uid=p.uid, gid=p.gid,
+                                       audit_session=self.audit_session) == p)
 
     def read(self, size, end):
         self.verify()

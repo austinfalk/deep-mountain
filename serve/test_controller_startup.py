@@ -66,13 +66,11 @@ class Jobs(unittest.TestCase):
         owner = LOGIN.owner.pid
         issued = []
         def observe(name, missing=None):
-            if name.startswith("pid/"):
-                return "asid = " + str(LOGIN.audit_session)
             role, = (role for role, job in jobs.jobs.items() if job.name == name)
             if role != "supervisor" and role not in issued:
                 return None
             n = {"supervisor": owner, "issuer": LOGIN.issuer.pid, "holder": LOGIN.holder.pid}[role]
-            return f"path = {jobs.jobs[role].path}\npid = {n}"
+            return f"path = {jobs.jobs[role].path}\npid = {n}\nasid = {registered}"
 
         def call(program, *args):
             if program == "/bin/launchctl":
@@ -97,6 +95,7 @@ class Jobs(unittest.TestCase):
                 patch.object(controller_login, "session", return_value=None) as logged_in, \
                 patch.object(controller_login.time, "sleep", side_effect=pause), \
                 patch.object(controller_login.Path, "resolve", return_value="/launcher"):
+            registered = LOGIN.audit_session
             jobs = controller_login.Jobs(plan, inspector, "/interpreter")
             reserve = Mock(return_value=None)
             session, pids = jobs.start(reserve, lambda: None)
@@ -105,6 +104,10 @@ class Jobs(unittest.TestCase):
             with self.assertRaises(Refused):
                 jobs.start(reserve, lambda: None)
             reserve.assert_called_once_with()
+            registered += 1
+            with self.assertRaises(Refused):
+                jobs.verify()
+            registered = LOGIN.audit_session
             inspector.job_start.return_value = 43
             with self.assertRaises(Refused):
                 jobs.verify()

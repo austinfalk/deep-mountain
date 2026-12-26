@@ -102,9 +102,11 @@ class _Job:
                 and self.path.read_bytes() == self.data)
         asset_copy._no_acl([self.path, *self.path.parents])
 
-    def pid(self, *, starting=False):
+    def pid(self, *, starting=False, audit_session=None):
         data = _print(self.name)
         require(_field(data, "path") == str(self.path))
+        if audit_session is not None:
+            require(_asid(data) == audit_session)
         if starting and not re.search(r"^\s*pid = ", data, re.M):
             return None
         value = int(_field(data, "pid"))
@@ -161,9 +163,11 @@ class Jobs:
         if initial:
             args = _call("/bin/ps", "-ww", "-p", str(pid), "-o", "command=").decode().strip()
             require(args.endswith(" -IBSu " + str(self.jobs[role].path.with_suffix(".py")) + " run"))
-            require(self.jobs[role].pid() == pid)
-        if role == "issuer":
-            require(_asid(_print(f"pid/{pid}")) == self.asid)
+        if initial or role == "issuer":
+            # A pid/ target describes an XPC domain. Check the registered
+            # Aqua job here and its kernel audit token on the direct link.
+            audit = self.asid if role == "issuer" else None
+            require(self.jobs[role].pid(audit_session=audit) == pid)
         return stamp
 
     def start(self, reserve, check):

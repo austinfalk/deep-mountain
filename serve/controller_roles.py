@@ -17,7 +17,7 @@ import controller_session as session
 def _job(login, owner, direct, peer, spawn_lock, startup):
     require(type(login) is Login and type(startup) in (int, float) and 0 < startup <= 3600)
     control = Link(owner, login.owner, spawn_lock)
-    remote = Link(direct, peer, spawn_lock)
+    remote = Link(direct, peer, spawn_lock, audit_session=login.audit_session if peer == login.issuer else None)
     return control, remote
 
 

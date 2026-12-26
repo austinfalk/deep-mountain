@@ -41,14 +41,14 @@ def _apis():
     getpeereid.argtypes = (ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint))
     getpeereid.restype = ctypes.c_int
     lib = ctypes.CDLL("/usr/lib/libbsm.dylib")
-    for name in ("pid", "euid", "egid", "pidversion"):
+    for name in ("pid", "euid", "egid", "pidversion", "asid"):
         fn = getattr(lib, "audit_token_to_" + name)
         fn.argtypes = (_AuditToken,)
-        fn.restype = ctypes.c_int if name.startswith("pid") else ctypes.c_uint
+        fn.restype = ctypes.c_uint if name in ("euid", "egid") else ctypes.c_int
     return getpeereid, lib
 
 
-def _identity(channel):
+def _identity(channel, audit_session):
     getpeereid, lib = _apis()
     uid, gid = ctypes.c_uint(), ctypes.c_uint()
     if getpeereid(channel.fileno(), ctypes.byref(uid), ctypes.byref(gid)) != 0:
@@ -58,6 +58,8 @@ def _identity(channel):
     if len(raw) != ctypes.sizeof(_AuditToken):
         raise Refused("missing peer audit token")
     token = _AuditToken.from_buffer_copy(raw)
+    if audit_session is not None and lib.audit_token_to_asid(token) != audit_session:
+        raise Refused("peer belongs to a different login session")
     identity = Peer(lib.audit_token_to_pid(token), lib.audit_token_to_euid(token),
                     lib.audit_token_to_egid(token), lib.audit_token_to_pidversion(token))
     if identity[:3] != (pid, uid.value, gid.value) or identity.pidversion <= 0:
@@ -65,10 +67,12 @@ def _identity(channel):
     return identity
 
 
-def verify(channel, *, pid, uid, gid):
+def verify(channel, *, pid, uid, gid, audit_session=None):
     """Require a private, connected, bidirectional stream with one named endpoint."""
     if (sys.platform != "darwin" or type(channel) is not socket.socket
             or type(pid) is not int or not 1 < pid < 2**31
+            or (audit_session is not None and
+                (type(audit_session) is not int or not 0 < audit_session < 2**32 - 1))
             or any(type(n) is not int or not 0 <= n < 2**32 - 1 for n in (uid, gid))):
         raise Refused("expected a Darwin socket and a specific peer")
     try:
@@ -78,7 +82,7 @@ def verify(channel, *, pid, uid, gid):
                 or channel.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
                 or bool(channel.getsockname()) == bool(channel.getpeername())):
             raise Refused("expected a named local connection")
-        observed = _identity(channel)
+        observed = _identity(channel, audit_session)
         poll = select.poll()
         poll.register(fd, select.POLLIN | select.POLLOUT)
         # Reject hangup, error or backpressure without peeking at ancillary data.

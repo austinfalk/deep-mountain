@@ -5,6 +5,7 @@ from contextlib import ExitStack
 import errno
 import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import sys
@@ -78,6 +79,7 @@ class Handoff(unittest.TestCase):
                     with socket.socket() as client:
                         client.settimeout(2)
                         client.connect(self.address)
+                        self.assertEqual(select.select([loan], [], [], 2)[0], [loan])
                         with loan.accept()[0] as accepted:
                             accepted.sendall(b"Y")
                         self.assertEqual(client.recv(1), b"Y")

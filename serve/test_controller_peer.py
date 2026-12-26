@@ -118,6 +118,12 @@ with socket.socket(socket.AF_UNIX) as client:
     def test_no_fallback_on_inconsistent_audit_token(self):
         with stream() as (client, _, _):
             _, lib = peer._apis()
+            with patch.object(lib, "audit_token_to_asid", return_value=42):
+                facts = expected(os.getpid())
+                self.assertEqual(peer.verify(client, audit_session=42, **facts), peer.verify(client, **facts))
+                for session in (43, 42.0, True, 0, -1):
+                    with self.subTest(session=session), self.assertRaises(peer.Refused):
+                        peer.verify(client, audit_session=session, **facts)
             for field, invalid in (("pid", os.getpid() + 1), ("euid", os.geteuid() + 1),
                                    ("egid", os.getegid() + 1), ("pidversion", 0)):
                 with self.subTest(field=field), patch.object(lib, "audit_token_to_" + field, return_value=invalid):

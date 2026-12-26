@@ -128,8 +128,10 @@ class Installation(Site):
         self.received = []
         self.grants = set()
 
-    def peer(self, channel, *, pid, uid, gid):
+    def peer(self, channel, *, pid, uid, gid, audit_session=None):
         self.case.assertEqual(channel.family, socket.AF_UNIX)
+        if audit_session is not None:
+            self.case.assertEqual((pid, audit_session), (self.login.issuer.pid, self.login.audit_session))
         return next(p for p in (self.login.owner, self.login.holder, self.login.issuer) if p[:3] == (pid, uid, gid))
 
     def identity(self):

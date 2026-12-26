@@ -233,7 +233,7 @@ def serve(site, login, directory, endpoint, *, listener, inspector, loan, holder
     with loan, holder, issuer:
         require(type(login) is Login and type(endpoint) is Endpoint)
         require(type(startup) in (int, float) and 0 < startup <= 3600)
-        operator = Link(issuer, login.issuer, spawn_lock)
+        operator = Link(issuer, login.issuer, spawn_lock, audit_session=login.audit_session)
         background = Link(holder, login.holder, spawn_lock)
 
         def witnessed():

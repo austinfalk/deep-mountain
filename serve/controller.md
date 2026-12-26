@@ -70,6 +70,11 @@ It waits for the restricted account's existing Background domain. Never
 create that domain as part of the check. The site must recheck its release
 pin, enrollment, ownership and route before either bootstrap.
 
+Match the issuer's registered Aqua job to that session. Both the supervisor
+and holder verify the issuer's audit session from the kernel peer token on
+their respective Unix sockets before admission. A launchd PID domain
+describes visible XPC services and cannot establish a peer's login.
+
 Start the issuer first, then the holder. Match their registered paths,
 processes and actual executable images. At launch the interpreter can
 replace its launcher in place. Require an unchanged process birth stamp
