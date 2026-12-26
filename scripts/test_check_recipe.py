@@ -86,7 +86,8 @@ class Recipe(unittest.TestCase):
         self.assertIn("recipe.weights.source: lacks manifest", self.fails(r))
 
     def test_serve_owns_model_host_port_and_key(self):
-        for flag in ("--model", "--model-dir", "--host", "--port", "--api-key", "--api-key-env", "--api-key-file"):
+        for flag in ("--model", "--model-dir", "--host", "--port", "--api-key", "--api-key-env", "--api-key-file",
+                     "--reserved-fds"):
             r = recipe()
             r["launch"]["args"][flag] = "x"
             self.assertTrue(any("is not allowed" in f for f in self.fails(r)), flag)

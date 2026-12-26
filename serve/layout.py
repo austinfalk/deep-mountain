@@ -74,12 +74,39 @@ def pin_files(pins, rel, hashes):
             raise ValueError(f"recipes disagree about {key}")
 
 
+def _metadata(home, path):
+    """Read only a physical, bounded installation record from this home."""
+    limit = 4 * 1024 * 1024
+    parent = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in path.relative_to(home).parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        before = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+            raise ValueError("invalid install metadata")
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as src:
+            if not os.path.samestat(before, os.fstat(fd)):
+                raise ValueError("replaced install metadata")
+            data = src.read(limit + 1)
+            if len(data) != before.st_size or before.st_ctime_ns != os.fstat(fd).st_ctime_ns:
+                raise ValueError("changed install metadata")
+    finally:
+        os.close(parent)
+    value = json.loads(data)
+    if not isinstance(value, dict):
+        raise ValueError("expected an install metadata object")
+    return value
+
+
 def inventory(home, selected=()):
     p = service.paths(home)
     root = p["models"].parent
     if root.resolve(strict=True) != root:
         raise ValueError("use a physical asset root")
-    plan = json.loads(p["launch"].read_text())
+    plan = _metadata(home, p["launch"])
     catalog = json.loads(service.SERVE_JSON.read_text())
     registry = json.loads(service.REGISTRY.read_text())
     if any(s.startswith("FAIL") for s in service.pin_lines(plan, catalog, registry)):
@@ -115,7 +142,7 @@ def inventory(home, selected=()):
     collect(b, [f for f in BUILD_FILES if "/" not in f], ignore=["lib"])
     collect(b / "lib", [Path(f).name for f in BUILD_FILES if f.startswith("lib/")])
     directory(root, Path("served"))
-    current = service.read_settings(p)
+    current = _metadata(home, p["settings"])
     for model in ids:
         spec = catalog["models"][model]
         name = spec["recipe"]

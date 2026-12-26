@@ -1,3 +1,4 @@
 # Preserve unified diff context lines and byte-pinned historical inputs.
 patches/*.patch whitespace=-blank-at-eol
+serve/patches/*.patch whitespace=-blank-at-eol
 recipes/*/bench/frozen/**/*.txt whitespace=-blank-at-eol,-blank-at-eof

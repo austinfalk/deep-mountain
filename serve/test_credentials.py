@@ -110,12 +110,39 @@ Proto Recv-Q Send-Q Local Address Foreign Address (state) rxbytes txbytes rhiwat
 """
 
 
-def socket_row(pid=123, port=svc.PORT, host=svc.HOST, proto="tcp4", state="LISTEN"):
+def socket_row(pid=123, port=svc.PORT, host=svc.HOST, proto="tcp4", state="LISTEN", name="fixture process"):
     peer = f"{host}.43210" if state == "ESTABLISHED" else "*.*"
-    return f"{proto} 0 0 {host}.{port} {peer} {state} 0 0 1024 1024 fixture process:{pid} 0 0 0 0 0 1 0 0\n"
+    return f"{proto} 0 0 {host}.{port} {peer} {state} 0 0 1024 1024 {name}:{pid} 0 0 0 0 0 1 0 0\n"
 
 
 class SocketEvidence(unittest.TestCase):
+    def test_unbound_closed_socket_is_not_a_listener(self):
+        good = socket_row()
+        closed = ("tcp4 0 0 *.* *.* CLOSED 0 0 131072 131072 fixture:456 "
+                  "00000 00000000 000000000000abcd 00000000 00000800 1 0 000000\n")
+        self.assertTrue(client.sole_listener(TABLE + closed + good, "123", svc.PORT))
+        self.assertTrue(client.sole_listener(TABLE + good + closed, "123", svc.PORT))
+        self.assertFalse(client.sole_listener(TABLE + closed, "123", svc.PORT))
+        for bad in (closed.replace("*.*", f"*.{svc.PORT}", 1), closed.replace("CLOSED", "LISTEN"),
+                    closed.replace("CLOSED", "UNKNOWN"), closed.replace("456", "123"),
+                    closed.replace("fixture:", ":"), closed.replace("fixture:", "two words:"),
+                    closed.replace("456", "0"), closed.replace("0 0", "0 1", 1),
+                    closed.replace("131072", "?"), closed.replace("abcd", "??"),
+                    closed.rsplit(" ", 1)[0], closed + socket_row(pid=456, host="*")):
+            with self.subTest(row=bad):
+                self.assertFalse(client.sole_listener(TABLE + good + bad, "123", svc.PORT))
+
+    def test_blank_process_name_only_on_an_unrelated_listener(self):
+        good = socket_row()
+        other = socket_row(pid=456, port=svc.PORT + 1, name="")
+        self.assertTrue(client.sole_listener(TABLE + other + good, "123", svc.PORT))
+        self.assertFalse(client.sole_listener(TABLE + socket_row(name=""), "123", svc.PORT))
+        for bad in (socket_row(pid=456, name=""), socket_row(port=svc.PORT + 1, name=""),
+                    other.replace(":456", ":0"), other.replace(":456", ":?"),
+                    other.replace(":456", "extra :456"), socket_row(pid=456, port=65536, name="")):
+            with self.subTest(row=bad):
+                self.assertFalse(client.sole_listener(TABLE + good + bad, "123", svc.PORT))
+
     def test_exact_pid_and_unique_port(self):
         good = socket_row()
         other = socket_row(pid=1123, port=svc.PORT + 1)

@@ -42,9 +42,9 @@ KEY_ENV = "MLX_SERVE_API_KEY"  # the key reaches mlx-serve in this variable, rea
 CLIENT_KEY = "~/.config/llm-server/api-key"  # where a client keeps the key
 OUTPUT_TOKENS = 32768  # a client's output limit; it counts thinking
 HEALTH_EVERY_S = 60
-# Flags serve/ sets itself: a recipe never holds the first eight (schema/recipe.v1.json), and launchd keeps the log.
+# The launcher owns the model, endpoints and credentials. Only a controller can supply socket descriptors.
 OWNED = ("--model", "--model-dir", "--host", "--port", "--api-key", "--api-key-env", "--api-key-file",
-         "--api-key-strict", "--log-file")
+         "--api-key-strict", "--reserved-fds", "--log-file")
 # A recipe's environment that mlx-serve can take per model, from model-settings.json (Inkling repo's
 # patches/per-model-buffer-limits.patch), and the setting each becomes.
 PER_MODEL = {"MLX_MAX_OPS_PER_BUFFER": "max_ops_per_buffer", "MLX_MAX_MB_PER_BUFFER": "max_mb_per_buffer"}
@@ -96,7 +96,7 @@ def check_serve(serve, registry):
     errs = []
     if not isinstance(serve, dict) or serve.get("schema") != "deep-mountain/serve/v1":
         return ["serve.json: schema must be deep-mountain/serve/v1"]
-    known = {"schema", "build", "env", "args", "default", "models"}
+    known = {"schema", "build", "env", "args", "default", "app_default", "models"}
     errs += [f"serve.json: unknown field {k}" for k in sorted(set(serve) - known)]
     if not isinstance(serve.get("build"), str) or not BUILD.match(serve["build"]):
         errs.append("serve.json: build is the name of a folder under ~/.mlx-serve/builds")
@@ -122,7 +122,11 @@ def check_serve(serve, registry):
         if not isinstance(m, dict):
             errs.append(f"{where}: must be an object")
             continue
-        errs += [f"{where}: unknown field {k}" for k in sorted(set(m) - {"recipe", "pack", "name", "input", "thinking"})]
+        fields = {"recipe", "pack", "name", "input", "thinking", "app_sha256"}
+        errs += [f"{where}: unknown field {k}" for k in sorted(set(m) - fields)]
+        if "app_sha256" in m and (not isinstance(m["app_sha256"], str)
+                                  or not re.fullmatch("[a-f0-9]{64}", m["app_sha256"])):
+            errs.append(f"{where}: app_sha256 must be a lowercase SHA-256 digest")
         if m.get("recipe") not in recipes:
             errs.append(f"{where}: recipe {m.get('recipe')!r} is not in recipes.json ({', '.join(recipes)})")
         if not isinstance(m.get("pack"), str) or not PACK.match(m["pack"]):
@@ -140,8 +144,12 @@ def check_serve(serve, registry):
     packs = [m.get("pack") for m in models.values() if isinstance(m, dict)]
     errs += [f"serve.json: two models serve pack {x}, which mlx-serve would list once" for x in
              sorted({x for x in packs if packs.count(x) > 1 and isinstance(x, str)})]
-    if serve.get("default") not in models:
-        errs.append(f"serve.json: default {serve.get('default')!r} is not one of models")
+    # Existing login-only catalogs and historical releases have no app default.
+    for field in ("default", "app_default"):
+        if field == "app_default" and field not in serve:
+            continue
+        if not isinstance(serve.get(field), str) or serve[field] not in models:
+            errs.append(f"serve.json: {field} {serve.get(field)!r} is not one of models")
     return errs
 
 
