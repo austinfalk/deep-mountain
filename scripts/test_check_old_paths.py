@@ -36,7 +36,7 @@ class OldPaths(unittest.TestCase):
 
     def test_each_old_path_fails_with_its_place(self):
         for text in (f"see `{OUT}/ledger.jsonl`", f"ls {OUT}", f"cd deep-mountain/{OUT}/", f"{OLD_HOME}/PLAN.md",
-                     "$HOME/.mlx-serve" + "/bench/x", f"sh deep-mountain/bench/{MIGRATE[0]}", f"{MIGRATE[1]} has run",
+                     "$HOME/.mlx-serve" + "/bench/x", f"sh bench/{MIGRATE[0]}", f"{MIGRATE[1]} has run",
                      f"{OUT}\n"):
             with self.subTest(text=text):
                 rc, out = self.repo({"README.md": "fine\n", "docs/a.md": f"one\n{text}\n"})

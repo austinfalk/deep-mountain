@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rebuild the frozen texts the harness reads, byte for byte, from pinned git revisions, into corpus/ in the results
-folder (`python3 deep-mountain/bench/bench.py where`). What it reads is the model's: settings.panel.corpus in
+folder (`python3 ../../bench/bench.py where`). What it reads is the model's: settings.panel.corpus in
 bench/settings.json, where a null commit is recipe.json's engine.commit.
 
 - gate.txt: gate.files at gate.commit, from the model repo (gate.from "repo") or from mlx-serve's source tree
@@ -13,9 +13,9 @@ bench/settings.json, where a null commit is recipe.json's engine.commit.
   kld.commit, with kld.patches (the model repo's patch files at their commit) applied when it names any. Upstream's
   compare refuses two runs whose texts tokenize differently, so the texts stay pinned while the trees move on.
 
-It reads the source tree deep-mountain/bench/build.sh clones, so run that first.
+It reads the source tree ../../bench/build.sh clones, so run that first.
 
-   python3 deep-mountain/bench/corpus.py
+   python3 ../../bench/corpus.py
 """
 import shutil
 import subprocess
@@ -55,12 +55,16 @@ def main():
     gone = [c for c in sorted(need) if subprocess.run(["git", "-C", str(src), "cat-file", "-e", f"{c}^{{commit}}"],
                                                       capture_output=True).returncode]
     if gone:
-        sys.exit(f"no mlx-serve commit {', '.join(c[:8] for c in gone)} in {src}: run sh deep-mountain/bench/build.sh "
+        sys.exit(f"no mlx-serve commit {', '.join(c[:8] for c in gone)} in {src}: run sh ../../bench/build.sh "
                  "first")
     out = bench.OUT / "corpus"
     out.mkdir(parents=True, exist_ok=True)
-    home = bench.REPO if spec["gate"]["from"] == "repo" else src
-    block = "\n\n".join(f"=== {f} ===\n" + git(home, "show", f"{gate}:{f}", text=True) for f in spec["gate"]["files"])
+    def gate_text(f):
+        if spec["gate"]["from"] == "repo":
+            return bench.frozen_input(gate, f).decode()
+        return git(src, "show", f"{gate}:{f}", text=True)
+
+    block = "\n\n".join(f"=== {f} ===\n" + gate_text(f) for f in spec["gate"]["files"])
     (out / "gate.txt").write_text("\n\n".join([block] * 16))
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["tar", "-x", "-C", tmp], input=git(src, "archive", grow), check=True)
@@ -71,7 +75,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["tar", "-x", "-C", tmp], input=git(src, "archive", kld), check=True)
             for p in patches["files"]:
-                diff = git(bench.REPO, "show", f"{patches['commit']}:{p}")
+                diff = bench.frozen_input(patches["commit"], p)
                 subprocess.run(["patch", "-s", "-p1", "-d", tmp], input=diff, check=True, stdout=subprocess.DEVNULL)
             for f in bench.KLD_FILES:
                 (out / "kld" / f).parent.mkdir(parents=True, exist_ok=True)

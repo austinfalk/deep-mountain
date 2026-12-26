@@ -1,0 +1,230 @@
+{
+  "source": "Each series names its own source. The first, series 0: bench.py noise over nine panels of the 8-bit pack at dd863408 on stock 26.12.2, served with --ctx-size 262144 and --kv-quant 8, over windows oq1, nq8a and nq8b on deep-mountain's harness; it replaces window w1b's series",
+  "series": [
+    {
+      "key": {
+        "model": [
+          "Qwen4-35B-A3B-MLX-Serve-8bit",
+          "Qwen4-35B-A3B-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-stock"
+        ],
+        "panel": [
+          "qwen4-1"
+        ],
+        "effort": [
+          "conc=none depth=none edit=none follow=none greedy=none prefill=default t1=none think=low thinkdef=default"
+        ],
+        "harness": [
+          "0015267399a7",
+          "815e8a8393c4",
+          "98d760b53518"
+        ],
+        "workloads": [
+          "all"
+        ]
+      },
+      "noise": {
+        "greedy_med": 0.01,
+        "t1_med": 0.018,
+        "t1_tot": 0.011,
+        "edit_chars_med": 0.012,
+        "think_med": 0.038,
+        "think_tot": 0.03,
+        "thinkdef_med": 0.015,
+        "thinkdef_tot": 0.016,
+        "c2_aggregate": 0.004,
+        "c4_aggregate": 0.003,
+        "p3k_med": 0.023,
+        "p10k_med": 0.014,
+        "p30k_med": 0.015,
+        "follow_p3k_s": 0.028,
+        "follow_p10k_s": 0.042,
+        "follow_p30k_s": 0.069,
+        "startup_s": 0.089,
+        "depth_0": 0.057,
+        "depth_1": 0.075,
+        "drafted_per_round": 0.078,
+        "copy_per_round": 0.016
+      },
+      "windows": [
+        "nq8a",
+        "nq8b",
+        "oq1"
+      ],
+      "source": "Nine panels of config q8 (the pack ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit at dd863408, --ctx-size 262144 --kv-quant 8, vision on, the prefix cache at its auto size), on stock 26.12.2 and deep-mountain harness 0015267: ledger rows 28, 30 and 32 in window oq1 (2026-12-08 19:00-20:04, alternated with an oQ6e pack), 34-36 in nq8a and 37-39 in nq8b (22:44-00:12; nq8b began 50 s after nq8a ended). No row is flagged and no GPU fault came during any of the three windows. The key names the pack's folder and no launch args; from 2026-12-10 it also names workloads all, the full panel only. On 2026-12-12 the served packs moved to flat folders directly under the models directory and this pack's folder was renamed from `ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit` to `Qwen4-35B-A3B-8bit`; the key names both, so these measured figures carry over and the rows above, taken under the old name, stay inside the series. The pack's bytes did not change: a per-file manifest of the folder (each entry's path, size and type) taken before and after the rename holds the same 26 entries, the 25 files of config/model-pack.sha256 and fetch.sh's .verified stamp.",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Qwen4-35B-A3B-MLX-Serve-8bit",
+          "Qwen4-35B-A3B-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-stock"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --prefix-cache-mem 8GB --warmup-full"
+        ],
+        "env": [
+          "none"
+        ],
+        "panel": [
+          "qwen4-1"
+        ],
+        "workloads": [
+          "prefill follow"
+        ],
+        "switch": [
+          "none"
+        ],
+        "effort": [
+          "conc=none depth=none edit=none follow=none greedy=none prefill=default t1=none think=low thinkdef=default"
+        ],
+        "harness": [
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "p3k_med": 0.001,
+        "p10k_med": 0.001,
+        "p30k_med": 0.001,
+        "follow_p3k_s": 0.028,
+        "follow_p10k_s": 0.028,
+        "follow_p30k_s": 0.051,
+        "startup_s": 0.033,
+        "drafted_per_round": 0.088,
+        "copy_per_round": 1.732
+      },
+      "windows": [
+        "e5q-1",
+        "e5q-2"
+      ],
+      "source": "bench.py noise over config q8m8pf's own runs, ledger rows 69, 70, 73 in window e5q-1; 75, 76 in window e5q-2. On 2026-12-12 the served packs moved to flat folders directly under the models directory and this pack's folder was renamed from `ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit` to `Qwen4-35B-A3B-8bit`; the key names both, so these measured figures carry over and the rows above, taken under the old name, stay inside the series. The pack's bytes did not change: a per-file manifest of the folder (each entry's path, size and type) taken before and after the rename holds the same 26 entries, the 25 files of config/model-pack.sha256 and fetch.sh's .verified stamp.",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Qwen4-35B-A3B-MLX-Serve-8bit",
+          "Qwen4-35B-A3B-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-stock"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --prefill-chunk 4096 --prefix-cache-mem 8GB --warmup-full"
+        ],
+        "env": [
+          "none"
+        ],
+        "panel": [
+          "qwen4-1"
+        ],
+        "workloads": [
+          "prefill follow"
+        ],
+        "switch": [
+          "none"
+        ],
+        "effort": [
+          "conc=none depth=none edit=none follow=none greedy=none prefill=default t1=none think=low thinkdef=default"
+        ],
+        "harness": [
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "p3k_med": 0.022,
+        "p10k_med": 0.002,
+        "p30k_med": 0.001,
+        "follow_p3k_s": 0.027,
+        "follow_p10k_s": 0.053,
+        "follow_p30k_s": 0.731,
+        "startup_s": 0.036,
+        "drafted_per_round": 0.071,
+        "copy_per_round": 1.453
+      },
+      "windows": [
+        "e5q-1",
+        "e5q-2"
+      ],
+      "source": "bench.py noise over config q8m8c4pf's own runs, ledger rows 68, 71, 72 in window e5q-1; 74, 77 in window e5q-2. On 2026-12-12 the served packs moved to flat folders directly under the models directory and this pack's folder was renamed from `ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit` to `Qwen4-35B-A3B-8bit`; the key names both, so these measured figures carry over and the rows above, taken under the old name, stay inside the series. The pack's bytes did not change: a per-file manifest of the folder (each entry's path, size and type) taken before and after the rename holds the same 26 entries, the 25 files of config/model-pack.sha256 and fetch.sh's .verified stamp.",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Qwen4-35B-A3B-Spellbreaker-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-inkling2-m1-f41f9a73"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --max-resident-models 3 --model-dir ~/.mlx-serve/models --prefill-chunk 4096 --prefix-cache-mem 8GB --warmup-full"
+        ],
+        "env": [
+          "none"
+        ],
+        "panel": [
+          "qwen4-1"
+        ],
+        "workloads": [
+          "all"
+        ],
+        "switch": [
+          "local/Inkling-2-Mini-8bit"
+        ],
+        "effort": [
+          "conc=none depth=none edit=none follow=none greedy=none prefill=default t1=none think=low thinkdef=default"
+        ],
+        "harness": [
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "greedy_med": 0.016,
+        "t1_med": 0.028,
+        "t1_tot": 0.012,
+        "edit_chars_med": 0.013,
+        "think_med": 0.006,
+        "think_tot": 0.014,
+        "thinkdef_med": 0.03,
+        "thinkdef_tot": 0.025,
+        "c2_aggregate": 0.015,
+        "c4_aggregate": 0.019,
+        "p3k_med": 0.023,
+        "p10k_med": 0.02,
+        "p30k_med": 0.008,
+        "follow_p3k_s": 0.072,
+        "follow_p10k_s": 0.613,
+        "follow_p30k_s": 0.063,
+        "startup_s": 0.467,
+        "depth_0": 0.052,
+        "depth_1": 0.111,
+        "drafted_per_round": 0.023,
+        "copy_per_round": 0.02
+      },
+      "windows": [
+        "sq-1",
+        "sq-2"
+      ],
+      "source": "bench.py noise over config sb8shared's own runs, ledger rows 79, 81, 84 in window sq-1; 92, 95 in window sq-2",
+      "confound": null
+    }
+  ]
+}

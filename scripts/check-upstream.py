@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the newest release against local recipe commits and replay its patches on a local engine commit."""
+"""Check the newest release against pinned recipes and replay its patches on a local engine commit."""
 import argparse
 import hashlib
 import importlib.util
@@ -31,12 +31,21 @@ def patches(rel, parent):
     want = {k: v for k, v in rel["engine"].items() if k not in ("binary_sha256", "patches_sha256")}
     bundle = []
     for model, source in sorted(rel["recipes"].items()):
-        path = parent / source["repo"].split("/")[1]
-        at = source["commit"]
-        try:
-            recipe = json.loads(git(path, "cat-file", "blob", f"{at}:recipe.json"))
-        except (OSError, subprocess.CalledProcessError, ValueError) as e:
-            raise ValueError(f"{model}: cannot read recipe.json at {at[:12]}") from e
+        local = "path" in source or parent is None
+        if local:
+            # Older releases can reuse these inputs only if both engine and launch hashes match below.
+            entry = json.loads(release.SVC.REGISTRY.read_bytes())["recipes"][model]
+            if "path" in source and entry != {k: v for k, v in source.items() if k != "launch_sha256"}:
+                raise ValueError(f"{model}: local content pins differ")
+            recipe, _ = release.CR.local_inputs(model, entry)
+            at = entry["sha256"]
+        else:
+            path = parent / source["repo"].split("/")[1]
+            at = source["commit"]
+            try:
+                recipe = json.loads(git(path, "cat-file", "blob", f"{at}:recipe.json"))
+            except (OSError, subprocess.CalledProcessError, ValueError) as e:
+                raise ValueError(f"{model}: cannot read recipe.json at {at[:12]}") from e
         if not isinstance(recipe, dict) or recipe.get("model") != model or recipe.get("engine") != want:
             raise ValueError(f"{model}: model or engine differs at {at[:12]}")
         if recipe.get("launch_sha256") != source["launch_sha256"] or release.CR.launch_sha256(recipe) != source["launch_sha256"]:
@@ -46,7 +55,7 @@ def patches(rel, parent):
         for p in want["patches"]:
             name = p["path"]
             try:
-                data = git(path, "cat-file", "blob", f"{at}:{name}")
+                data = (release.ROOT / name).read_bytes() if local else git(path, "cat-file", "blob", f"{at}:{name}")
             except subprocess.CalledProcessError as e:
                 raise ValueError(f"{model}: missing {name} at {at[:12]}") from e
             if hashlib.sha256(data).hexdigest() != p["sha256"]:
@@ -81,7 +90,7 @@ def replay(engine, commit, bundle):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", type=Path, help="local mlx-serve repository")
-    parser.add_argument("--recipes", type=Path, default=release.ROOT.parent, help="parent of the model checkouts")
+    parser.add_argument("--recipes", type=Path, help="parent of historical model checkouts for legacy releases")
     parser.add_argument("--onto", help="also try a local upstream commit (full SHA)")
     args = parser.parse_args(argv)
     rel = release.newest(release.RELEASES)

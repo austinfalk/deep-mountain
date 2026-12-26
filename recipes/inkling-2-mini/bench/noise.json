@@ -1,0 +1,588 @@
+{
+  "source": "Series 0 and 1: bench.py noise over r6's control rows on deep-mountain's harness, in place of the two earlier series; follow_p10k_s alone keeps its earlier figure. The rest: one series per config of the 2026-12-09 decisions, each over that config's own runs (its entry's source)",
+  "series": [
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-Uncensored-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "panel": [
+          "inkling-1"
+        ],
+        "effort": [
+          "conc=minimal depth=minimal edit=minimal follow=minimal greedy=minimal prefill=default t1=minimal think=medium thinkdef=default"
+        ],
+        "harness": [
+          "0015267399a7",
+          "815e8a8393c4",
+          "98d760b53518"
+        ],
+        "workloads": [
+          "all"
+        ]
+      },
+      "noise": {
+        "greedy_med": 0.013,
+        "t1_med": 0.009,
+        "t1_tot": 0.022,
+        "edit_chars_med": 0.005,
+        "think_med": 0.036,
+        "think_tot": 0.018,
+        "thinkdef_med": 0.026,
+        "thinkdef_tot": 0.016,
+        "c2_aggregate": 0.021,
+        "c4_aggregate": 0.016,
+        "p3k_med": 0.003,
+        "p10k_med": 0.001,
+        "p30k_med": 0.001,
+        "follow_p3k_s": 0.019,
+        "follow_p30k_s": 0.049,
+        "startup_s": 0.056,
+        "depth_0": 0.009,
+        "depth_1": 0.016,
+        "plain_step_ms": 0.009,
+        "drafted_per_round": 0.026,
+        "copy_per_round": 0.007,
+        "plain_share": 0.045
+      },
+      "windows": [
+        "base6a",
+        "base6b"
+      ],
+      "source": "Six control panels of r6 (build 26.12.2-inkling2-m1-f41f9a73), ledger rows 220-225: three in window base6a (13:16-15:45) and three in base6b (16:17-17:28), 2026-12-08, deep-mountain harness 0015267. The key leaves out the build that bench.py noise printed, so every 26.12.2 build of this pack reads it. follow_p10k_s is in the next series: all six runs here recorded 0.32 s, a noise of 0, which the harness refuses.",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-Uncensored-8bit"
+        ],
+        "release": [
+          "26.11.4",
+          "26.12.2"
+        ],
+        "effort": [
+          "minimal"
+        ],
+        "harness": [
+          "b12c1c2",
+          "2c88eb5",
+          "0015267",
+          "815e8a8",
+          "98d760b"
+        ],
+        "harness_also": [
+          "090883b3fb18"
+        ],
+        "workloads": [
+          "all"
+        ]
+      },
+      "noise": {
+        "follow_p10k_s": 0.017
+      },
+      "windows": [
+        "2026-12-05T23:47",
+        "2026-12-06T14:13"
+      ],
+      "source": "Carried from the series this file held before r6's: the larger of r5's and v26122i's noise at minimal, six panels each over two windows (ledger rows 202, 204-206, 209, 210, 212-214 and 216-218). Kept for follow_p10k_s alone, which r6's own six runs could not measure (all read 0.32 s).",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-inkling2-m1-f41f9a73"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --prefill-chunk 4096 --prefix-cache-mem 16GB --warmup-full"
+        ],
+        "env": [
+          "MLX_MAX_MB_PER_BUFFER=1000000 MLX_MAX_OPS_PER_BUFFER=100"
+        ],
+        "panel": [
+          "inkling-1"
+        ],
+        "workloads": [
+          "prefill follow"
+        ],
+        "switch": [
+          "none"
+        ],
+        "effort": [
+          "conc=minimal depth=minimal edit=minimal follow=minimal greedy=minimal prefill=default t1=minimal think=medium thinkdef=default"
+        ],
+        "harness": [
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "p3k_med": 0.001,
+        "p10k_med": 0.001,
+        "follow_p3k_s": 0.02,
+        "plain_step_ms": 0.015,
+        "drafted_per_round": 0.243,
+        "plain_share": 0.237,
+        "p30k_med": 0.001
+      },
+      "windows": [
+        "e5i-1",
+        "e5i-2"
+      ],
+      "source": "bench.py noise over config inkpf's own runs, ledger rows 235, 236, 239 in window e5i-1; 241, 242 in window e5i-2; p30k_med set to 0.001, the 3-decimal floor, because the runs varied by under 0.05%, which bench.py noise rounds to 0 and leaves out",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-inkling2-m1-f41f9a73"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --prefix-cache-mem 16GB --warmup-full"
+        ],
+        "env": [
+          "MLX_MAX_MB_PER_BUFFER=1000000 MLX_MAX_OPS_PER_BUFFER=100"
+        ],
+        "panel": [
+          "inkling-1"
+        ],
+        "workloads": [
+          "prefill follow"
+        ],
+        "switch": [
+          "none"
+        ],
+        "effort": [
+          "conc=minimal depth=minimal edit=minimal follow=minimal greedy=minimal prefill=default t1=minimal think=medium thinkdef=default"
+        ],
+        "harness": [
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "p3k_med": 0.001,
+        "follow_p30k_s": 0.012,
+        "startup_s": 0.036,
+        "plain_step_ms": 0.002,
+        "drafted_per_round": 0.232,
+        "plain_share": 0.268,
+        "p10k_med": 0.001,
+        "p30k_med": 0.001
+      },
+      "windows": [
+        "e5i-1",
+        "e5i-2"
+      ],
+      "source": "bench.py noise over config inkdefchunk's own runs, ledger rows 234, 237, 238 in window e5i-1; 240, 243 in window e5i-2; p10k_med and p30k_med set to 0.001, the 3-decimal floor, because the runs varied by under 0.05%, which bench.py noise rounds to 0 and leaves out",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-inkling2-m1-f41f9a73"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --prefill-chunk 4096 --prefix-cache-mem 16GB --warmup-full"
+        ],
+        "env": [
+          "MLX_MAX_MB_PER_BUFFER=1000000 MLX_MAX_OPS_PER_BUFFER=100"
+        ],
+        "panel": [
+          "inkling-1"
+        ],
+        "workloads": [
+          "all"
+        ],
+        "switch": [
+          "none"
+        ],
+        "effort": [
+          "conc=minimal depth=minimal edit=minimal follow=minimal greedy=minimal prefill=default t1=minimal think=medium thinkdef=default"
+        ],
+        "harness": [
+          "0015267399a7",
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "greedy_med": 0.012,
+        "t1_med": 0.017,
+        "t1_tot": 0.025,
+        "edit_chars_med": 0.006,
+        "think_med": 0.048,
+        "think_tot": 0.033,
+        "thinkdef_med": 0.031,
+        "thinkdef_tot": 0.023,
+        "c2_aggregate": 0.016,
+        "c4_aggregate": 0.029,
+        "p3k_med": 0.002,
+        "p10k_med": 0.001,
+        "p30k_med": 0.001,
+        "follow_p3k_s": 0.016,
+        "follow_p10k_s": 0.014,
+        "follow_p30k_s": 0.025,
+        "startup_s": 0.064,
+        "depth_0": 0.059,
+        "depth_1": 0.039,
+        "plain_step_ms": 0.014,
+        "drafted_per_round": 0.016,
+        "copy_per_round": 0.012,
+        "plain_share": 0.045
+      },
+      "windows": [
+        "ink1",
+        "ink1b",
+        "si-1",
+        "si-2"
+      ],
+      "source": "bench.py noise over config ink8's own runs, ledger rows 226, 230 in window ink1; 232 in window ink1b; 246 in window si-1; 257 in window si-2",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-Spellbreaker-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-inkling2-m1-f41f9a73"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --prefill-chunk 4096 --prefix-cache-mem 16GB --warmup-full"
+        ],
+        "env": [
+          "MLX_MAX_MB_PER_BUFFER=1000000 MLX_MAX_OPS_PER_BUFFER=100"
+        ],
+        "panel": [
+          "inkling-1"
+        ],
+        "workloads": [
+          "all"
+        ],
+        "switch": [
+          "none"
+        ],
+        "effort": [
+          "conc=minimal depth=minimal edit=minimal follow=minimal greedy=minimal prefill=default t1=minimal think=medium thinkdef=default"
+        ],
+        "harness": [
+          "0015267399a7",
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "greedy_med": 0.011,
+        "t1_med": 0.019,
+        "t1_tot": 0.021,
+        "edit_chars_med": 0.006,
+        "think_med": 0.054,
+        "think_tot": 0.033,
+        "thinkdef_med": 0.046,
+        "thinkdef_tot": 0.031,
+        "c2_aggregate": 0.021,
+        "c4_aggregate": 0.009,
+        "p3k_med": 0.001,
+        "p10k_med": 0.001,
+        "follow_p3k_s": 0.02,
+        "follow_p10k_s": 0.259,
+        "follow_p30k_s": 0.019,
+        "startup_s": 0.454,
+        "depth_0": 0.032,
+        "depth_1": 0.04,
+        "plain_step_ms": 0.049,
+        "drafted_per_round": 0.039,
+        "copy_per_round": 0.01,
+        "plain_share": 0.148,
+        "p30k_med": 0.001
+      },
+      "windows": [
+        "ink1",
+        "ink1b",
+        "si-1",
+        "si-2"
+      ],
+      "source": "bench.py noise over config inksb's own runs, ledger rows 227, 231 in window ink1; 233 in window ink1b; 249 in window si-1; 254 in window si-2; p30k_med set to 0.001, the 3-decimal floor, because the runs varied by under 0.05%, which bench.py noise rounds to 0 and leaves out",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-inkling2-m1-f41f9a73"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --max-resident-models 3 --model-dir ~/.mlx-serve/models --prefill-chunk 4096 --prefix-cache-mem 8GB --warmup-full"
+        ],
+        "env": [
+          "MLX_MAX_MB_PER_BUFFER=1000000 MLX_MAX_OPS_PER_BUFFER=100"
+        ],
+        "panel": [
+          "inkling-1"
+        ],
+        "workloads": [
+          "all"
+        ],
+        "switch": [
+          "ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit"
+        ],
+        "effort": [
+          "conc=minimal depth=minimal edit=minimal follow=minimal greedy=minimal prefill=default t1=minimal think=medium thinkdef=default"
+        ],
+        "harness": [
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "greedy_med": 0.011,
+        "t1_med": 0.006,
+        "t1_tot": 0.009,
+        "edit_chars_med": 0.007,
+        "think_med": 0.025,
+        "think_tot": 0.022,
+        "thinkdef_med": 0.02,
+        "thinkdef_tot": 0.014,
+        "c2_aggregate": 0.029,
+        "c4_aggregate": 0.024,
+        "p3k_med": 0.003,
+        "p10k_med": 0.001,
+        "p30k_med": 0.001,
+        "follow_p10k_s": 0.016,
+        "follow_p30k_s": 0.018,
+        "startup_s": 0.084,
+        "depth_0": 0.033,
+        "depth_1": 0.023,
+        "plain_step_ms": 0.003,
+        "drafted_per_round": 0.031,
+        "copy_per_round": 0.005,
+        "plain_share": 0.034
+      },
+      "windows": [
+        "si-1",
+        "si-2"
+      ],
+      "source": "bench.py noise over config inkshared's own runs, ledger rows 244, 248, 250 in window si-1; 253, 255 in window si-2",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "26.12.2-inkling2-m1-f41f9a73"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --max-resident-models 3 --model-dir ~/.mlx-serve/models --prefill-chunk 4096 --prefix-cache-mem 8GB --warmup-full"
+        ],
+        "env": [
+          "none"
+        ],
+        "panel": [
+          "inkling-1"
+        ],
+        "workloads": [
+          "all"
+        ],
+        "switch": [
+          "ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit"
+        ],
+        "effort": [
+          "conc=minimal depth=minimal edit=minimal follow=minimal greedy=minimal prefill=default t1=minimal think=medium thinkdef=default"
+        ],
+        "harness": [
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "greedy_med": 0.008,
+        "t1_med": 0.015,
+        "t1_tot": 0.01,
+        "edit_chars_med": 0.003,
+        "think_med": 0.06,
+        "think_tot": 0.037,
+        "thinkdef_med": 0.03,
+        "thinkdef_tot": 0.027,
+        "c2_aggregate": 0.018,
+        "c4_aggregate": 0.029,
+        "p3k_med": 0.002,
+        "follow_p3k_s": 0.017,
+        "follow_p10k_s": 0.106,
+        "follow_p30k_s": 0.012,
+        "startup_s": 0.034,
+        "depth_0": 0.046,
+        "depth_1": 0.045,
+        "plain_step_ms": 0.002,
+        "drafted_per_round": 0.032,
+        "copy_per_round": 0.011,
+        "plain_share": 0.035,
+        "p10k_med": 0.001,
+        "p30k_med": 0.001
+      },
+      "windows": [
+        "si-1",
+        "si-2"
+      ],
+      "source": "bench.py noise over config inksharedne's own runs, ledger rows 245, 247, 251 in window si-1; 252, 256 in window si-2; p10k_med and p30k_med set to 0.001, the 3-decimal floor, because the runs varied by under 0.05%, which bench.py noise rounds to 0 and leaves out",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "dev-inkling-pmenv"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --max-resident-models 3 --model-dir ~/.mlx-serve/models --prefill-chunk 4096 --prefix-cache-mem 8GB --warmup-full"
+        ],
+        "env": [
+          "none"
+        ],
+        "panel": [
+          "inkling-1"
+        ],
+        "workloads": [
+          "all"
+        ],
+        "switch": [
+          "ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit"
+        ],
+        "effort": [
+          "conc=minimal depth=minimal edit=minimal follow=minimal greedy=minimal prefill=default t1=minimal think=medium thinkdef=default"
+        ],
+        "harness": [
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "greedy_med": 0.009,
+        "t1_med": 0.012,
+        "t1_tot": 0.017,
+        "edit_chars_med": 0.007,
+        "think_med": 0.034,
+        "think_tot": 0.038,
+        "thinkdef_med": 0.019,
+        "thinkdef_tot": 0.015,
+        "c2_aggregate": 0.017,
+        "c4_aggregate": 0.028,
+        "p3k_med": 0.001,
+        "p10k_med": 0.001,
+        "p30k_med": 0.001,
+        "follow_p10k_s": 0.013,
+        "follow_p30k_s": 0.05,
+        "startup_s": 0.039,
+        "depth_0": 0.052,
+        "depth_1": 0.018,
+        "plain_step_ms": 0.006,
+        "drafted_per_round": 0.043,
+        "copy_per_round": 0.011,
+        "plain_share": 0.063
+      },
+      "windows": [
+        "pe-1",
+        "qi-1",
+        "qi-2"
+      ],
+      "source": "bench.py noise over config inkpmenv's own runs, ledger rows 258 in window pe-1; 272, 274 in window qi-1; 276, 279 in window qi-2",
+      "confound": null
+    },
+    {
+      "key": {
+        "model": [
+          "Inkling-2-Mini-Spellbreaker-8bit"
+        ],
+        "release": [
+          "26.12.2"
+        ],
+        "build": [
+          "dev-inkling-pmenv"
+        ],
+        "launch": [
+          "--ctx-size 262144 --kv-quant 8 --max-resident-models 3 --model-dir ~/.mlx-serve/models --prefill-chunk 4096 --prefix-cache-mem 8GB --warmup-full"
+        ],
+        "env": [
+          "none"
+        ],
+        "panel": [
+          "inkling-1"
+        ],
+        "workloads": [
+          "all"
+        ],
+        "switch": [
+          "ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit"
+        ],
+        "effort": [
+          "conc=minimal depth=minimal edit=minimal follow=minimal greedy=minimal prefill=default t1=minimal think=medium thinkdef=default"
+        ],
+        "harness": [
+          "98d760b53518"
+        ]
+      },
+      "noise": {
+        "greedy_med": 0.034,
+        "t1_med": 0.005,
+        "t1_tot": 0.005,
+        "edit_chars_med": 0.006,
+        "think_med": 0.046,
+        "think_tot": 0.031,
+        "thinkdef_med": 0.012,
+        "thinkdef_tot": 0.016,
+        "c2_aggregate": 0.021,
+        "c4_aggregate": 0.013,
+        "p3k_med": 0.003,
+        "p10k_med": 0.001,
+        "p30k_med": 0.001,
+        "follow_p10k_s": 0.04,
+        "follow_p30k_s": 0.009,
+        "startup_s": 0.039,
+        "depth_0": 0.091,
+        "depth_1": 0.03,
+        "plain_step_ms": 0.011,
+        "drafted_per_round": 0.029,
+        "copy_per_round": 0.004,
+        "plain_share": 0.043
+      },
+      "windows": [
+        "qi-1",
+        "qi-2"
+      ],
+      "source": "bench.py noise over config inksbpmenv's own runs, ledger rows 271, 273, 275 in window qi-1; 277, 278 in window qi-2",
+      "confound": null
+    }
+  ]
+}

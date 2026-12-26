@@ -1,0 +1,123 @@
+diff --git a/src/engines/mlx/cache/prefix_cache.zig b/src/engines/mlx/cache/prefix_cache.zig
+index 3632bf4f132dd4378092c6d99a1941f3ab31a781..85a586ba61c3ce00e2e3d65e92793e9b129fe92f 100644
+--- a/src/engines/mlx/cache/prefix_cache.zig
++++ b/src/engines/mlx/cache/prefix_cache.zig
+@@ -4813,6 +4813,15 @@ pub const HotPrefixCache = struct {
+         return false;
+     }
+ 
++    /// This slot no longer runs on the entry it restored from, so the entry stops being the one
++    /// `evictLruToAdmit`'s `protect_restored` shields. Unlike `dropLastRestored` it evicts
++    /// nothing: the eviction pass decides, and an entry the request turns out not to need
++    /// survives. Called where the admission pass hands a shared restore back.
++    pub fn clearLastRestored(self: *HotPrefixCache) void {
++        self.last_restored_used = null;
++        self.last_restored_shared = 0;
++    }
++
+     fn arcCapacity(self: *const HotPrefixCache) u64 {
+         return if (self.max_kv_bytes == 0) self.max_entries else self.max_kv_bytes;
+     }
+diff --git a/src/engines/mlx/prefill.zig b/src/engines/mlx/prefill.zig
+index f4e1453976d391d6450671d2922613f2e5647a15..7c694d3c540e25b43b328c3d211340bceb9144df 100644
+--- a/src/engines/mlx/prefill.zig
++++ b/src/engines/mlx/prefill.zig
+@@ -58,6 +58,22 @@ fn beginModulePrompt(slot: *Slot, binding: prefix_cache_mod.ModuleBinding, n: us
+     slot.moe_seq_offset = n;
+ }
+ 
++/// May the admission pass hand this request's hot-cache restore back and re-price it cold?
++/// Only a RAM entry the slot SHARES qualifies.
++///
++/// `restored_entry` is a RAM entry's id, and `bumpCounter` pre-increments, so 0 means no RAM
++/// entry was restored from: a disk restore (its buffers are the slot's own) and a DeepSeek-V4.1
++/// plugin resume (no entry at all) both read 0, and neither has a lien to give back. A
++/// checked-out restore is likewise the slot's own memory, which `WarmPrefix.creditedRows`
++/// already credits; dropping it would RAISE `needed`.
++///
++/// A shared prefix that splits on append also earns KV credit. Keep
++/// that credit. Retry only a shared restore that cannot donate any rows.
++/// Admission still needs to price the entire cold prefill after the drop.
++pub fn coldRetryEligible(restored_entry: u64, will_donate: bool, matched: u32) bool {
++    return restored_entry != 0 and !will_donate and matched > 0;
++}
++
+ fn restoreModulePrompt(sch: *Scheduler, slot: *Slot, binding: prefix_cache_mod.ModuleBinding) !usize {
+     const id = plugin_settle.slotId(slot.model.transformer.?.plugin.?, &slot.ctx);
+     var selected = modulePromptMatch(slot, binding, true);
+@@ -523,6 +539,45 @@ pub fn runPrefill(sch: *Scheduler, slot: *Slot) !void {
+                     evicted_live_bytes += cold_report.bytes;
+                     fits = cold_report.admitted;
+                     publishHotCacheResidency(sch);
++                } else if (coldRetryEligible(slot.restored_entry, probe.warm_will_donate, hot_matched)) {
++                    // A short match can keep a large entry alive. Release it before
++                    // evicting, then let Probe.call price all rows and checkpoints
++                    // again with zero matched tokens, just as on the module path.
++                    log.info("[scheduler] prefill does not fit: handing back the {d} prompt tokens this request restored, so the entry they pin can be evicted\n", .{hot_matched});
++                    // The restored spec contexts go first. Both were adopted at
++                    // `base + step == hot_matched` and the Generator asserts that equality, so a
++                    // context aligned to a match that no longer exists must not survive. Moved
++                    // out BY VALUE before the optional is cleared, the way `dflash_pass` and
++                    // `mtp_pass` hand them to the Generator: a `|*p|` capture points INTO the
++                    // optional, and deiniting through it after `= null` walks handles the tag
++                    // write has already abandoned (#266 is the SIGSEGV that shape caused).
++                    if (dflash_restored) |dfl| {
++                        dflash_restored = null;
++                        var drop_dfl = dfl;
++                        drop_dfl.deinit();
++                    }
++                    if (mtp_restored) |mtp| {
++                        mtp_restored = null;
++                        var drop_mtp = mtp.cache;
++                        drop_mtp.deinit();
++                    }
++                    // Hands the entry back whole (`releaseCheckout` is a no-op here: not checked
++                    // out), truncates the slot cache to 0 — which frees the slot's share of the
++                    // entry's handles — and resets the SSM entries, the qwen4 trunk and
++                    // `moe_seq_offset`. The same reset the boundary-tail refusal takes.
++                    resetRestoredSlot(slot);
++                    if (slot.prefix_cache) |hc| hc.clearLastRestored();
++                    hot_matched = 0;
++                    hot_checked_out = false;
++                    prefill_tokens = slot.full_prompt;
++                    probe.warm_matched = 0;
++                    probe.warm_capacity = 0;
++                    probe.warm_will_donate = false;
++                    publishHotCacheResidency(sch);
++                    const unpinned = slot.prefix_cache.?.evictLruToAdmit(slot.full_prompt.len, &probe, Probe.call, false);
++                    evicted_live_bytes += unpinned.bytes;
++                    fits = unpinned.admitted;
++                    publishHotCacheResidency(sch);
+                 };
+                 if (!fits) {
+                     const live_peers = scheduler_mod.liveDecodingCount(sch) + @intFromBool(sch.boundary_outer != null) + @as(usize, if (pr_group) |g| g.n else 0);
+@@ -804,3 +859,29 @@ test "sumInflightGeneratedTokens sums active slots, excludes finished/cancelled/
+     b.finished = true;
+     try testing.expectEqual(@as(u64, 0), sumInflightGeneratedTokens(active[0..]));
+ }
++
++test "coldRetryEligible: retain KV credits for shared prefixes that split on append" {
++    const checked_out = false;
++    const will_split = true;
++    try testing.expect(!coldRetryEligible(7, checked_out or will_split, 512));
++}
++
++test "coldRetryEligible: only a SHARED restore from a RAM entry may be handed back" {
++    // The 206K needle, refused on 2026-12-11: a 17-token chat-template match delivered 5 tokens
++    // of a 205,856-token prompt from a 110K entry and pinned all 2,250 MB of it. Shared, from a
++    // RAM entry: the one shape the admission pass may give back.
++    try testing.expect(coldRetryEligible(7, false, 5));
++
++    // Checked out: the entry's buffers are the slot's own and the bill credits them
++    // (`WarmPrefix.creditedRows`). Dropping it would raise `needed`, never lower it.
++    try testing.expect(!coldRetryEligible(7, true, 5));
++
++    // No RAM entry. `bumpCounter` pre-increments, so a live entry's id is never 0: a disk
++    // restore (slot-owned buffers) and a DeepSeek-V4.1 plugin resume (no entry) both read 0, and
++    // neither holds a lien on anything the cache could evict.
++    try testing.expect(!coldRetryEligible(0, false, 5));
++    try testing.expect(!coldRetryEligible(0, true, 110_285));
++
++    // A cold prefill has nothing to hand back, whatever the fields say.
++    try testing.expect(!coldRetryEligible(7, false, 0));
++}

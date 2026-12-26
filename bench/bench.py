@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Measure a model's setup on mlx-serve on this Mac: speed, accuracy against a reference, and the gates.
-Client-timed, standard library only. Run it from a model repo's top level, inside deep-mountain/bench/window.sh,
+Client-timed, standard library only. Run it from a recipe directory, inside ../../bench/window.sh,
 which stops the production server first, holds the GPU lock and restores production after.
 
-  python3 deep-mountain/bench/bench.py CMD ...      (`bench.py` below)
+  python3 ../../bench/bench.py CMD ...      (`bench.py` below)
 
   bench.py where              the results folder: $BENCH_OUT, else ~/.deep-mountain/bench/SERIES (recipe.json bench.series)
   bench.py run CONFIG         speed workloads; one line in the results folder's ledger.jsonl
@@ -45,7 +45,7 @@ which stops the production server first, holds the GPU lock and restores product
   bench.py check held         exit 0 when another live process holds the GPU lock
   bench.py step STEP | serve CONFIG | stop | show [N]
 
-A model repo holds recipe.json (its `bench` names the series, bench/noise.json and bench/settings.json),
+A recipe directory holds recipe.json (its `bench` names the series, bench/noise.json and bench/settings.json),
 bench/settings.json (everything model specific: SETTINGS below) and bench/configs/*.json. A CONFIG is a JSON file
 that names only what the candidate changes (KEYS lists them) from production: settings.bin and settings.pack with
 recipe.json's launch args and env. configs/control.json, {}, is production. The server runs on 127.0.0.1 at
@@ -69,7 +69,7 @@ KEYFILE = Path("~/.config/llm-server/api-key").expanduser()
 LOCK = Path("~/.mlx-serve/window.lock").expanduser()
 SERVER_COMM = "mlx-serve"  # exact basename of the server's executable
 SERVER_CHILD = None  # reap our own child while waiting for its group to disappear
-NO_REPO = "no model repo: run it from a model repo's top level, or set DEEP_MOUNTAIN_REPO to one"
+NO_REPO = "no model repo: run from recipes/<model> or set DEEP_MOUNTAIN_REPO to a recipe directory"
 
 
 GREEDY = [
@@ -505,19 +505,16 @@ def keys_disjoint(a, b):
 
 
 def model_repo():
-    """The model repo the bench serves: $DEEP_MOUNTAIN_REPO, else the superproject deep-mountain is a submodule
-    of, else the current git checkout when it holds recipe.json; None without one."""
+    """Explicit override or nearest recipe inside this working tree."""
     if os.environ.get("DEEP_MOUNTAIN_REPO"):
         return Path(os.environ["DEEP_MOUNTAIN_REPO"]).expanduser().resolve()
-    git = lambda d, *a: subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True).stdout.strip()
-    try:
-        sup = git(HERE, "rev-parse", "--show-superproject-working-tree")
-        if sup:
-            return Path(sup)
-        top = git(Path.cwd(), "rev-parse", "--show-toplevel")
-    except OSError:  # no git
-        return None
-    return Path(top) if top and (Path(top) / "recipe.json").is_file() else None
+    here = Path.cwd()
+    for folder in (here, *here.parents):
+        if (folder / "recipe.json").is_file():
+            return folder
+        if (folder / ".git").exists():
+            break
+    return None
 
 
 def results_home(series, env=os.environ):
@@ -591,8 +588,27 @@ def use(repo):
 def corpus(name="gate.txt"):
     p = OUT / "corpus" / name
     if not p.exists():
-        sys.exit(f"no corpus {p}: run python3 deep-mountain/bench/corpus.py")
+        sys.exit(f"no corpus {p}: run python3 ../../bench/corpus.py")
     return p.read_text()
+
+
+def frozen_input(commit, path):
+    """Reproduce model-history workloads without cloning a second Git repository."""
+    folder = REPO / "bench" / "frozen"
+    if not folder.exists():
+        return None
+    rel = f"{commit}/{path}.txt"
+    try:
+        digest = json.loads((folder / "index.json").read_bytes())[rel]
+        target = folder / rel
+        if ".." in target.parts or target.resolve(strict=True) != target:
+            raise ValueError("unsafe path")
+        data = target.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("digest mismatch")
+        return data
+    except (OSError, KeyError, ValueError) as error:
+        raise ValueError(f"invalid frozen input {rel}: {error}") from None
 
 
 def edit_source(path):
@@ -603,6 +619,9 @@ def edit_source(path):
             return (REPO / path).read_text()
         except OSError as e:
             sys.exit(f"the edit workload cannot read {path}: {e}")
+    frozen = frozen_input(commit, path)
+    if frozen is not None:
+        return frozen.decode()
     r = subprocess.run(["git", "-C", str(REPO), "show", f"{commit}:{path}"], capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"the edit workload cannot read {path} at {commit[:12]}: {r.stderr.strip()}")
@@ -835,13 +854,13 @@ def tok_problem(model_dir):
     try:
         t = Tok(model_dir)
     except OSError as e:
-        return f"cannot start {TOK_PY}: {e}; make it as deep-mountain/bench/README.md says"
+        return f"cannot start {TOK_PY}: {e}; make it as ../../bench/README.md says"
     try:
         n = t.count("Hello, world.")
         return None if n > 0 else f"the tokenizer in {model_dir} counted {n} tokens in a sentence"
     except (OSError, ValueError) as e:  # a child that died on import or on the file leaves no number to read
         return (f"{TOK_PY} could not count with {tokenizer_json(model_dir)} ({type(e).__name__}); "
-                "make the environment as deep-mountain/bench/README.md says")
+                "make the environment as ../../bench/README.md says")
     finally:
         t.close()
 
@@ -907,7 +926,7 @@ def own_pidfile():
     legacy = LEGACY_OUT / "server.pid"
     if PIDFILE is None:  # recipe.json names no series and BENCH_OUT is unset: OUT's pidfile cannot be found
         log("no results home (recipe.json names no bench.series, and BENCH_OUT is unset): stop reads only "
-            f"{legacy}. Run it as BENCH_OUT=HOME python3 deep-mountain/bench/bench.py stop")
+            f"{legacy}. Run it as BENCH_OUT=HOME python3 ../../bench/bench.py stop")
         return legacy
     if PIDFILE.exists():
         return PIDFILE
@@ -1058,8 +1077,8 @@ def held():
                 f"Wait for it to end; if pid {pid} is not bench.py, {recovery}")
     if what == "bench.py":
         return (f"another GPU job holds {LOCK}: a server bench.py serve started in {where}. Run "
-                f"`python3 deep-mountain/bench/bench.py stop` there; if that checkout is gone, {recovery}")
-    return (f"another GPU job holds {LOCK}: a window, deep-mountain/bench/build.sh or a model repo's install script "
+                f"`python3 ../../bench/bench.py stop` there; if that checkout is gone, {recovery}")
+    return (f"another GPU job holds {LOCK}: a window, ../../bench/build.sh or a model repo's install script "
             f"frees it when it ends. If none runs, {recovery}")
 
 
@@ -2411,7 +2430,7 @@ def env_at(commit):
     if not commit:
         return None
     if (commit, REPO) not in ENVS:
-        got = subprocess.run(["git", "-C", str(REPO), "show", f"{commit}:recipe.json"],
+        got = subprocess.run(["git", "-C", str(REPO), "show", f"{commit}:./recipe.json"],
                              capture_output=True, text=True)
         try:
             launch = json.loads(got.stdout)["launch"]
@@ -3797,8 +3816,8 @@ def seedcheck(cfg):
 def kld_missing():
     """What a kld step reads that is not there, as messages: upstream's collector and each file of the frozen corpus."""
     errs = [] if KLD_PY and KLD_PY.is_file() else \
-        [f"no {KLD_PY}: sh deep-mountain/bench/build.sh clones mlx-serve's source there (settings src)"]
-    return errs + [f"no corpus {OUT / 'corpus' / 'kld' / f}: run python3 deep-mountain/bench/corpus.py" for f in KLD_FILES
+        [f"no {KLD_PY}: sh ../../bench/build.sh clones mlx-serve's source there (settings src)"]
+    return errs + [f"no corpus {OUT / 'corpus' / 'kld' / f}: run python3 ../../bench/corpus.py" for f in KLD_FILES
                    if not (OUT / "corpus" / "kld" / f).is_file()]
 
 
@@ -3808,10 +3827,10 @@ def kldref_missing():
             (("reference", REFERENCE, "reference weights"), ("python.mlxlm", MLXLM_PY, "python with mlx-lm")) if v is None]
     errs += [f"no {v}: {how}" for v, how in ((REFERENCE, "fetch the reference weights there"),
                                              (MLXLM_PY, "make it with an mlx-lm that loads the reference: "
-                                                        "deep-mountain/bench/requirements-mlxlm.txt for Inkling, the "
+                                                        "../../bench/requirements-mlxlm.txt for Inkling, the "
                                                         "model repo's own for any other (Qwen4: its scripts/pins.sh)"))
              if v is not None and not v.exists()]
-    return errs + [f"no corpus {OUT / 'corpus' / 'kld' / f}: run python3 deep-mountain/bench/corpus.py" for f in KLD_FILES
+    return errs + [f"no corpus {OUT / 'corpus' / 'kld' / f}: run python3 ../../bench/corpus.py" for f in KLD_FILES
                    if not (OUT / "corpus" / "kld" / f).is_file()]
 
 
@@ -3881,7 +3900,7 @@ def kld(cfg):
 def kld_pairs(ref, name):
     """The short and the long captures of REF and NAME, or exit naming the ones missing."""
     if not (KLD_PY and KLD_PY.is_file()):
-        sys.exit(f"no {KLD_PY}: sh deep-mountain/bench/build.sh clones mlx-serve's source there (settings src)")
+        sys.exit(f"no {KLD_PY}: sh ../../bench/build.sh clones mlx-serve's source there (settings src)")
     pairs = [(OUT / "kld" / f"{ref}.{part}.json", OUT / "kld" / f"{name}.{part}.json") for part in ("short", "long")]
     gone = [str(p) for pair in pairs for p in pair if not p.exists()]
     if gone:
@@ -4043,7 +4062,7 @@ def instrument_missing(out, eng, shas=(), legacy=False):
         return f"the instrument check for {eng} is of another binary than {', '.join(x[:12] for x in other)}: {how}"
     if legacy and r.get("legacy") is not True:
         return (f"the instrument check for {eng} does not cover rows that record no sha256 of their binary: if {eng} "
-                f"still holds the binary they ran, set \"legacy\": true in {p} (deep-mountain/bench/README.md, "
+                f"still holds the binary they ran, set \"legacy\": true in {p} (../../bench/README.md, "
                 f"\"Rows from before bin_sha256\")")
     return None
 
@@ -4558,13 +4577,18 @@ def preflight(steps):
     A list of messages, empty when none would."""
     cfgs = [(cmd, load(path)) for cmd, path, _ in map(parse_step, steps) if path]  # probe and kldref serve no config
     errs = [why for why in map(tok_problem, dict.fromkeys(flag(c, "--model") for _, c in cfgs)) if why]
-    errs += [f"no corpus {OUT / 'corpus' / n}: run python3 deep-mountain/bench/corpus.py" for n in CORPUS
+    errs += [f"no corpus {OUT / 'corpus' / n}: run python3 ../../bench/corpus.py" for n in CORPUS
              if cfgs and not (OUT / "corpus" / n).is_file()]
     if any(cmd in ("run", "warm") and "edit" in c.get("workloads", WORKLOADS) for cmd, c in cfgs):
         commit = PANEL["edits"]["commit"]
         for path, _, _ in PANEL["edits"]["files"]:
             if commit is None and not (REPO / path).is_file():
                 errs.append(f"the edit workload's {path} is not in {REPO}")
+            elif commit and (REPO / "bench" / "frozen").exists():
+                try:
+                    frozen_input(commit, path)
+                except ValueError as error:
+                    errs.append(str(error))
             elif commit and subprocess.run(["git", "-C", str(REPO), "cat-file", "-e", f"{commit}:{path}"],
                                            capture_output=True).returncode:
                 errs.append(f"the edit workload's {path} is not at {commit[:12]} in {REPO}")
@@ -4903,12 +4927,12 @@ def unmigrated(cmd, args):
         return f"{old} links to {old.resolve()}, not to {OUT}: fix the link by hand"
     if old is not None and old.is_dir() and not old.is_symlink():
         return (f"{old} still holds this series' results, and results now live in {OUT}: once no window runs, move "
-                f"them with sh deep-mountain/bench/migrate-home.sh (deep-mountain/bench/README.md, \"Where results "
+                f"them with sh ../../bench/migrate-home.sh (../../bench/README.md, \"Where results "
                 f"live\")")
     if LEGACY_OUT is None or LEGACY_OUT.is_symlink() or not LEGACY_OUT.is_dir():
         return None
     return (f"{LEGACY_OUT} still holds this checkout's results, and results now live in {OUT}: once no window "
-            f"runs, move them with sh deep-mountain/bench/migrate-out.sh (deep-mountain/bench/README.md, \"Where "
+            f"runs, move them with sh ../../bench/migrate-out.sh (../../bench/README.md, \"Where "
             f"results live\")")
 
 

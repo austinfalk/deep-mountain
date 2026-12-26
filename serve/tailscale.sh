@@ -2,9 +2,9 @@
 # Run Tailscale as a system daemon and join the tailnet, as one of your
 # devices, or as a tagged server when LLM_TAG is set. Apply
 # config/tailscale-policy.hujson in the admin console first (README.md).
-# From the model repo's top level:
+# From the Deep Mountain root:
 #
-#     sudo sh deep-mountain/serve/tailscale.sh
+#     sudo sh serve/tailscale.sh
 set -eu
 SERVE=$(cd "$(dirname "$0")" && pwd)
 DM_LOGIN_MUTATION=yes
@@ -22,7 +22,7 @@ step "Tailscale daemon"
 # a restart. It runs from a root-owned copy, not Homebrew's prefix, which the
 # user owns: there, anything running as the user could swap the binary and
 # become root at its next start.
-[ -x "$BREW_PREFIX/bin/tailscaled" ] || die "no tailscaled in $BREW_PREFIX/bin: run sh deep-mountain/serve/install.sh first"
+[ -x "$BREW_PREFIX/bin/tailscaled" ] || die "no tailscaled in $BREW_PREFIX/bin: run sh serve/install.sh first"
 [ "$BREW_PREFIX" != /usr/local ] || die "Homebrew is in /usr/local, where it would own $TAILSCALED. Use Homebrew in /opt/homebrew."
 require_login
 mkdir -p "$(dirname "$TAILSCALED")"

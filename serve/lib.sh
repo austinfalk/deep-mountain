@@ -1,15 +1,12 @@
 # shellcheck shell=sh disable=SC2034
 #
-# Shared by serve/'s scripts, and by a model repo's own scripts, which source
-# it from the submodule. A caller sets SERVE, this folder, first:
+# Shared by serve/'s scripts, and by recipe scripts, which source
+# it from this checkout. A caller sets SERVE, this folder, first:
 #
 #     SERVE=$(cd "$(dirname "$0")" && pwd)
 #     . "$SERVE/lib.sh"
 #
-# The machine's settings are the model repo's config.env: LLM_REPO, which a
-# model repo's script sets, or else the repo that holds this checkout as its
-# deep-mountain/ submodule, as its .gitmodules says. A clone of its own, also
-# named deep-mountain/ by default, has no such repo above it, and stops.
+# The machine's settings live in config.env at the checkout root.
 #
 # A setup script is idempotent: a second run changes nothing and says so. It
 # checks its own result before it reports success, and if it stops the
@@ -46,13 +43,7 @@ require_login() {
 		|| die "cannot confirm the original login generation"
 }
 
-# --- the model repo -------------------------------------------------------------
-if [ -z "${LLM_REPO:-}" ]; then
-	LLM_REPO=$(cd "$SERVE/../.." && pwd)
-	{ [ "$(cd "$LLM_REPO/deep-mountain/serve" 2>/dev/null && pwd)" = "$SERVE" ] \
-		&& grep -Eq '^[[:space:]]*path[[:space:]]*=[[:space:]]*deep-mountain[[:space:]]*$' "$LLM_REPO/.gitmodules" 2>/dev/null; } \
-		|| die "no model repo: run serve/ from a model repo that holds deep-mountain as a submodule (see serve/README.md)"
-fi
+DM_ROOT=$(cd "$SERVE/.." && pwd) || exit 1
 
 # --- PATH -------------------------------------------------------------------
 # sudo does not reliably carry Homebrew's bin directory, so set it explicitly.
@@ -65,9 +56,9 @@ PATH="$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
 
 # --- configuration ------------------------------------------------------------
-if [ -f "$LLM_REPO/config.env" ]; then
+if [ -f "$DM_ROOT/config.env" ]; then
 	# shellcheck source=/dev/null
-	. "$LLM_REPO/config.env"
+	. "$DM_ROOT/config.env"
 fi
 : "${LLM_USER:=${SUDO_USER:-$(id -un)}}"
 : "${LLM_TAG:=}"
@@ -302,7 +293,7 @@ url_port() {
 
 # gpu_lock: take the machine's GPU lock, ~/.mlx-serve/window.lock, which a
 # bench window, a build or anything that starts mlx-serve holds, until the
-# script exits. Who holds it comes from deep-mountain/bench/lib.sh.
+# script exits. Who holds it comes from bench/lib.sh.
 gpu_lock() {
 	require_login
 	H=$SERVE/../bench
@@ -322,7 +313,7 @@ gpu_lock() {
 # Fills @NAME@ in the file TEMPLATE with $NAME, for each NAME in RENDER_VARS,
 # an upper-case shell name such as LLM_PORT, and installs it atomically.
 # Refuses to install anything with a placeholder left unfilled, and lints
-# plists. A model repo's lib.sh adds its own names to RENDER_VARS.
+# plists. A recipe's lib.sh adds its own names to RENDER_VARS.
 RENDER_VARS=LLM_BATTERY_SHUTDOWN_PCT
 render() {
 	if [ "${DM_LOGIN_MUTATION:-}" = yes ]; then require_login; fi

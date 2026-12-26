@@ -203,6 +203,13 @@ def check_recipes(recipes):
     errs = []
     for n, r in sorted(recipes.items()):
         where = f"recipes {n}"
+        if isinstance(r, dict) and "path" in r:
+            try:
+                CR.local_entry(n, {k: v for k, v in r.items() if k != "launch_sha256"})
+            except ValueError as e:
+                errs.append(str(e))
+            errs += hexes(where + " launch_sha256", r.get("launch_sha256"), 64, "sha256")
+            continue
         errs += fields(where, r, ("repo", "commit", "launch_sha256"))
         if not isinstance(r, dict):
             continue
@@ -274,6 +281,8 @@ def check_pins(registry):
     recipe change before it is pinned, and an install that reads it lands whatever the default branch holds that
     day. This is a rule on recipes.json and not on any release, so it holds for every recipe the file lists,
     whether or not a release records that recipe."""
+    if isinstance(registry, dict) and registry.get("schema") == CR.LOCAL:
+        return CR.check_registry(registry)
     pins = (registry if isinstance(registry, dict) else {}).get("recipes")
     pins = pins if isinstance(pins, dict) else {}
     head = [n for n in sorted(pins) if isinstance(pins[n], dict) and pins[n].get("commit") is None]
@@ -324,6 +333,26 @@ def check_tree(rel, serve, registry):
         e, r = pins[n], mine[n] if isinstance(mine[n], dict) else {}
         if not isinstance(e, dict):
             errs.append(f"recipes.json's {n} is {e!r}, not an entry with a repo and a commit")
+            continue
+        if "path" in e:
+            if e != {k: v for k, v in r.items() if k != "launch_sha256"}:
+                errs.append(f"recipes {n}: local content pins differ from recipes.json")
+                continue
+            try:
+                recipe, _ = CR.local_inputs(n, e)
+                if r.get("launch_sha256") != CR.launch_sha256(recipe):
+                    errs.append(f"recipes {n}: launch digest differs")
+                engine = rel.get("engine")
+                if not isinstance(engine, dict) or engine_diff(engine, recipe["engine"]):
+                    errs.append(f"recipes {n}: engine differs")
+                else:
+                    digest = hashlib.sha256()
+                    for patch in recipe["engine"]["patches"]:
+                        digest.update((ROOT / patch["path"]).read_bytes())
+                    if engine.get("patches_sha256") != digest.hexdigest():
+                        errs.append(f"recipes {n}: combined patch digest differs")
+            except (ValueError, OSError) as error:
+                errs.append(str(error))
             continue
         if e.get("repo") != r.get("repo"):
             errs.append(f"recipes {n}: repo is {r.get('repo')!r}, and recipes.json's is {e.get('repo')!r}")
@@ -432,7 +461,7 @@ def check_installed(rel, record, cache=None):
     recipe caches beside the record, also the release's engine block against the recipe at the pinned commit."""
     out = []
     expect = lambda ok, good, bad: out.append(f"ok    {good}" if ok else f"FAIL  {bad}")
-    install = "run sh deep-mountain/serve/install.sh"
+    install = "run sh serve/install.sh"
     mine = rel.get("recipes") if isinstance(rel.get("recipes"), dict) else {}
     read = record.get("recipes") if isinstance(record.get("recipes"), dict) else {}
     for n in sorted(set(mine) | set(read)):
@@ -446,7 +475,8 @@ def check_installed(rel, record, cache=None):
         bad = [f"repo {got.get('repo')}, not {want.get('repo')}"] if got.get("repo") != want.get("repo") else []
         bad += [f"{k} {short(got.get(k))}, not {short(want.get(k))}" for k in ("commit", "launch_sha256")
                 if got.get(k) != want.get(k)]
-        expect(not bad, f"{n} is the release's recipe at {short(want.get('commit'))}",
+        bad += [f"{k} differs" for k in ("path", "sha256", "manifests") if got.get(k) != want.get(k)]
+        expect(not bad, f"{n} is the release's recipe at {short(want.get('commit') or want.get('sha256'))}",
                f"{n}: " + "; ".join(bad) + f": {install}")
         # Whether the install resolved that commit from the pin or from HEAD is how it was told, not what it
         # serves: a recipe's bytes are a function of its commit, and recipes.json pinning it is check_pins's rule.
@@ -495,6 +525,11 @@ def check_installed(rel, record, cache=None):
     return out
 
 
+def engine_diff(want, theirs):
+    return sorted(k for k in (set(want) - {"patches_sha256", "binary_sha256"}) | set(theirs or {})
+                  if (theirs or {}).get(k) != want.get(k))
+
+
 def engine_lines(rel, read, cache):
     """ok/FAIL lines for the release's engine block against each pinned recipe's own, read out of the bare cache
     the install fetched it into. The offline check cannot do this: it reads nothing outside the repo, so a
@@ -505,22 +540,30 @@ def engine_lines(rel, read, cache):
         return []
     out = []
     for n in sorted(read):
-        at = (read.get(n) or {}).get("commit")
-        if not isinstance(at, str):
-            continue
-        git = ["git", "-C", str(Path(cache) / f"{n}.git")]
-        r = subprocess.run(git + ["show", f"{at}:recipe.json"], capture_output=True, text=True)
-        if r.returncode:
-            out.append(f"info  {n}'s recipe at {short(at)} is not in {cache}, so the engine block was not compared")
-            continue
-        try:
-            theirs = (json.loads(r.stdout) or {}).get("engine")
-        except ValueError:
-            out.append(f"info  {n}'s recipe at {short(at)} is not JSON, so the engine block was not compared")
-            continue
-        # patches_sha256 and binary_sha256 are the release's own; a recipe pins neither.
-        bad = [k for k in sorted(set(want) - {"patches_sha256", "binary_sha256"})
-               if (theirs or {}).get(k) != want[k]]
+        pin = read.get(n) or {}
+        if "path" in pin:
+            try:
+                recipe, _ = CR.local_inputs(n, {k: v for k, v in pin.items() if k not in ("pinned", "launch_sha256")})
+                theirs, at = recipe["engine"], pin["sha256"]
+            except (ValueError, OSError) as error:
+                out.append(f"FAIL  {n}: {error}")
+                continue
+        else:
+            at = (read.get(n) or {}).get("commit")
+            if not isinstance(at, str):
+                continue
+            git = ["git", "-C", str(Path(cache) / f"{n}.git")]
+            r = subprocess.run(git + ["show", f"{at}:recipe.json"], capture_output=True, text=True)
+            if r.returncode:
+                out.append(f"info  {n}'s recipe at {short(at)} is not in {cache}, so the engine block was not compared")
+                continue
+            try:
+                theirs = (json.loads(r.stdout) or {}).get("engine")
+            except ValueError:
+                out.append(f"info  {n}'s recipe at {short(at)} is not JSON, so the engine block was not compared")
+                continue
+        bad = (engine_diff(want, theirs) if "path" in pin else
+               sorted(k for k in set(want) - {"patches_sha256", "binary_sha256"} if (theirs or {}).get(k) != want[k]))
         out.append(f"ok    the engine block is {n}'s recipe's at {short(at)}" if not bad else
                    f"FAIL  the engine block is not {n}'s recipe's at {short(at)}: {', '.join(bad)} differ")
     return out
@@ -560,11 +603,11 @@ def main(argv=None):
     try:
         record = json.loads(Path(a.installed).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        print(f"FAIL  no plan recorded at {a.installed} ({type(e).__name__}): run sh deep-mountain/serve/install.sh")
+        print(f"FAIL  no plan recorded at {a.installed} ({type(e).__name__}): run sh serve/install.sh")
         return 1
     if not isinstance(record, dict):
         print(f"FAIL  the plan at {a.installed} is {type(record).__name__}, not an object that render wrote: "
-              "run sh deep-mountain/serve/install.sh")
+              "run sh serve/install.sh")
         return 1
     # The bare caches live beside the record, so the pinned recipes are there to compare the engine block with.
     lines = [f"info  {rel['name']} against {a.installed}"] \

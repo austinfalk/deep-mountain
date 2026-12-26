@@ -2,14 +2,12 @@
 
 One mlx-serve LaunchAgent serves the default and your chosen extras from
 [serve.json](serve.json).
-Use **one model checkout** for machine administration. Initialize its
-`deep-mountain/` submodule and run the commands below from the model
-repository root. Each checkout has its own [config.env](#settings).
-Running `harden.sh` from a different one can reset sleep and battery settings.
-Compare the model's pin (`git rev-parse HEAD:deep-mountain`) with the
-active tools (`git -C deep-mountain rev-parse HEAD`). Use the guide that
-comes with the active revision. A model's pin can predate the client
-verifier and restricted trial commands described here.
+Run service commands from the **Deep Mountain root**. Both
+[recipe directories](../recipes/) share the same installer, engine
+patches and [machine settings](#settings). When moving from separate
+model repositories, [review the previous settings](../README.md#moving-from-separate-model-repositories)
+before running setup. Missing overrides can change sleep and battery
+settings when you run `harden.sh`.
 
 Before changing the Mac, [check pack availability](#prepare-the-packs).
 Only the default is mandatory. [Choose extra models](#choose-models)
@@ -37,35 +35,35 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
      at the end of the file and set `LLM_TAG`.
    - In **Settings > Device management**, turn on **Device approval**.
 2. **Install the software** as your normal user with
-   `sh deep-mountain/serve/install.sh`. It checks the Mac (Apple Silicon,
+   `sh serve/install.sh`. It checks the Mac (Apple Silicon,
    macOS 26.2 or later), installs Homebrew's `tailscale`, `cmake` and
    `webp`, and warns if the Tailscale app is installed, which you should
    quit and remove. Before the Mac is on the tailnet it stops there.
-3. **Join the tailnet** with `sudo sh deep-mountain/serve/tailscale.sh`. It runs
+3. **Join the tailnet** with `sudo sh serve/tailscale.sh`. It runs
    a root-owned copy of `tailscaled` as a system daemon, so the tailnet is up
    at boot. It leaves existing operator permissions alone. The first time,
    it prints a login URL. Approve the machine on the admin console's **Machines** page, and
    **disable key expiry** for it there. A `sudo brew services` tailscaled is
    replaced, and the tailnet drops while it restarts.
 4. [Prepare the packs](#prepare-the-packs) and build the engine as the
-   serving user. Return to the machine checkout.
-5. **Start the server** with `sh deep-mountain/serve/install.sh` in your
+   serving user. Return to the Deep Mountain root.
+5. **Start the server** with `sh serve/install.sh` in your
    login session. Press Enter for the default on a fresh install or select
    extras by number. On a Mac already connected to the tailnet, the first
    install command can reach this step immediately. Wait for the local
    model listing to return 401 without a key and 200 with it. The installer
    prepares client files but leaves Tailscale routes alone.
 6. [Prepare access and harden](#harden) with
-   `sudo sh deep-mountain/serve/harden.sh`. Review the separate
+   `sudo sh serve/harden.sh`. Review the separate
    [macOS application firewall](#macos-application-firewall) at the Mac.
 7. **[Check or publish the HTTPS route](#publish-the-endpoint)** as an
    administrator. Skip publication if the route is already correct.
 8. **Verify** as the serving user in the Mac's login session. Run
-   `sh deep-mountain/serve/verify.sh` for routine checks. For a new install,
+   `sh serve/verify.sh` for routine checks. For a new install,
    also [test inference and verify the host](#verification) before
    [connecting clients](clients.md).
 
-After upgrading Tailscale, rerun `sudo sh deep-mountain/serve/tailscale.sh`
+After upgrading Tailscale, rerun `sudo sh serve/tailscale.sh`
 to refresh the daemon. Expect a brief disconnect. Recheck the daemon's
 firewall entry and verify HTTPS from a client after the replacement.
 
@@ -98,7 +96,7 @@ without operator access. These steps do not migrate the running account.
 
 ## Login ownership
 
-Run `/usr/bin/python3 -I deep-mountain/serve/ownership.py` to check whether
+Run `/usr/bin/python3 -I serve/ownership.py` to check whether
 login tools may proceed. It reads local state and prints a generation, a
 public identifier for one period of login ownership. It never needs a key.
 On macOS, a registered system server, trial or controller, a corresponding
@@ -123,23 +121,24 @@ confirm an empty Serve configuration or the single dedicated mapping.
 These checks detect stale work. They cannot serialize a transition across
 accounts. This checkout supplies no system ownership writer. Before any
 transfer, coordinate the transition under an administrator lock, drain old
-jobs, update both recipe checkouts and account for every installed copy.
+jobs and account for every installed copy, including older model
+repositories with their own scripts.
 Publish a hold before changing owners and use atomic replacement with a
 fresh generation when returning to login mode. The private system gate
 stays private.
 
 ## Verification
 
-Run these commands from the model checkout. Use a trusted checkout and
+Run these commands from the Deep Mountain root. Use a trusted checkout and
 review its local `config.env`, which is shell code. The verifier refuses
 root before loading the shared library or configuration. The installation
 and hardening steps above still have their own privilege requirements.
 
-- `sh deep-mountain/serve/verify.sh` checks the installed plan and recipe
+- `sh serve/verify.sh` checks the installed plan and recipe
   pins, running jobs, sandbox, listener, tailnet route, authentication and
   model listing. It also checks the Tailscale daemon, FileVault status and
   the battery watchdog when configured. It sends no model prompts.
-- `sh deep-mountain/serve/verify.sh --inference` runs the same checks
+- `sh serve/verify.sh --inference` runs the same checks
   first. If they pass, it asks each selected model a follow-up question
   and checks per-model buffer limits when switching. This can load
   weights and affect other requests. The default model runs last.
@@ -163,7 +162,7 @@ to a reviewed release as `ASSETS` and an absolute server key path.
 Keep the key outside the release. Supply a clean environment and protect
 the specification from changes by the service before client use.
 
-    python3 deep-mountain/serve/service.py file-launch --plan "$PLAN" \
+    python3 serve/service.py file-launch --plan "$PLAN" \
         --asset-root "$ASSETS" --key-file "$SERVER_KEY_FILE" >"$SPEC"
 
 The command uses the release's `builds` and `served` directories, disables
@@ -191,8 +190,8 @@ Copying it to the service for cutover requires separate approval.
 From an ordinary client login on the serving Mac, run the local check.
 Check HTTPS separately for a production service only.
 
-    time sh deep-mountain/serve/verify.sh --client local "$SPEC" "$CLIENT_KEY_FILE"
-    time sh deep-mountain/serve/verify.sh --client https "$SPEC" "$CLIENT_KEY_FILE"
+    time sh serve/verify.sh --client local "$SPEC" "$CLIENT_KEY_FILE"
+    time sh serve/verify.sh --client https "$SPEC" "$CLIENT_KEY_FILE"
 
 These checks expect the system job `com.llmserver.mlx-serve` or its
 `-trial` counterpart. They stop before reading the key if the login cannot
@@ -250,52 +249,46 @@ their state in System Settings.
 Work from the Mac or arrange a fallback login first. Uninstall removes
 the battery watchdog but leaves power settings in place. On a laptop with
 sleep disabled, set `LLM_DISABLE_SLEEP=no` in the machine's `config.env`
-and rerun `sudo sh deep-mountain/serve/harden.sh` to restore sleep first.
+and rerun `sudo sh serve/harden.sh` to restore sleep first.
 
 Secure or disable Screen Sharing and Remote Login before proceeding.
 Uninstall removes the firewall restrictions and SSH configuration that
 limit access to the tailnet and require SSH keys. Sharing can remain on.
 
-Review `tailscale serve status` first. The administrator uninstall disables
-HTTPS ports whose root proxy targets the model server. Check for other
-services on those ports before running `sudo sh deep-mountain/serve/uninstall.sh`.
-It lists what remains,
-including the API key, packs, client files and `launch.json`.
-A reinstall reuses the saved selection. Use `--choose` to change it.
+Review `tailscale serve status` first. The uninstaller accepts an empty
+configuration or a single dedicated mapping to the server. It stops if it
+cannot confirm that withdrawing the route leaves no handlers. Run
+`sudo sh serve/uninstall.sh` only after reviewing the configuration.
+It lists what remains, including the API key, packs, client files and
+`launch.json`. A reinstall reuses the saved selection. Use `--choose`
+to change it.
 
 ## Prepare the packs
 
-List the catalog before downloading weights. Check that the installer
-supports selection first. Older versions ignore options and can start an
-installation even when passed `--list-models`.
+List the catalog as the serving user from the Deep Mountain root.
 
 ```sh
-grep -q -- '--list-models' deep-mountain/serve/install.sh &&
-  sh deep-mountain/serve/install.sh --list-models
+sh serve/install.sh --list-models
 ```
 
-If the option is absent, use the guide at your pinned submodule revision.
 The list shows the required default, optional model IDs, selected extras
-(`[x]`), pack folders, recipe repositories and revisions. `present` checks
-only for `config.json`. Verify weights against the model's own manifest.
-Each recipe describes one pack. Prepare an additional variant separately
-only if you want to serve it. See [release limitations](../docs/releases.md#what-a-release-does-not-pin).
+(`[x]`) and pack folders. `present` checks only for `config.json`. Verify
+weights against the recipe's manifest. Each recipe describes one pack.
+Prepare an additional variant separately only if you want to serve it.
+See [release limitations](../docs/releases.md#what-a-release-does-not-pin).
 
-1. Keep the machine checkout on the intended Deep Mountain revision.
-   When a recipe pin differs from the model checkout's commit, prepare
-   that recipe in a separate checkout at the printed revision. Initialize
-   its submodule with `git submodule update --init`.
-2. Use the pinned README only for the engine build and pack preparation.
-   Its submodule can target an older service. Ignore any server setup
-   instructions there, including those printed by a converter. Run all
-   `serve/` commands from the machine checkout. Before running
-   `sh deep-mountain/bench/build.sh`, check that `src` in the recipe's
-   bench settings points to a dedicated build tree. A rebuild forces a
-   checkout and cleans untracked files there. **Preserve local work first.**
+1. Open the [Qwen4 guide](../recipes/qwen4-35b-a3b/README.md) or
+   [Inkling guide](../recipes/inkling-2-mini/README.md) and change into
+   that recipe's directory. Review the build directory before preparation.
+2. Before running `sh ../../bench/build.sh`, check that `src` in the recipe's
+   `bench/settings.json` points to a dedicated build tree. A rebuild forces
+   a checkout and cleans untracked files there. **Preserve local work first.**
+   Then run the preparation commands in the recipe guide.
 3. A matching installed binary lets the builder skip the source checkout.
-   If the pack needs conversion, check that repository's source pin and
-   converter before fetching weights. The following prepares a missing tree
-   and checks the revision without changing an existing tree.
+   If conversion requires engine sources, verify their revision and the
+   converter before fetching weights. The following commands run inside
+   the recipe directory. They prepare a missing tree and check the revision
+   without changing an existing tree.
 
 ```sh
 (
@@ -315,16 +308,17 @@ only if you want to serve it. See [release limitations](../docs/releases.md#what
 If the revision differs, inspect the existing tree and preserve it before
 preparing a fresh one. A build can leave applied recipe patches. Check the
 converter path in the model guide. Finish each pack's own verification,
-then repeat the inventory from the machine checkout.
+then return to the Deep Mountain root and repeat the inventory.
 
 ## Rehearse a model copy
 
-This optional tool reads an existing per-model installation and its pinned
-recipe cache. Run it as the serving user. It works offline and does not
-read the key, start the engine or install jobs.
+This optional tool checks an existing per-model installation against
+its recorded recipe inputs. Run it as the serving user from the Deep
+Mountain root. It works offline and does not read the key, start the
+engine or install jobs.
 
 ```sh
-python3 deep-mountain/serve/layout.py --model inkling-2-mini
+python3 serve/layout.py --model inkling-2-mini
 ```
 
 The inventory lists relative asset paths, logical sizes, recipe hashes,
@@ -345,14 +339,14 @@ Check their provenance independently before trusting them.
 umask 077
 scratch=$(mktemp -d) || exit 1
 scratch=$(cd "$scratch" && pwd -P) || exit 1
-python3 deep-mountain/serve/layout.py --model inkling-2-mini --hash >"$scratch/review.json"
+python3 serve/layout.py --model inkling-2-mini --hash >"$scratch/review.json"
 ```
 
 Review the manifest before proceeding. Keep it private. Use the same
 selection for the copy.
 
 ```sh
-python3 deep-mountain/serve/layout.py --model inkling-2-mini \
+python3 serve/layout.py --model inkling-2-mini \
   --manifest "$scratch/review.json" --stage "$scratch/release"
 ```
 
@@ -385,8 +379,8 @@ dedicated local account with a matching primary group, a disabled shell
 Check group membership, effective access and disabled login separately.
 
 ```sh
-cc -Wall -Werror -O2 deep-mountain/serve/trial-exec.c -o "$scratch/trial-exec"
-python3 deep-mountain/serve/trial.py prepare --account "$TRIAL_ACCOUNT" \
+cc -Wall -Werror -O2 serve/trial-exec.c -o "$scratch/trial-exec"
+python3 serve/trial.py prepare --account "$TRIAL_ACCOUNT" \
   --manifest "$scratch/review.json" --tag first --launcher "$scratch/trial-exec" \
   --out "$scratch/candidate"
 ```
@@ -397,7 +391,7 @@ continuing. The selection must include the catalog default and at least one
 other installed model. Check the space needed for the complete release.
 
 ```sh
-python3 deep-mountain/serve/trial.py prepare --installed-selection \
+python3 serve/trial.py prepare --installed-selection \
   --account "$TRIAL_ACCOUNT" --manifest "$scratch/all-reviewed.json" \
   --tag shared --launcher "$scratch/trial-exec" --out "$scratch/shared"
 ```
@@ -506,12 +500,10 @@ closed and recover locally.
 
 ## Choose models
 
-After joining the tailnet, run from the machine checkout as the serving user.
-The guard skips older installers that ignore options.
+After joining the tailnet, run from the Deep Mountain root as the serving user.
 
 ```sh
-grep -q -- '--choose' deep-mountain/serve/install.sh &&
-  sh deep-mountain/serve/install.sh --choose
+sh serve/install.sh --choose
 ```
 
 Enter comma-separated numbers for the extras you want to keep. The default
@@ -544,8 +536,8 @@ Rerun verification and [refresh client settings](clients.md). The exact
 
 ## The server
 
-[service.py](service.py) resolves each selected recipe at its pinned commit. A null
-pin tracks the default branch during development and fails repository checks.
+[service.py](service.py) reads each selected recipe from this checkout.
+[recipes.json](../recipes.json) records the local paths and content digests.
 Selected models share an engine and patch set. Adding a model requires a compatible
 recipe, a distinct pack and an entry in `models`. The current client format
 expects text, optional images and a reasoning map that includes `high`.
@@ -573,10 +565,16 @@ loopback. File writes, process execution and Mach IPC remain possible.
 The serving account can replace the profile. Verification checks the
 installed files, running plan and kernel egress policy.
 
+The login job and restricted trial both depend on `sandbox-exec`. Apple
+[deprecated this command](https://developer.apple.com/forums/thread/661939).
+[App Sandbox](https://developer.apple.com/documentation/security/app-sandbox)
+is a possible future replacement. Neither launcher uses it today. Keep
+the current restrictions in place until a replacement has been verified.
+
 A failed plan leaves the running service alone. Rerunning `install.sh`
 updates the record and restarts the server if the running command, key,
 packs, settings or installed launch files require it. After a configuration
-change, update the machine checkout's submodule and rerun install and verify.
+change, rerun installation and verification from the same checkout.
 
 ### Recovery
 
@@ -649,7 +647,9 @@ closed to inference-only clients.
 
 ## Settings
 
-Place machine overrides in the model checkout’s local `config.env`.
+Place machine overrides in `config.env` at the Deep Mountain root.
+Use [config.env.example](../config.env.example) as a reference. Review
+this file as shell code before running administrative commands.
 
 | Setting | Default | What it sets |
 |---|---|---|
@@ -679,15 +679,15 @@ Place machine overrides in the model checkout’s local `config.env`.
 
 ## Tests
 
-    python3 deep-mountain/serve/test_serve.py
-    python3 deep-mountain/serve/test_service.py
-    python3 deep-mountain/serve/test_health.py
-    python3 deep-mountain/serve/test_ownership.py
-    python3 deep-mountain/serve/test_guard_shell.py
-    python3 deep-mountain/serve/test_verify.py
-    python3 deep-mountain/serve/test_credentials.py
+    python3 serve/test_serve.py
+    python3 serve/test_service.py
+    python3 serve/test_health.py
+    python3 serve/test_ownership.py
+    python3 serve/test_guard_shell.py
+    python3 serve/test_verify.py
+    python3 serve/test_credentials.py
 
 No root, and nothing on the machine changes. The battery watchdog runs with
 stubs in place of `pmset`, `logger` and `shutdown`. The server renders into a
-scratch home, from recipes in scratch model repos, and the health check runs
+scratch home with test recipes, and the health check runs
 with simulated jobs, sockets and HTTP responses.

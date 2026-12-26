@@ -7,26 +7,60 @@ API key. The tested machine is a 64 GB M1 Max.
 
 ## Get started
 
-1. Choose a model repository from [the recipe registry](recipes.json).
-   Clone it with `git clone --recurse-submodules`. Each model repository
-   includes this project as its `deep-mountain/` submodule. The model pins
-   a specific revision. Compare `git rev-parse HEAD:deep-mountain` with
-   `git -C deep-mountain rev-parse HEAD` from the model root. Use the
-   guide for the checked-out tools. For a particular release, follow
-   [the release instructions](docs/releases.md).
-2. Follow [Set up the Mac](serve/README.md#steps-on-a-new-mac) from the
-   model checkout that holds your machine settings. Prepare the default
-   pack and [choose optional models](serve/README.md#choose-models) for this Mac.
+1. Clone Deep Mountain once. The [Qwen4](recipes/qwen4-35b-a3b/README.md)
+   and [Inkling](recipes/inkling-2-mini/README.md) recipes are ordinary
+   folders in this checkout. As the serving user, review any local
+   `config.env` first. Run `sh serve/install.sh --list-models` at the
+   repository root to see available models without installing anything.
+2. Follow [Set up the Mac](serve/README.md#steps-on-a-new-mac). Prepare the
+   default pack and [choose optional models](serve/README.md#choose-models).
+   Weights and the engine build live outside Git.
 3. [Connect a client](serve/clients.md). Use the default model or choose
    an ID from the authenticated `/v1/models` response.
+
+## Moving from separate model repositories
+
+Keep the previous checkouts for rollback. Finish any active benchmark
+windows and review queued jobs before switching tools. Compare the local
+`config.env` files and carry the settings for the serving Mac into one
+ignored `config.env` at the Deep Mountain root. It contains shell code,
+so inspect it before running any setup command. Never commit it.
+
+Run service commands at the root. For pack preparation and benchmarks,
+enter the relevant `recipes/` folder and follow its README. Keep existing
+packs, builds, client files, keys and results in place. A checkout alone
+does not update installed jobs. Review [the service guide](serve/README.md)
+before rerunning the installer.
+
+Use the original checkout for preflight verification. Its installed
+`launch.json` records Git commits. The new verifier and asset inventory
+require local content digests, so expect a mismatch until a reviewed
+`sh serve/install.sh` at the new root records the selection. Then run
+`sh serve/verify.sh --inference`. To roll back, rerun the previous installer
+with its original configuration and model selection, then verify there.
+To reproduce a tagged release, use
+[the instructions for its layout](docs/releases.md).
+
+### Import history
+
+The starting snapshots came from `inkling-2-mini-m1-max` at
+`db1a209e088468ae0b757bc11a35dc1ef05739bb` and `qwen4-35b-a3b-m1-max`
+at `cf39c5005863395e2dc57698bee7494a36218ad8`. Their identical engine
+patches live in [patches](patches/). The [Inkling](recipes/inkling-2-mini/bench/frozen/index.json)
+and [Qwen4](recipes/qwen4-35b-a3b/bench/frozen/index.json) benchmark indexes
+preserve inputs from earlier commits in their respective repositories.
+Each entry names the source revision and path with a `.txt` suffix and
+records the SHA-256 of the original bytes. Treat these as data. Release
+manifests retain the revisions they qualified.
 
 ## Where to make a change
 
 | Task | Source |
 |---|---|
-| Find a model's repository and pinned recipe revision | [recipes.json](recipes.json) |
+| Find a recipe and its content digests | [recipes.json](recipes.json) |
 | Set the default, available model IDs, pack folders and shared launch flags | [serve/serve.json](serve/serve.json) and [service guide](serve/README.md#the-server) |
-| Prepare weights or change a model's launch | The model repository's README and `recipe.json` ([schema](schema/recipe.v1.json)) |
+| Prepare weights or change a model's launch | The model's folder under [recipes/](recipes/) and its `recipe.json` ([schema](schema/recipe.v1.json)) |
+| Change the shared engine patches | [patches/](patches/) and the ordered patch lists in both recipes |
 | Compare speed, fidelity, context and reliability | [Benchmark guide](bench/README.md) |
 | Reproduce a tested combination or prepare a release | [Releases](releases/) and [release procedure](docs/releases.md) |
 
@@ -34,13 +68,10 @@ The default in the service configuration determines what loads at startup.
 The [default-model comparison](docs/default-model.md) records a separate
 performance study. The [Linux evaluation plan](docs/omarchy.md) is future work.
 
-Deep Mountain publishes the shared releases. A model repository can advance
-independently. Use the release tag and recipe pins when reproducing a release.
-
 ## Contributing
 
-Run `sh scripts/check.sh origin/main` in the repository you changed before
-each commit. Follow the [pull request template](.github/pull_request_template.md)
+Run `sh scripts/check.sh origin/main` at the root before each commit.
+Follow the [pull request template](.github/pull_request_template.md)
 and include tradeoffs. Keep credentials, machine identifiers and raw results
 out of the repository. [Report security issues privately](SECURITY.md).
 

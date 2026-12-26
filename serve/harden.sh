@@ -1,8 +1,8 @@
 #!/bin/sh
 # Tighten the machine around the server (README.md, "Harden"). Safe to re-run.
-# From the model repo's top level:
+# From the Deep Mountain root:
 #
-#     sudo sh deep-mountain/serve/harden.sh
+#     sudo sh serve/harden.sh
 set -eu
 SERVE=$(cd "$(dirname "$0")" && pwd)
 DM_LOGIN_MUTATION=yes
@@ -74,7 +74,7 @@ if is_laptop; then
 	if [ "$LLM_DISABLE_SLEEP" = yes ]; then
 		require_login
 		pmset -a disablesleep 1
-		ok "disablesleep 1: keeps serving with the lid shut, on battery too (deep-mountain/serve/README.md)"
+		ok "disablesleep 1: keeps serving with the lid shut, on battery too (serve/README.md)"
 		# Never sleeping on battery, it would run flat and lose what is in memory.
 		render "$SERVE/config/llm-battery-watchdog.sh" "$LLM_SBIN/llm-battery-watchdog.sh" 755 root:wheel
 		render "$SERVE/config/com.llmserver.batterywatchdog.plist" "$P_WATCHDOG" 644 root:wheel
@@ -113,11 +113,11 @@ done
 if lsof -nP -iTCP:5900 -sTCP:LISTEN >/dev/null 2>&1; then
 	ok "Screen Sharing is on, reachable from the tailnet only"
 else
-	ok "rules loaded; Screen Sharing is off (deep-mountain/serve/README.md, to turn it on)"
+	ok "rules loaded; Screen Sharing is off (serve/README.md, to turn it on)"
 fi
 
 step "In the Tailscale admin console (cannot be checked from here)"
-info "- the policy from deep-mountain/serve/config/tailscale-policy.hujson is applied"
+info "- the policy from serve/config/tailscale-policy.hujson is applied"
 info "- Device approval is on"
 
-printf "\nNext, check or publish the route as an administrator (serve/README.md, step 7).\nThen verify as the serving user and follow the host checklist:\n    sh deep-mountain/serve/verify.sh\n"
+printf "\nNext, check or publish the route as an administrator (serve/README.md, step 7).\nThen verify as the serving user and follow the host checklist:\n    sh serve/verify.sh\n"

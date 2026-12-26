@@ -3,14 +3,14 @@
 # workflow builds it: recipe.json's engine (its git, tag, commit and patches,
 # and the Zig and libllama its build downloads), in settings' src tree.
 #
-#   sh deep-mountain/bench/build.sh                     production: the pin and its patches,
+#   sh ../../bench/build.sh                     production: the pin and its patches,
 #                                                       into the folder settings' bin is in
-#   sh deep-mountain/bench/build.sh NAME [DIFF...]      a candidate: the pin, its patches, then
+#   sh ../../bench/build.sh NAME [DIFF...]      a candidate: the pin, its patches, then
 #                                                       each DIFF in order, into
 #                                                       ~/.mlx-serve/builds/dev-SERIES-NAME
-#   sh deep-mountain/bench/build.sh --mlx NAME DIFF...  a DIFF changes MLX (lib/mlx-src): rebuild MLX too
-#   sh deep-mountain/bench/build.sh --stock NAME [DIFF...]           no patches: upstream as released
-#   sh deep-mountain/bench/build.sh --tag TAG COMMIT NAME [DIFF...]  another upstream tag or branch,
+#   sh ../../bench/build.sh --mlx NAME DIFF...  a DIFF changes MLX (lib/mlx-src): rebuild MLX too
+#   sh ../../bench/build.sh --stock NAME [DIFF...]           no patches: upstream as released
+#   sh ../../bench/build.sh --tag TAG COMMIT NAME [DIFF...]  another upstream tag or branch,
 #                                                                    at COMMIT
 #
 # Run it from the model repo's top level. Production's build folder names its
@@ -45,7 +45,7 @@ info() { printf '        %s\n' "$*"; }
 ok() { printf '  ok    %s\n' "$*"; }
 [ "$(id -u)" != 0 ] || die "run as your normal user, without sudo"
 
-usage="usage: sh deep-mountain/bench/build.sh [--mlx] [--stock] [--tag TAG COMMIT] [NAME [DIFF...]]"
+usage="usage: sh ../../bench/build.sh [--mlx] [--stock] [--tag TAG COMMIT] [NAME [DIFF...]]"
 mlx=no
 stock=no
 tag=
@@ -163,9 +163,9 @@ check_out_pin() { # TREE, an own_tree: the pinned commit, fetched if it is not t
 apply_patches() { # TREE: the recipe's patches, in order, each the bytes the recipe pins
 	while read -r _sha _path; do
 		[ -n "$_path" ] || continue
-		_got=$(shasum -a 256 "$R/$_path" 2>/dev/null | awk '{print $1}')
+		_got=$(shasum -a 256 "$H/../$_path" 2>/dev/null | awk '{print $1}')
 		[ "$_got" = "$_sha" ] || die "$_path has SHA-256 ${_got:-none}, not the recipe's $_sha: the recipe pins other bytes"
-		git -C "$1" apply "$R/$_path" || die "$_path does not apply to $tag"
+		git -C "$1" apply "$H/../$_path" || die "$_path does not apply to $tag"
 	done <<EOF
 $patches
 EOF
@@ -307,7 +307,7 @@ case $name in
 '' | *[!A-Za-z0-9._-]*) die "a NAME takes letters, digits, dots, dashes and underscores" ;;
 esac
 for d in "$@"; do [ -f "$d" ] || die "no such diff: $d"; done
-[ "$(version_of "$bin")" = "$prod_version" ] || die "build production first: sh deep-mountain/bench/build.sh"
+[ "$(version_of "$bin")" = "$prod_version" ] || die "build production first: sh ../../bench/build.sh"
 need_tools
 gpu_lock
 case $series in

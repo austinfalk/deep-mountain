@@ -48,7 +48,10 @@ add() {
 	}' >>"$out"
 }
 
-search -E -e '/(Users|home)/[A-Za-z0-9][A-Za-z0-9._-]*' | add "home directory path"
+# One immutable prompt uses a synthetic home. Exempt only that match on that line.
+search -E -e '/(Users|home)/[A-Za-z0-9][A-Za-z0-9._-]*' \
+	| grep -v -E '^recipes/inkling-2-mini/bench/frozen/754d87d/scripts/test-variant\.sh\.txt:6:/home[/]someone$' \
+	| add "home directory path"
 
 # Hugging Face and OpenAI-style token shapes (as a public recipe kit's validator
 # rejects them) and GitHub's token prefixes. Only the prefix is printed, never the

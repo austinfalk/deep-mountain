@@ -8,3 +8,9 @@ token
 *.key
 *.p12
 id_*
+
+# Local machine configuration
+config.env
+config.env.*
+!config.env.example
+NEXT.md

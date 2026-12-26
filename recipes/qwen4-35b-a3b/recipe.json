@@ -1,0 +1,89 @@
+{
+  "schema": "deep-mountain/recipe/v1",
+  "model": "qwen4-35b-a3b",
+  "variant": "8bit",
+  "machine": {
+    "chip": "apple-m1-max",
+    "memory_gb": 64
+  },
+  "engine": {
+    "name": "mlx-serve",
+    "git": "https://github.com/ddalcu/mlx-serve.git",
+    "tag": "main",
+    "commit": "513700ca3f578a6a2d286e13109abe123c199a60",
+    "patches": [
+      {
+        "path": "patches/inkling2-m1.patch",
+        "sha256": "80aecfa4bcb53b949fef89afe07249b2327ec172e9a116618669a20400444fcb"
+      },
+      {
+        "path": "patches/inkling2-m1-speed.patch",
+        "sha256": "fe9476475ab83547b89dd173c11c31d4465aa5cf67439eb9c01bf58411ebd820"
+      },
+      {
+        "path": "patches/per-model-buffer-limits.patch",
+        "sha256": "c2936332bf284d6b657bbcce15e34538d7660893e46bd9d786d1efefc27b9270"
+      },
+      {
+        "path": "patches/prefill-chunk-ceiling.patch",
+        "sha256": "7bd24329a0220776831feda1ba7ba70166bfa840873c10bdb778b1f61c7228d1"
+      },
+      {
+        "path": "patches/restore-lien.patch",
+        "sha256": "8df96ac60918bb8091b91ab8246e1985ce512e8ce1f0e9c3e981e6b2f3669927"
+      },
+      {
+        "path": "patches/qwen4-tool-opener.patch",
+        "sha256": "0842452a8000b919aad334133062ec65d3bbead6f12b416ffe7d9b948fa68ba6"
+      }
+    ],
+    "deps": {
+      "zig": {
+        "version": "0.17.1",
+        "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"
+      },
+      "libllama": {
+        "version": "b13435",
+        "sha256": "af3eea9ca23bff3c5d7734c76315e8833f15a90889405ca9750de575337f6310"
+      }
+    }
+  },
+  "weights": {
+    "source": {
+      "ref": "Qwen/Qwen4-35B-A3B@c93e56b88723044caa5fb44d752795e41f7a0cc8",
+      "manifest": "config/model-source.sha256"
+    },
+    "pack": {
+      "ref": "ddalcu/Qwen4-35B-A3B-MLX-Serve-8bit@dd863408fa326a58cb2ee17611d85a2a25a81aac",
+      "manifest": "config/model-pack.sha256"
+    }
+  },
+  "launch": {
+    "args": {
+      "--ctx-size": "262144",
+      "--kv-quant": "8",
+      "--prefix-cache-mem": "8GB",
+      "--prefill-chunk": "4096",
+      "--warmup-full": null,
+      "--max-resident-models": "3"
+    },
+    "env": {}
+  },
+  "launch_sha256": "07eca236a2ae724535151ff20ede2b27507ef263f73bb0e2caf5dceadc58c3f0",
+  "needs": null,
+  "bench": {
+    "series": "qwen4",
+    "noise": "bench/noise.json",
+    "settings": "bench/settings.json"
+  },
+  "evidence": {
+    "release": null,
+    "windows": [],
+    "instrument": null,
+    "kld": null,
+    "gates": null,
+    "refusals": null,
+    "decision_card": null
+  },
+  "withdrawn": null
+}

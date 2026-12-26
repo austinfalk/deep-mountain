@@ -1,0 +1,7 @@
+# The plain 8-bit pack scripts/1-install.sh converts, as measured in the bench windows ink1, ink1b, ink2 and si-1:
+# SHA-256 and path. The converter is deterministic, so a pack that differs was not built as pinned.
+5b4a84b8043729c9d0f5a4ba5ab20ba726b7a27446f947fa8f70985133778dca model-00001-of-00004.safetensors
+6c7b03a697b93d059428275b8ede0ae02f9802aac898a8bd7d18b11f24aee0f6 model-00002-of-00004.safetensors
+b9ff1c50d4cde0f6de627d5a5d87eb3bf2587e353b2850995f86ccf0c13e4e73 model-00003-of-00004.safetensors
+3d0ff431da943aaa4d9770b5ba37837adceffa345ae98826a7e994703ab3632f model-00004-of-00004.safetensors
+7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2 mtp.safetensors

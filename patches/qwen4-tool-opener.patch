@@ -1,0 +1,132 @@
+diff --git a/src/host/chat/tools/pipeline.zig b/src/host/chat/tools/pipeline.zig
+index 0856f80..be6a4cf 100644
+--- a/src/host/chat/tools/pipeline.zig
++++ b/src/host/chat/tools/pipeline.zig
+@@ -214,6 +214,9 @@ fn parseToolCallsForRequestOpts(
+         try chat_mod.parseToolCalls(allocator, src)
+     else
+         try chat_mod.parseToolCallsFromContent(allocator, src);
++    if (parsed_calls == null and http_server.g_tool_autocorrect) {
++        if (tools_json) |tj| parsed_calls = try @import("schema.zig").missingFunctionPrefix(allocator, src, tj);
++    }
+     // Heuristically-inferred raw-JSON calls must name a DECLARED tool — a
+     // truncated data object ({"name": "George Washington", …}) is not a call.
+     // Deliberately NOT gated on g_tool_autocorrect: this corrects our own
+@@ -961,3 +964,60 @@ test "parseToolCallsForRequest: raw JSON, ATEM, and Mistral [TOOL_CALLS] nesting
+         try std.testing.expectEqualStrings("ok", parsed.value.object.get("text").?.string);
+     }
+ }
++
++test "Qwen missing function prefix preserves only a complete declared call" {
++    const a = std.testing.allocator;
++    const tools =
++        \\[{"type":"function","function":{"name":"read_file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}]
++    ;
++    const raw = "<tool_call>=read_file>\n<parameter=path>\nexamples/measurement-3.txt\n</parameter>\n</function>\n</tool_call>";
++    try std.testing.expect((try parseToolCallsForRequest(a, raw, null, true)) == null);
++    try std.testing.expect((try parseToolCallsForRequest(a, raw, "[]", true)) == null);
++    const parsed = (try parseToolCallsForRequest(a, raw, tools, true)) orelse return error.MissingDeclaredCall;
++    defer @import("dsml.zig").freeParsedCalls(parsed);
++    try std.testing.expectEqual(@as(usize, 1), parsed.len);
++    try std.testing.expect(parsed[0].inferred);
++    try std.testing.expectEqualStrings("read_file", parsed[0].name);
++    try std.testing.expectEqualStrings("{\"path\":\"examples/measurement-3.txt\"}", parsed[0].arguments);
++    for ([_][]const u8{
++        "<tool_call>=read_file>\n<parameter=other>\nx\n</parameter>\n</function>\n</tool_call>",
++        "<tool_call>=read_file>\n<parameter=path>\n\n</parameter>\n</function>\n</tool_call>",
++        "<tool_call>=read_file>\n<parameter=path>\nx\n</parameter>\n</function>",
++        "<tool_call>=read_file>\n<parameter=path>\nx\n</parameter>\n<parameter=path>\ny\n</parameter>\n</function>\n</tool_call>",
++        "<tool_call>=other>\n<parameter=path>\nx\n</parameter>\n</function>\n</tool_call>",
++        "<tool_call>=other>\n<parameter=path>x</parameter></function></tool_call>",
++        "<tool_call>=read_file>\n<parameter=path>x</function></tool_call>",
++        "<tool_call>=read_file>\n<parameter=path>x</parameter></tool_call>",
++        "<tool_call>=read_file>\n<parameter=path>x</parameter><parameter=path>y</parameter></function></tool_call>",
++        "<tool_call>=read_file>\n<parameter=path>x</parameter></function>suffix</tool_call>",
++        "<tool_call>=read_file>\n<parameter=path>x</parameter></function>",
++        "=read_file>\n<parameter=path>x</parameter></function>",
++    }) |bad| {
++        if (try parseToolCallsForRequest(a, bad, tools, true)) |calls| {
++            defer @import("dsml.zig").freeParsedCalls(calls);
++            return error.UnexpectedRepair;
++        }
++    }
++}
++
++test "Qwen missing function prefix requires autocorrect and one required string argument" {
++    const a = std.testing.allocator;
++    const raw = "<tool_call>=lookup>\n<parameter=key>\nabc\n</parameter>\n</function>\n</tool_call>";
++    const tools =
++        \\[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}}]
++    ;
++    for ([_][]const u8{
++        \\[{"name":"lookup","parameters":{"properties":{"key":{"type":"integer"}},"required":["key"]}}]
++        ,
++        \\[{"name":"lookup","parameters":{"properties":{"key":{"type":"string"}}}}]
++        ,
++        \\[{"name":"lookup","parameters":{"properties":{"key":{"type":"string"},"extra":{"type":"string"}},"required":["key","extra"]}}]
++        ,
++    }) |schema| {
++        try std.testing.expect((try parseToolCallsForRequest(a, raw, schema, true)) == null);
++    }
++    const enabled = http_server.g_tool_autocorrect;
++    defer http_server.g_tool_autocorrect = enabled;
++    http_server.g_tool_autocorrect = false;
++    try std.testing.expect((try parseToolCallsForRequest(a, raw, tools, true)) == null);
++}
+diff --git a/src/host/chat/tools/schema.zig b/src/host/chat/tools/schema.zig
+index 4972705..4985741 100644
+--- a/src/host/chat/tools/schema.zig
++++ b/src/host/chat/tools/schema.zig
+@@ -1495,3 +1495,52 @@ test "coerceToolArgsToSchema: a STRING param spelled like a number keeps its exa
+     try testing.expectEqualStrings("1e3", parsed.value.object.get("new_string").?.string);
+     try testing.expectEqual(true, parsed.value.object.get("replace_all").?.bool);
+ }
++
++/// Qwen4 can omit "\n<function" immediately after the tool wrapper. Accept
++/// only a complete, standalone call with one explicitly required string
++/// parameter. Keep the value as data, including quotes and backslashes.
++pub fn missingFunctionPrefix(a: std.mem.Allocator, text: []const u8, tools_json: []const u8) !?[]ParsedToolCall {
++    const open = "<tool_call>=";
++    const param = "<parameter=";
++    if (!std.mem.startsWith(u8, text, open)) return null;
++    var lines = std.mem.splitScalar(u8, text[open.len..], '\n');
++    const first = lines.next() orelse return null;
++    const second = lines.next() orelse return null;
++    const value = lines.next() orelse return null;
++    if (first.len < 2 or first[first.len - 1] != '>' or second.len <= param.len + 1 or
++        !std.mem.startsWith(u8, second, param) or second[second.len - 1] != '>') return null;
++    const name = first[0 .. first.len - 1];
++    const key = second[param.len .. second.len - 1];
++    for ([_][]const u8{ name, key }) |id| {
++        for (id) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return null;
++    }
++    if (std.mem.trim(u8, value, " \t").len == 0 or std.mem.indexOfAny(u8, value, "<>\r") != null) return null;
++    if (!std.mem.eql(u8, lines.rest(), "</parameter>\n</function>\n</tool_call>")) return null;
++
++    var tools = std.json.parseFromSlice(std.json.Value, a, tools_json, .{}) catch return null;
++    defer tools.deinit();
++    const params = toolParametersFor(tools.value, name) orelse return null;
++    const required = params.get("required") orelse return null;
++    if (required != .array or required.array.items.len != 1) return null;
++    const only = required.array.items[0];
++    if (only != .string or !std.mem.eql(u8, only.string, key)) return null;
++    const props = toolPropertiesFor(tools.value, name) orelse return null;
++    if (props.count() != 1) return null;
++    const prop = props.get(key) orelse return null;
++    if (prop != .object) return null;
++    const kind = prop.object.get("type") orelse return null;
++    if (kind != .string or !std.mem.eql(u8, kind.string, "string")) return null;
++
++    const quoted = try std.json.Stringify.valueAlloc(a, value, .{});
++    defer a.free(quoted);
++    const calls = try a.alloc(ParsedToolCall, 1);
++    errdefer a.free(calls);
++    const owned_name = try a.dupe(u8, name);
++    errdefer a.free(owned_name);
++    calls[0] = .{
++        .name = owned_name,
++        .arguments = try std.fmt.allocPrint(a, "{{\"{s}\":{s}}}", .{ key, quoted }),
++        .inferred = true,
++    };
++    return calls;
++}

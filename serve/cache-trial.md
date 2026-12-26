@@ -18,10 +18,10 @@ Use the [full installed selection](README.md#prepare-a-restricted-trial)
 and a release with `--warmup-full`. Obtain the output of
 `/usr/bin/getconf DARWIN_USER_CACHE_DIR` under the **service identity**
 and pass that value privately as `SERVICE_CACHE`. The verifier resolves it
-again as that account. From the machine checkout, run as the ordinary login.
+again as that account. Run from the Deep Mountain root as the ordinary login.
 
 ```sh
-python3 deep-mountain/serve/trial.py prepare --installed-selection \
+python3 serve/trial.py prepare --installed-selection \
   --account "$TRIAL_ACCOUNT" --manifest "$scratch/all-reviewed.json" \
   --cache-dir "$SERVICE_CACHE" --tag cache-test \
   --launcher "$scratch/trial-exec" --out "$scratch/cache-test"

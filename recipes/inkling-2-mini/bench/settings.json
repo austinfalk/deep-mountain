@@ -1,0 +1,146 @@
+{
+  "model": "inkling",
+  "port": 8001,
+  "bin": "~/.mlx-serve/builds/main-513700ca-b0154b3f/mlx-serve",
+  "pack": "~/.mlx-serve/models/Inkling-2-Mini-8bit",
+  "src": "~/.mlx-serve/builds/src",
+  "reference": "~/Developer/models-archive/originals/thinkingmachines--Inkling-2-Mini@fcd43a42",
+  "python": {
+    "mlxlm": "~/.mlx-serve/builds/venv-mlxlm/bin/python",
+    "tokenizer": "~/.mlx-serve/builds/venv-mlxlm/bin/python",
+    "mlx": "~/.mlx-serve/builds/venv-mlxlm/bin/python"
+  },
+  "panel": {
+    "name": "inkling-1",
+    "efforts": {
+      "greedy": "minimal",
+      "t1": "minimal",
+      "edit": "minimal",
+      "think": "medium",
+      "thinkdef": null,
+      "conc": "minimal",
+      "prefill": null,
+      "follow": "minimal",
+      "depth": "minimal"
+    },
+    "legacy": {
+      "name": "inkling-1",
+      "panel_effort": "none",
+      "efforts": {
+        "greedy": "minimal",
+        "t1": "minimal",
+        "edit": "minimal",
+        "think": "medium",
+        "thinkdef": null,
+        "conc": "minimal",
+        "prefill": null,
+        "follow": "minimal",
+        "depth": "minimal"
+      }
+    },
+    "edits": {
+      "commit": "355ab4e",
+      "files": [
+        [
+          "scripts/lib.sh",
+          "stop_job",
+          "halt_job"
+        ],
+        [
+          "scripts/verify.sh",
+          "code_hdr",
+          "status_hdr"
+        ],
+        [
+          "scripts/uninstall.sh",
+          "stop_job",
+          "halt_job"
+        ]
+      ]
+    },
+    "corpus": {
+      "gate": {
+        "from": "repo",
+        "commit": "754d87d",
+        "files": [
+          "README.md",
+          "docs/findings.md",
+          "docs/clients.md",
+          "scripts/1-install.sh",
+          "scripts/2-tailscale.sh",
+          "scripts/3-services.sh",
+          "scripts/4-harden.sh",
+          "scripts/check-public.sh",
+          "scripts/lib.sh",
+          "scripts/test-variant.sh",
+          "scripts/uninstall.sh",
+          "scripts/variant.sh",
+          "scripts/verify.sh"
+        ]
+      },
+      "grow": {
+        "commit": "2fe9be8"
+      },
+      "kld": {
+        "commit": "2fe9be8",
+        "patches": {
+          "commit": "7f56c5d",
+          "files": [
+            "patches/inkling2-m1.patch",
+            "patches/inkling2-m1-speed.patch"
+          ]
+        }
+      }
+    }
+  },
+  "efforts": null,
+  "gates": {
+    "bounds_provisional": false,
+    "graded": [
+      "none",
+      "medium"
+    ],
+    "followtools": "medium",
+    "needle": {
+      "effort": null,
+      "reply": 4096,
+      "tokens_per_target": 1.13
+    }
+  },
+  "drafter": "dflash",
+  "kv_theory": null,
+  "text_bar": {
+    "greedy": [
+      0.35,
+      0.01
+    ],
+    "t1": [
+      0.68,
+      0.01
+    ],
+    "edit": [
+      2.19,
+      0.56
+    ],
+    "think": [
+      0.66,
+      0.01
+    ],
+    "thinkdef": [
+      1.07,
+      0.26
+    ]
+  },
+  "text_bar_one": null,
+  "judge_qualified": null,
+  "watch": {
+    "match": "fix|inkling|sampl|m1|spec",
+    "commits": {
+      "namp/mlx-serve-inkling2-m1": "de6fddb2671458a8818fb4ae3b4862e08b4ad9d0"
+    },
+    "releases": [
+      "paperniuk/splash",
+      "incoai/splash"
+    ]
+  }
+}

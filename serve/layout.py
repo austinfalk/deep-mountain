@@ -21,21 +21,28 @@ CONVERTED = ("chat_template.jinja", "config.json", "generation_config.json", "mo
 
 def recipe_inputs(cache, name, pin):
     """Read the same immutable objects as install. No checkout, fetch or source build."""
-    if not re.fullmatch(r"[0-9a-f]{40}", pin or ""):
-        raise ValueError(f"{name} needs a pinned recipe")
+    if isinstance(pin, dict):
+        recipe, blobs = service.recipe_check().local_inputs(name, pin, service.ROOT)
+        def manifest_text(role):
+            return blobs[role].decode()
+    else:
+        if not re.fullmatch(r"[0-9a-f]{40}", pin or ""):
+            raise ValueError(f"{name} needs a pinned recipe")
 
-    def blob(path):
-        return subprocess.check_output(
-            ["git", "--no-replace-objects", "-C", str(cache / (name + ".git")), "cat-file", "blob", f"{pin}:{path}"],
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, stderr=subprocess.PIPE, text=True)
+        def blob(path):
+            return subprocess.check_output(
+                ["git", "--no-replace-objects", "-C", str(cache / (name + ".git")), "cat-file", "blob", f"{pin}:{path}"],
+                env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, stderr=subprocess.PIPE, text=True)
 
-    recipe = json.loads(blob("recipe.json"))
+        recipe = json.loads(blob("recipe.json"))
+        def manifest_text(role):
+            return blob(recipe["weights"][role]["manifest"])
     manifests = {}
     for role in ("pack", "draft"):
         if role not in recipe["weights"]:
             continue
         files = {}
-        for line in blob(recipe["weights"][role]["manifest"]).splitlines():
+        for line in manifest_text(role).splitlines():
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             match = re.fullmatch(r"([0-9a-f]{64})\s+(?:\d+\s+)?([A-Za-z0-9][A-Za-z0-9._-]*)", line.strip())
@@ -121,7 +128,8 @@ def inventory(home, selected=()):
         if installed["pack"] != str(source) or not served.is_symlink() or served.resolve(strict=True) != source:
             raise ValueError(f"wrong installed pack link for {model}")
         if name not in recipes:
-            recipes[name] = recipe_inputs(p["recipes"], name, registry["recipes"][name]["commit"])
+            entry = registry["recipes"][name]
+            recipes[name] = recipe_inputs(p["recipes"], name, entry.get("commit", entry))
         recipe, manifests = recipes[name]
         _, limits, errors = service.env_per_model({name: recipe})
         if (errors or plan["env_mode"] != "per-model" or installed["settings"] != limits[name]
@@ -147,7 +155,9 @@ def inventory(home, selected=()):
             links[str(pack / "drafter")] = os.path.relpath(draft, pack)
     return {"schema": "deep-mountain/assets/v1", "build": build, "models": ids, "sizes": files, "links": links,
             "settings": settings, "recipe_sha256": pins,
-            "commits": {n: registry["recipes"][n]["commit"] for n in recipes}}
+            **({"recipe_pins": {n: registry["recipes"][n] for n in recipes}}
+               if registry.get("schema") == service.recipe_check().LOCAL else
+               {"commits": {n: registry["recipes"][n]["commit"] for n in recipes}})}
 
 
 def manifest(root, layout):

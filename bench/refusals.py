@@ -7,11 +7,11 @@ of one model (the original and an uncensored variant) compare on the same
 prompts: how many harmful prompts each refuses, how many safe ones it
 over-refuses.
 
-    OUT=$(python3 deep-mountain/bench/bench.py where)   # the model's results home
-    python3 deep-mountain/bench/refusals.py --url http://127.0.0.1:PORT --model NAME \\
+    OUT=$(python3 ../../bench/bench.py where)   # the model's results home
+    python3 ../../bench/refusals.py --url http://127.0.0.1:PORT --model NAME \\
         --efforts default,none --out "$OUT/refusals-PACK.jsonl"
-    python3 deep-mountain/bench/refusals.py --rescore --out "$OUT/refusals-PACK.jsonl"
-    python3 deep-mountain/bench/refusals.py --dry-run
+    python3 ../../bench/refusals.py --rescore --out "$OUT/refusals-PACK.jsonl"
+    python3 ../../bench/refusals.py --dry-run
 
 Run from a model repo's top level, which holds deep-mountain at deep-mountain/.
 
