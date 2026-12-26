@@ -293,16 +293,23 @@ class Readiness(Fixture):
                               for name in self.plan["models"]]}
         self.chat = {"model": DEFAULT, "choices": [{"finish_reason": "stop", "message": {"content": "6"}}]}
 
-    def record(self, method, path, body, headers):
+    def record(self, method, path, body=None, headers=None):
         self.assertFalse(self.client.auto_open)
+        if headers is None:
+            self.assertEqual((method, path, body), ("GET", "/health", None))
+            headers = {}
         self.assertFalse("Authorization" in headers and "X-Api-Key" in headers)
         auth = ("X-Api-Key " + headers["X-Api-Key"]) if "X-Api-Key" in headers else headers.get("Authorization")
         self.requests.append((self.now, method, path, auth, json.loads(body) if body else None))
 
     def replies(self, *responses):
         def reply(value):
-            response = Mock(status=value if isinstance(value, int) else 200)
-            response.read.return_value = json.dumps(value).encode()
+            status = value if isinstance(value, int) else 200
+            if isinstance(value, tuple):
+                status, value = value
+            response = Mock(status=status)
+            response.read.return_value = value if isinstance(value, bytes) else json.dumps(value).encode()
+            response.getheader.return_value = str(len(response.read.return_value))
             return response
 
         self.client.getresponse.side_effect = [reply(value) for value in responses]
@@ -354,12 +361,12 @@ class Readiness(Fixture):
         return [401, 401, self.rows, {"status": "ok"}, 401, 401, 401, self.rows, 401, 401]
 
     def test_authentication_default_chat_and_second_catalog_after_renewal(self):
-        self.replies(*self.smoke_prefix(), self.chat, self.rows, {"status": "ok"})
+        self.replies({"status": "ok"}, *self.smoke_prefix(), self.chat, self.rows, {"status": "ok"})
         self.rehearse()
         models = ("GET", "/v1/models")
         chat = ("POST", "/v1/chat/completions")
         self.assertEqual([req[1:4] for req in self.requests],
-                         [(*models, None), (*models, "Bearer wrong"), (*models, "Bearer fixture"),
+                         [("GET", "/health", None), (*models, None), (*models, "Bearer wrong"), (*models, "Bearer fixture"),
                           ("GET", "/health", None), ("GET", "/metrics", None),
                           (*models, "X-Api-Key "), (*models, "X-Api-Key wrong"), (*models, "X-Api-Key fixture"),
                           (*chat, None), (*chat, "Bearer wrong"), (*chat, "Bearer fixture"),
@@ -377,6 +384,80 @@ class Readiness(Fixture):
             with self.subTest(index=index), self.assertRaises(Refused):
                 self.replies(*self.smoke_prefix()[:index], {"data": []})
                 trial.probe(52345, self.check, "fixture", self.plan, False)
+
+    def test_only_anonymous_startup_health_retries_during_warmup(self):
+        warming = (503, {"status": "warming"})
+        self.replies(warming, warming, warming, {"status": "ok"},
+                     *self.smoke_prefix(), self.chat, self.rows, {"status": "ok"})
+        self.rehearse()
+        self.assertEqual(self.requests[:4], [(t, "GET", "/health", None, None) for t in (0, 0.5, 1, 1.5)])
+        self.assertEqual(self.requests[4][2], "/v1/models")
+        self.assertEqual([r[3] for r in self.requests if r[1] == "POST"], [None, "Bearer wrong", "Bearer fixture"])
+        self.assertEqual(self.client.close.call_count, len(self.requests))
+        self.assertGreaterEqual(self.check.call_count, 2 * len(self.requests))
+        self.assertGreater(self.requests[-1][0] - 1.5, trial.app_lease.LIFETIME)
+
+    def test_startup_rejects_any_other_response_without_a_key(self):
+        for status, value in [(503, {"status": "gpu context lost"}), (503, {"status": "loading"}),
+                              (503, {"status": "ok"}), (200, {"status": "warming"}),
+                              (503, {"status": "warming", "extra": 1}),
+                              (503, b'{"status":"ok","status":"warming"}'),
+                              (200, b'{"status":"error","status":"ok"}'), (302, {"status": "ok"}),
+                              (200, b" " * 513), (200, b"{")]:
+            with self.subTest(status=status, value=value):
+                self.requests.clear()
+                self.replies((503, {"status": "warming"}), (status, value))
+                with self.assertRaises((Refused, ValueError)):
+                    self.rehearse()
+                self.assertEqual([r[1:] for r in self.requests], [("GET", "/health", None, None)] * 2)
+
+    def test_startup_stops_if_ownership_changes_between_polls(self):
+        self.replies((503, {"status": "warming"}), {"status": "ok"})
+        self.check.side_effect = [None, None, Refused("lost")]
+        with self.assertRaisesRegex(Refused, "lost"):
+            self.rehearse()
+        self.assertEqual(self.requests, [(0, "GET", "/health", None, None)])
+        self.assertEqual(self.client.close.call_count, 2)
+
+    def test_startup_closes_truncated_or_timed_out_responses(self):
+        for exc in (None, TimeoutError):
+            with self.subTest(exc=exc):
+                reply = Mock(status=503)
+                reply.read.return_value = b'{"status":"warming"}'
+                reply.read.side_effect = exc
+                reply.getheader.return_value = "100"
+                self.client.getresponse.side_effect = [reply]
+                with self.assertRaises(exc or Refused):
+                    self.rehearse()
+                reply.close.assert_called_once_with()
+                self.client.close.assert_called_once_with()
+                self.client.reset_mock()
+        self.assertEqual(len(self.requests), 2)
+
+    def test_perpetual_warming_exhausts_one_deadline(self):
+        self.replies(*([(503, {"status": "warming"})] * 180))
+        with self.assertRaisesRegex(Refused, "readiness timed out"):
+            self.rehearse()
+        self.assertEqual(self.now, 90)
+        self.assertEqual(self.client.close.call_count, 180)
+        self.assertEqual(trial.http.client.HTTPConnection.call_args.kwargs["timeout"], 0.5)
+        self.assertTrue(all(r[1:] == ("GET", "/health", None, None) for r in self.requests))
+
+    def test_no_late_success_or_retry_after_renewal(self):
+        def delay():
+            self.now += 45
+
+        self.replies({"status": "ok"})
+        self.check.side_effect = delay
+        with self.assertRaisesRegex(Refused, "readiness timed out"):
+            self.rehearse()
+        self.assertEqual(len(self.requests), 1)
+
+        self.check.side_effect = None
+        self.replies({"status": "ok"}, *self.smoke_prefix(), self.chat, self.rows, (503, {"status": "warming"}))
+        with self.assertRaisesRegex(Refused, "unexpected HTTP status"):
+            self.rehearse()
+        self.assertEqual(self.requests[-1][1:], ("GET", "/health", None, None))
 
     def test_catalog_only_never_generates_and_refuses_a_later_load(self):
         unloaded = {"data": [dict(row, loaded=False) for row in self.rows["data"]]}
@@ -459,7 +540,7 @@ class Readiness(Fixture):
 
     def test_rejects_wrong_default_after_renewal(self):
         changed = {"data": list(reversed(self.rows["data"]))}
-        self.replies(*self.smoke_prefix(), self.chat, changed)
+        self.replies({"status": "ok"}, *self.smoke_prefix(), self.chat, changed)
         with self.assertRaises(Refused):
             self.rehearse()
         self.assertGreater(self.requests[-1][0], trial.app_lease.LIFETIME)

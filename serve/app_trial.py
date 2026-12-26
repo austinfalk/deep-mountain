@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify a signed local candidate or rehearse it on a private, disposable loopback listener."""
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import partial
 import http.client
 import json
@@ -128,6 +128,35 @@ def request(port, check, path, status, token=None, body=None, *, api_key_header=
         client.close()
 
 
+def wait_for_startup(port, check):
+    """Only the first smoke probe may wait for warm-up. Never retry an authenticated request."""
+    deadline = time.monotonic() + 90
+    while True:
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "worker readiness timed out")
+        client = http.client.HTTPConnection(service.HOST, port, timeout=min(5, remaining))
+        try:
+            client.connect()
+            client.auto_open = False
+            check()
+            require(time.monotonic() < deadline, "worker readiness timed out")
+            client.request("GET", "/health")
+            with closing(client.getresponse()) as reply:
+                body = reply.read(513)
+                length = reply.getheader("Content-Length")
+                require(len(body) <= 512 and (length is None or length == str(len(body))), "invalid health response")
+                check()
+                result = reply.status, json.loads(body.decode("utf-8"), object_pairs_hook=list)
+        finally:
+            client.close()
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "worker readiness timed out")
+        if result == (200, [("status", "ok")]):
+            return
+        require(result == (503, [("status", "warming")]), "worker unavailable")
+        time.sleep(min(0.5, remaining))
+
+
 def catalog(port, check, token, plan, catalog_only):
     rows = request(port, check, "/v1/models", 200, token)["data"]
     require(sorted(row["id"] for row in rows) == sorted(plan["models"]), "unexpected catalog")
@@ -228,6 +257,7 @@ def run(app, plan, catalog_only):
             with start(authorize) as session:
                 _, token, check = session
                 port = listener.getsockname()[1]
+                wait_for_startup(port, check)
                 opened = time.monotonic()
                 probe(port, check, token, plan, False)
                 # Verify a second authenticated response beyond the first grant.

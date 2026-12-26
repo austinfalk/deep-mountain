@@ -89,7 +89,7 @@
     "serve/app_plan.py": "8de3c754dc50a862ae6539425cb0699ce611a10bfbaa2f51767cc31c74de8eac",
     "serve/app_protected.py": "3a219d5459ae9b98a4207c52f5e1af8321275b6b77fac29fe05a1afc8af2a70d",
     "serve/app_reservation.py": "4c3f770da922eed697d62655493eecf92e9ad1a7295bcde370f8da3a123a18c5",
-    "serve/app_trial.py": "e4493e0dcdd7ca3e70da7f49f9c4da913dd71802add83527b7792da1ac7fd6d7",
+    "serve/app_trial.py": "7c8cae162e81c5c53dfc1f423bbf143fcb73326c3d7ce3cc0f3a922ba04cba6d",
     "serve/app_worker.py": "4982e61270d15e18a73899bb047ee50c0cc456be35d2a8fed2ed5a3c9f6f4787",
     "serve/asset_copy.py": "09be8db686eea81dc5c7a92c8be666c34299604fac3e735474ab7b247342fa63",
     "serve/layout.py": "dd2a92b9ea6af2ddad7a3d26dc1d9882ca4b9d9dd7bda04484ada316938d21ac",

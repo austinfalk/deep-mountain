@@ -242,10 +242,22 @@ checks the socket generation again before starting a second catalog
 worker. The new worker must reject the first credential, accept its own
 and remain available past its initial grant.
 
-The smoke test loads the configured default. It checks that anonymous
+The smoke test loads the configured default. After the worker acknowledges
+its first grant, the test checks its identity and asks for `/health` without
+a key. A loaded model can still have work pending. Only HTTP 503 with
+the single status `warming` permits another readiness poll. The test
+requires HTTP 200 with the single status `ok` within 90 seconds. It
+rejects late replies. Each socket operation has an inactivity timeout
+of at most five seconds. A reply arriving in small pieces can take
+longer than 90 seconds to fail. A lost GPU context, a changed worker,
+a connection error or a different response stops the trial. Cleanup
+still waits for the worker to exit.
+
+The smoke test then checks that anonymous
 metrics are denied, both supported authentication headers work for the
 catalog and a chat request with a missing or wrong key is rejected. The
-same chat with a valid key must return an exact short answer.
+same chat with a valid key must return an exact short answer. The test
+never retries a chat or accepts a warming response on the later check.
 
 Both tests use a fresh credential with no persistent path.
 The controller inspects the child, the socket

@@ -45,6 +45,31 @@ it requires that controller and the prepared service account. The public
 checkout installs neither. All timing and quality results below come from
 the signed-in account unless specified otherwise.
 
+### Readiness after a model switch
+
+In three follow-up runs, the installed verifier passed all 50 checks,
+including inference on each model. The first two immediate checks after
+the verifier exited could not confirm readiness. In the third run we
+timed anonymous health checks from the end of the verifier. The same
+worker returned HTTP 503 with `warming` at 0.092, 0.678 and 1.256 seconds,
+then HTTP 200 with `ok` at 1.835 and 2.429 seconds. Both listener checks
+identified the same sole listener in all 152 samples of that run.
+
+In the [pinned engine](../recipes/qwen4-35b-a3b/recipe.json),
+`healthReply` in `src/host/http/router.zig` distinguishes pending startup
+work from a lost GPU context. This observation concerns the installed
+worker after a switch. It does not measure the signed app's cold start.
+
+The supervisor already waited for readiness. The standalone smoke test
+now gives the first healthy reply a 90-second acceptance deadline.
+Each socket operation times out after at most five seconds of inactivity.
+A slow response can delay failure, but a late success is rejected.
+A local HTTP fixture replayed the observed sequence up to the first
+healthy reply. The new check also
+stopped on a lost GPU context, changed authority, a loading response,
+an inconsistent status or a duplicate field, and truncated or stalled
+responses. It did not send credentials or retry inference.
+
 ## Isolation and recovery
 
 macOS stopped the original system job during App Sandbox initialization,
@@ -426,10 +451,14 @@ record also interrupted earlier comparisons.
 - A temporary login update and rollback changed only the health-check
   script on this configuration. The default, serving plan, launch jobs
   and generated clients stayed the same. No live installer ran.
-- The [candidate manifest](app-candidate.json) records the engine, seven
-  patches, two recipes, four pack digests, settings and local tooling.
-  Its SHA-256 for this report is
+- The supervised study recorded the input manifest with SHA-256
   `0127c60cd9e53ce4c08e7083f095df7cb3f1ad779ad91557fa941e8edc389e2b`.
+  The [current manifest](app-candidate.json) has SHA-256
+  `d77505b88eae1af59ae4005080b9d2d4f8271c21df70f3d027a0938181e51fa6`.
+  Only the digest of `serve/app_trial.py` changed between them. The
+  standalone readiness wait is separate from the supervised results.
+  The engine, seven patches, recipes, four packs, worker and settings
+  remained unchanged.
 - The serving Mac ran macOS 27.3. The engine came from a fresh build with
   the 27.3 SDK and a 26.2 deployment target. The signed app, unsigned
   build inventory, inspection receipt and detailed run records stay private.

@@ -613,6 +613,21 @@ of the same process at least a minute apart clear the marker and allow a
 future restart. A benchmark window with a retained lock requires
 [manual recovery](../bench/README.md#a-window).
 
+### Health after a model switch
+
+An inference request can finish while the engine still has background
+work pending. After switching models, including the final switch back to
+the default in `verify.sh --inference`, check readiness again before
+restoring a route or measuring latency. A loaded catalog entry alone
+does not confirm readiness.
+
+With the same verified owner and listener, HTTP 503 from `/health` with
+only `{"status":"warming"}` means wait and recheck health within a bounded
+interval. Require HTTP 200 with only `{"status":"ok"}` before proceeding.
+Do not resend the chat. A lost GPU context has a different response and
+follows the recovery procedure above. If ownership changes or the result
+is unclear, stop and investigate.
+
 ## Harden
 
 Turn on FileVault first (`sudo fdesetup enable`) and store the recovery key
