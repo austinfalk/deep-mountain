@@ -22,8 +22,9 @@ The login service defaults to regular Qwen4. The separate
 [App Sandbox trial](serve/app-sandbox.md) loads Qwen4 Spellbreaker first
 on a private listener. It needs the separately prepared Spellbreaker pack.
 See [the measured results](docs/app-candidate.md) for recovery, quality,
-speed and remaining deployment checks. Each client controls the permissions
-of its own tools.
+speed and remaining deployment checks. The [after-login controller](serve/controller.md)
+describes how to verify the worker and pass it a credential. Each client
+controls the permissions of its own tools.
 
 ## Moving from separate model repositories
 
