@@ -90,6 +90,31 @@ class Candidate(unittest.TestCase):
     def test_reviewed_candidate_matches_checkout(self):
         self.assertEqual(self.run_cli(str(ROOT / "docs/app-candidate.json")), (0, "", ""))
 
+    def test_login_and_signed_clients_keep_distinct_defaults(self):
+        serve = json.loads(candidate.service.SERVE_JSON.read_bytes())
+        catalog = serve["models"]
+        regular = "qwen4-35b-a3b"
+        self.assertEqual(serve["default"], regular)
+        signed = candidate.app_plan.plan()
+        self.assertEqual(signed["default"], regular + "-spellbreaker")
+        self.assertEqual(list(signed["models"])[0], signed["default"])
+        self.assertEqual(signed["models"].keys(), catalog.keys())
+        self.assertEqual(len(catalog), 4)
+        candidate.check_clients(signed, catalog)
+        with tempfile.TemporaryDirectory() as home:
+            for requested in ([], list(catalog)):
+                ids = candidate.service.selected_ids(serve, Path(home), requested)
+                self.assertEqual(ids, [regular, *sorted(set(requested) - {regular})])
+                login = {"default": serve["default"], "models": {i: catalog[i] for i in ids}, "ctx": signed["ctx"]}
+                candidate.check_clients(login, catalog)
+
+    def test_measurements_name_the_reviewed_inputs(self):
+        digest = hashlib.sha256((ROOT / "docs/app-candidate.json").read_bytes()).hexdigest()
+        report = (ROOT / "docs/app-candidate.md").read_text()
+        self.assertIn("](app-candidate.json)", report)
+        self.assertEqual(report.count(f"`{digest}`"), 1,
+                         "Review the measurements before linking them to changed candidate inputs")
+
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):

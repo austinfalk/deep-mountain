@@ -21,7 +21,9 @@ API key. The tested machine is a 64 GB M1 Max.
 The login service defaults to regular Qwen4. The separate
 [App Sandbox trial](serve/app-sandbox.md) loads Qwen4 Spellbreaker first
 on a private listener. It needs the separately prepared Spellbreaker pack.
-Each client controls the permissions of its own tools.
+See [the measured results](docs/app-candidate.md) for recovery, quality,
+speed and remaining deployment checks. Each client controls the permissions
+of its own tools.
 
 ## Moving from separate model repositories
 
@@ -69,8 +71,9 @@ manifests retain the revisions they qualified.
 | Compare speed, fidelity, context and reliability | [Benchmark guide](bench/README.md) |
 | Reproduce a tested combination or prepare a release | [Releases](releases/) and [release procedure](docs/releases.md) |
 
-The default in the service configuration determines what loads at startup.
-The [default-model comparison](docs/default-model.md) records a separate
+In the [service configuration](serve/serve.json), `default` controls login
+startup and `app_default` controls the signed trial. The
+[default-model comparison](docs/default-model.md) tracks a separate
 performance study. The [Linux evaluation plan](docs/omarchy.md) is future work.
 
 ## Contributing

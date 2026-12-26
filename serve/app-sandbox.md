@@ -17,6 +17,18 @@ or outgoing network entitlement. It can answer on the inherited listener.
 An authorized client can still exchange data over an
 [established TCP connection](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.server).
 Tools run by a client retain that client's own permissions.
+See the [local measurements](../docs/app-candidate.md) for the tested
+launchd domain, recovery checks and limits.
+
+The signed worker enters App Sandbox through its
+[entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.app-sandbox).
+It does not use `sandbox-exec` or load a custom profile. The separate
+[controller](app_worker.py) calls `sandbox_check` to confirm network
+denials before granting permission. The macOS 27.3 SDK tested here
+does not list that runtime symbol in `sandbox.h` or the
+`libsandbox.1.tbd` link stub. Treat this inspection as version-specific.
+If it stops working, keep the worker offline and recheck confinement
+before approving another build.
 
 ## Build from the unified checkout
 
@@ -106,6 +118,13 @@ signing certificate. Confirm the corresponding Team ID separately.
 Set `IDENTITY` to the uppercase certificate fingerprint and `TEAM_ID` to
 the confirmed team. Keep both private. Do not export a private key.
 
+Before replacing a signing identity, review the app's designated
+requirement and repeat a supervised start under the intended account.
+macOS associates the [sandbox container](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
+with the app's signing identity. A changed requirement can prompt for
+access. If a prompt or refusal prevents startup, stop the trial. Keep
+the existing container intact and investigate before retrying.
+
 ```sh
 app="$scratch/DeepMountain.app"
 python3 serve/app_bundle.py "$scratch/engine" --manifest "$scratch/build.json" \
@@ -130,25 +149,57 @@ the local receipt outside the bundle. Any change of model, code or signing
 identity requires a fresh review. This development build has no secure
 timestamp or notarization. Do not distribute it.
 
-For a full four-model build, record a private digest tying the reviewed
-source snapshot, build inventory and inspection receipt together.
+Both `--bind` examples below require the **full four-model build**.
+For a subset, skip both binding examples. Keep the independently reviewed
+receipt for that subset and pass the same ordered `--model` list to
+inspection and both trial commands. Compare a fresh inspection with the
+retained receipt before testing. The full candidate's measurements apply
+only to the full selection.
+
+For the full build, record a private digest tying the reviewed source
+snapshot, build inventory and inspection receipt together.
 
 ```sh
 python3 scripts/check-app-candidate.py docs/app-candidate.json \
   --bind "$scratch/build.json" "$scratch/receipt.json" >"$scratch/binding.sha256" || exit 1
 ```
 
-Keep that digest with the operator's trusted records. Compare it again
-after fresh inspection, before staging. This step checks the launch plan,
-asset digests and unchanged non-code resources. The executable and
-libraries change during signing. Keep both inventories and verify the
-actual signature separately.
+Keep that digest with the operator's trusted records, separate from the
+working files. Before staging, set `TRUSTED_BINDING` to the path of that
+retained digest. From the signing account, inspect the app again using
+the reviewed inventories. Write the results to a fresh directory.
+
+```sh
+recheck=$(mktemp -d "$scratch/recheck.XXXXXX") || exit 1
+python3 serve/app_trial.py "$app" --assets "$scratch/assets.json" \
+  --identity "$IDENTITY" --team "$TEAM_ID" --inspect >"$recheck/receipt.json" || exit 1
+python3 scripts/check-app-candidate.py docs/app-candidate.json \
+  --bind "$scratch/build.json" "$recheck/receipt.json" >"$recheck/binding.sha256" || exit 1
+cmp -s "${TRUSTED_BINDING:?Set the path to the reviewed digest}" "$recheck/binding.sha256" || exit 1
+```
+
+On a mismatch, stop and keep the existing service in place. Never create
+the trusted digest from the recheck. Inspection verifies the signature.
+The binding covers the launch plan, build and signed inventories. A
+protected copy still needs verification at its destination.
 
 ## Rehearse without publishing
 
-Arrange local recovery and independent management. Record the serving
-jobs and dedicated HTTPS mapping. Pause clients. If a proxy is shared or
-its ownership is unclear, stop. With authorization, withdraw the dedicated
+Before interrupting service, arrange local recovery and independent
+management. Confirm you can check the service account's background job
+and gate independently. The [login ownership check](README.md#login-ownership)
+alone cannot rule out a background holder. If a holder is registered,
+the gate is busy or either check is inconclusive, keep the service online
+and resolve ownership first. Do not run the checkout tools as root.
+
+The [live tests](../docs/app-candidate.md#what-was-tested) used a separate
+supervisor with automatic rollback. We tested the standalone commands
+below offline. Their end-to-end live lifecycle remains unverified, and
+they leave service recovery to the operator.
+
+Record the serving jobs and dedicated HTTPS mapping. Pause clients.
+If a proxy is shared or its ownership is unclear, stop. With
+authorization, withdraw the dedicated
 mapping before freeing the backend port and confirm requests have drained.
 Stop the health monitor first and then the server. Prevent automatic
 relaunch. Confirm both jobs, the listener and the GPU workload are gone.
@@ -156,14 +207,23 @@ Keep the route down throughout the test.
 
 The commands below refuse a busy benchmark lock, an existing engine,
 an independent ownership marker or a competing system job. An idle
-background user job can exist without any of those signals. Before
-starting a local trial, verify separately that no background holder is
+background user job can exist without any of those signals. Each command
+acquires the benchmark lock after inspecting the receipt and releases it
+on return. Keep other starts paused across both commands. They leave the
+route and any controller alone.
+
+Before each command, verify separately that no background holder is
 registered and the protected gate is free. Stop if you cannot verify
-either condition. The commands leave the route and any controller alone.
+either condition. Run the catalog test first.
 
 ```sh
 python3 serve/app_trial.py "$app" --assets "$scratch/assets.json" \
-  --identity "$IDENTITY" --team "$TEAM_ID" --receipt "$scratch/receipt.json" --catalog &&
+  --identity "$IDENTITY" --team "$TEAM_ID" --receipt "$scratch/receipt.json" --catalog
+```
+
+After it succeeds, repeat the holder and gate checks before loading a model.
+
+```sh
 python3 serve/app_trial.py "$app" --assets "$scratch/assets.json" \
   --identity "$IDENTITY" --team "$TEAM_ID" --receipt "$scratch/receipt.json" --smoke
 ```
@@ -220,7 +280,9 @@ The helpers cannot grant access, install a daemon or accept a production port.
 The operator must hold the login service's benchmark lock for the entire
 protected trial, including staging and cleanup. Verify that the background
 domain exists for the service account. A running system job or a GUI
-login provides different conditions. The separate controller calls
+login provides different conditions. The host's `launchctl(1)` describes
+the domains. A working background trial leaves its availability after
+restart unproven. The separate controller calls
 `app_protected.verify`, holds
 `open_gate(GATE)` and `activate(inspector)` through worker exit, and calls
 `app_worker.trial` with `gate=verify_gate()`. Its authorization callback
@@ -241,10 +303,11 @@ time to drain. If identity, settings or ownership change, inspect the
 evidence before removing a lock or restarting. Do not substitute an
 unconfined engine.
 
-Before restoring the login service, verify that the temporary job has
-been removed from its exact launchd domain and that the holder, worker
-and socket are gone. Check that the protected gate is free. Preserve the
-maintenance lock if any of those checks fail.
+After a protected trial, verify that the temporary job has been removed
+from its exact launchd domain and that the holder, worker and socket are
+gone. Check that the protected gate is free. Keep the protected trial's
+maintenance lock if any of those checks fail. After a local trial, verify
+that the worker has exited and the temporary listener and settings are gone.
 
 Restore only the previous jobs and settings from the deployment checkout.
 Confirm local readiness, listener ownership, missing-credential rejection

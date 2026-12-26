@@ -369,8 +369,9 @@ with sudo to create a protected release.
 The [signed trial guide](app-sandbox.md) covers the optional engine build,
 local signing, private catalog and inference checks, and rollback.
 It requires a unified installation with the selected packs available.
-The trial tools never install a service. Drain the live installation and
-withdraw its route before running a worker.
+The trial tools never install a service. Pause clients and withdraw the
+dedicated route before draining requests. Stop the monitor and then the
+live service before starting a trial worker.
 
 ## Prepare a restricted trial
 

@@ -35,6 +35,27 @@ and leaves those files alone. A client's explicit model ID takes precedence.
 Review file, shell and network permissions in each client before enabling
 automatic actions. Server sandboxing leaves those permissions unchanged.
 
+## Before acting on a response
+
+Keep tools disabled when the task only needs an answer. For a tool call,
+check the completed stream, allowed tool name, arguments and target
+against the client's own permissions. Stop on a truncated stream, token
+limit or unexpected output. Require a fresh decision before retrying
+an action that may already have run.
+
+Validate the whole value when a field needs an exact format. In the
+[two-client test](../docs/app-candidate.md#two-clients-and-exact-references),
+some answers included extra text around a correct reference. For a
+six-digit field, require exactly six ASCII digits. Extracting digits from
+arbitrary text can turn an invalid answer into an unintended action.
+
+A cached request can still wait behind a
+[long prompt](../docs/app-candidate.md#a-short-question-during-a-long-request).
+If a client times out before the first text arrives, check whether the
+original request is still running before submitting it again. When
+latency matters, finish the short exchange before sending a large
+document to the same server.
+
 ## Discover the models
 
 Export `ENDPOINT` as the trusted endpoint **without** `/v1` or a trailing

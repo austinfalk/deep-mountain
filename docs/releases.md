@@ -1,10 +1,16 @@
 # Releases
 
-Deep Mountain publishes the tested combination. Each [release](../releases/)
-has a tag, a JSON manifest and Markdown notes. Main can advance between
-releases. Use the tag and the matching layout when reproducing one.
+Each [login-service release](../releases/) has a tag, a JSON manifest
+and Markdown notes. Main can advance between releases. Use the tag and
+matching layout when reproducing one. Signed source candidates have
+their own inputs and trial results below.
 
 ## Checking the signed candidate
+
+The [trial results](app-candidate.md) record which account ran each
+test, the measured limits and the digest of the reviewed inputs.
+This is a source candidate for local evaluation. It has no production
+deployment manifest or distributed app.
 
 The [App Sandbox trial](../serve/app-sandbox.md) adds one service patch
 after the six shared recipe patches. The [candidate inputs](app-candidate.json)
@@ -22,7 +28,9 @@ python3 scripts/check-app-candidate.py docs/app-candidate.json
 ```
 
 For a new candidate, use `--print` to write a separate proposed JSON file.
-Review the differences before updating the recorded inputs. Retain the
+Review the differences before updating the recorded inputs. Preserve
+earlier measurements with their original digest. Repeat affected checks
+before associating measurements with new inputs. Retain the
 build inventory, signed receipt and [local binding](../serve/app-sandbox.md#sign-and-verify)
 privately. The source check confirms the expected pack digests. Assembly
 and inspection compare the reviewed inventory to those digests. Neither
@@ -35,6 +43,12 @@ evidence separate and qualify it under its intended account and launcher
 before promoting it.
 
 ## Installing a release
+
+Use this procedure only for a login-service tag with a matching JSON
+manifest in `releases/`. The App Sandbox source candidate contains
+`recipes/` too. Its `install.sh` still installs the login service and
+uses the original launcher. For a signed trial follow the
+[App Sandbox guide](../serve/app-sandbox.md) instead.
 
 For a custom selection use the [machine guide](../serve/README.md#choose-models)
 and `verify.sh`. The following procedure reproduces every route in a

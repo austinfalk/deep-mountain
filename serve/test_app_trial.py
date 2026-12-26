@@ -117,6 +117,7 @@ class Admission(Fixture):
         self.receipt = self.home / "receipt.json"
         self.record = {"plan": {"default": DEFAULT, "ctx": 1}, "code": {"engine": "reviewed"}}
         self.review = self.use(patch.object(app_plan, "receipt", return_value=self.record))
+        self.execute = trial.run
         self.run_trial = self.use(patch.object(trial, "run"))
         self.use(patch.object(sys, "platform", "darwin"))
         self.use(patch.object(os, "geteuid", return_value=501))
@@ -133,6 +134,51 @@ class Admission(Fixture):
         self.assertEqual(json.loads(self.invoke("--inspect")), self.record)
         self.run_trial.assert_not_called()
         self.review.assert_called_once_with(self.app, "fixture", "fixture", {}, [DEFAULT])
+
+    def test_cli_preserves_an_existing_maintenance_window(self):
+        self.receipt.write_text(json.dumps(self.record))
+        self.run_trial.side_effect = self.execute
+        lock = trial.service.paths(self.home)["lock"]
+        lock.mkdir(mode=0o700, parents=True)
+        marker = lock / "owner"
+        marker.write_text("another operation")
+        original = (lock.stat(), marker.stat())
+        with patch.object(trial.subprocess, "run") as process, patch.object(trial.app_worker, "trial") as start:
+            for mode in ("--catalog", "--smoke"):
+                with self.subTest(mode=mode), self.assertRaises(FileExistsError):
+                    self.invoke(mode, "--receipt", str(self.receipt))
+                self.assertTrue(os.path.samestat(lock.stat(), original[0]))
+                self.assertTrue(os.path.samestat(marker.stat(), original[1]))
+                self.assertEqual(list(lock.iterdir()), [marker])
+                self.assertEqual(marker.read_text(), "another operation")
+            process.assert_not_called()
+            start.assert_not_called()
+
+    def test_cli_retires_its_settings_and_window_on_reservation_failure(self):
+        self.run_trial.side_effect = self.execute
+        self.record["plan"] = app_plan.plan([DEFAULT])
+        self.receipt.write_text(json.dumps(self.record))
+        lock = trial.service.paths(self.home)["lock"]
+        lock.parent.mkdir()
+        data = self.home / "container"
+        data.mkdir()
+        settings = data / ".mlx-serve/model-settings.json"
+
+        def refuse():
+            self.assertTrue(lock.is_dir())
+            self.assertEqual(json.loads(settings.read_bytes()), app_plan.settings(self.app, self.record["plan"]))
+            raise Refused("reservation refused")
+
+        with patch.object(trial, "require_idle"), patch.object(trial.subprocess, "run"), \
+                patch.object(trial.app_worker, "Inspector"), patch.object(trial, "initialize", return_value=data), \
+                patch.object(trial.app_worker, "reservation", side_effect=refuse), \
+                patch.object(trial.app_worker, "trial") as start:
+            for mode in ("--catalog", "--smoke"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(Refused, "reservation refused"):
+                    self.invoke(mode, "--receipt", str(self.receipt))
+                self.assertFalse(lock.exists())
+                self.assertFalse(settings.exists())
+            start.assert_not_called()
 
     def test_requires_one_mode_and_review_for_execution(self):
         for args in ((), ("--inspect", "--catalog"), ("--inspect", "--receipt", str(self.receipt)),
