@@ -60,7 +60,7 @@ class _Lease(app_lease.Lease):
 
 @contextmanager
 def worker(channel, attempt, *, listener, inspector, gate, settings, app, plan, home, directory,
-           startup=1500):
+           startup=1500, spawn_lock=None):
     """Admit one signed child. Yield (process, check, withdrawn) only after the engine opens.
 
     The caller has verified the protected app and immutable inputs. gate()
@@ -72,7 +72,8 @@ def worker(channel, attempt, *, listener, inspector, gate, settings, app, plan, 
     deadline = time.monotonic() + startup
     require(0 < startup <= threading.TIMEOUT_MAX)
     with attempt.connect(channel, issuer=False) as verify:
-        admission = Admission(channel, grant, verify, deadline)
+        spawn_lock = threading.Lock() if spawn_lock is None else spawn_lock
+        admission = Admission(channel, grant, verify, deadline, spawn_lock=spawn_lock)
         locked = gate()
 
         def reserved():
@@ -93,10 +94,16 @@ def worker(channel, attempt, *, listener, inspector, gate, settings, app, plan, 
                     args = command(app, plan, grant.port, *fds, catalog_only=grant.catalog_only)
                     reserved()
                     verify(None)
-                    child = subprocess.Popen(
-                        args, cwd=home, pass_fds=(*fds, locked),
-                        env={"HOME": str(home), "TMPDIR": str(home) + "/", "PATH": "/usr/bin:/bin"},
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    left = deadline - time.monotonic()
+                    require(left > 0 and spawn_lock.acquire(timeout=left))
+                    try:
+                        require(time.monotonic() < deadline)
+                        child = subprocess.Popen(
+                            args, cwd=home, pass_fds=(*fds, locked),
+                            env={"HOME": str(home), "TMPDIR": str(home) + "/", "PATH": "/usr/bin:/bin"},
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    finally:
+                        spawn_lock.release()
                     peer.close()
                 # The controller no longer holds any copy of the reader.
 

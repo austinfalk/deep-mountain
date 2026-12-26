@@ -29,8 +29,9 @@ class Controller(unittest.TestCase):
     def test_complete_public_snapshot(self):
         rc, text, error = run_cli("--print")
         self.assertEqual((rc, error), (0, ""))
-        files = [ROOT / "scripts/check-controller.py", *(ROOT / "serve").glob("controller_*.py")]
-        self.assertEqual(len(files), 8)
+        files = [ROOT / "scripts/check-controller.py", *(ROOT / "serve").glob("controller_*")]
+        self.assertIn(ROOT / "serve/controller_observe.c", files)
+        self.assertIn(ROOT / "serve/controller_startup.py", files)
         expected = {
             "schema": "deep-mountain/controller/v1",
             "app_candidate_sha256": hashlib.sha256((ROOT / "docs/app-candidate.json").read_bytes()).hexdigest(),
@@ -54,7 +55,7 @@ class Controller(unittest.TestCase):
             root = Path(tmp).resolve()
             manifest = root / "controller.json"
             manifest.write_bytes(controller.snapshot())
-            files = [ROOT / "scripts/check-controller.py", *(ROOT / "serve").glob("controller_*.py")]
+            files = [ROOT / "scripts/check-controller.py", *(ROOT / "serve").glob("controller_*")]
             for path in files:
                 copy = root / path.relative_to(ROOT)
                 copy.parent.mkdir(exist_ok=True)
@@ -66,6 +67,11 @@ class Controller(unittest.TestCase):
                 args = (str(manifest), "--bind", str(local))
                 rc, initial, error = run_cli(*args)
                 self.assertEqual((rc, error), (0, ""))
+                native = root / "serve/controller_observe.c"
+                raw = native.read_bytes()
+                native.write_bytes(raw + b"changed")
+                self.assertEqual(run_cli(*args)[:2], (1, ""))
+                native.write_bytes(raw)
                 extra = root / "serve/controller_other.py"
                 extra.touch()
                 self.assertEqual(run_cli("--print")[:2], (1, ""))

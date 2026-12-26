@@ -1,16 +1,15 @@
 # Start the signed worker after login
 
-The [signed app](app-sandbox.md) loads Qwen4 Spellbreaker first. This
-controller is an opt-in integration for a Mac that serves after its usual
-FileVault unlock and desktop login. Keep the serving account signed in.
-Locking the screen should leave the service available. Signing out ends
-the login side of the authorization.
-
 The [login installer](README.md#steps-on-a-new-mac) still starts regular
-Qwen4. These modules do not install jobs or change startup, keys, model
-selection or network access. A deployment also needs protected entry
-points, an independent supervisor and a tested way back to the login
-service.
+Qwen4. The [signed app](app-sandbox.md) loads Qwen4 Spellbreaker first.
+The controller below is an opt-in design for serving after FileVault
+unlock and desktop login. Locking the screen should keep the service
+available. Signing out ends authorization.
+
+**This checkout cannot install or start the three jobs.** It supplies
+their definitions, controller logic and verification tools. The operator
+must supply protected programs for this Mac and verify recovery before
+switching traffic. Never run a writable checkout as root.
 
 ## Check a release without starting it
 
@@ -21,8 +20,8 @@ identity, inspection receipt and digests on the serving Mac.
 python3 scripts/check-controller.py docs/controller.json
 ```
 
-The [manifest](../docs/controller.json) records the seven controller
-modules and the checker. The checker also verifies the exact
+The [manifest](../docs/controller.json) records the controller modules,
+native observer and checker. The checker also verifies the exact
 [app candidate](../docs/app-candidate.json) and its inputs. After verifying
 the local bundle and reproducing its private app binding as described in
 [Sign and verify](app-sandbox.md#sign-and-verify), use that digest file
@@ -48,54 +47,54 @@ new source set.
 
 ## Who owns each decision
 
-| Component | Responsibility |
+| Job | Responsibility |
 |---|---|
-| Independent supervisor | Check the current boot, enrollment, release, accounts, registered jobs, owner of the listener and retirement of the previous worker. Issue one new decision to both sides for each permitted start. |
-| Login issuer | Own the existing client key. Verify the peer and the actual waiting worker before delivering a credential. Recheck the worker on every renewal and verify HTTP readiness before exposing the endpoint. |
-| Background holder | Run in the service account's user domain. Keep the launchd listener and the exclusive gate through worker replacement. Verify the protected app, container settings, child identity and sandbox. |
-| Worker | Run the signed engine inside Apple App Sandbox. Use the inherited listener and stop serving when the control lease expires. |
+| System supervisor | Keep the only launchd listening socket outside both user sessions. Check the login, jobs and worker. Authorize one start and control the HTTPS route. |
+| Background holder | Run as the service account. Hold the exclusive GPU gate, borrow the listener and start the signed worker. |
+| Aqua issuer | Run in the serving login. Deliver the credential to the verified worker, test authenticated readiness and renew the lease. |
 
-[Render and compare both jobs](controller_launch.py) against independently
-verified inputs. A desktop login does not establish the service account's
-background domain. If that domain is unavailable, stop. A connection can
-cause launchd to start the holder. Only a fresh supervisor decision can
-start a worker.
+Use [`supervised` and `verify_supervised`](controller_launch.py) for all
+three jobs. The earlier two-job layout used an interactive issuer during
+rehearsal. Never load the two layouts together. A connection may wake
+the socket owner. Only a verified login can authorize service.
 
-During rehearsal run the issuer interactively from a verified private
-location. Its rendered plist is for comparison only. Leave
-[login ownership](README.md#login-ownership) unchanged. Creating the
-production control directory alone enrolls a legacy installation. Check
-the background jobs separately from the login tools' system-job checks.
+The protected programs `supervisor.py`, `holder.py` and `issuer.py` call
+[the corresponding startup functions](controller_startup.py). Each needs
+independent evidence of the boot, Aqua session, account identities, release,
+enrollment, registered jobs and process identities. Verify the service
+account's Background domain separately. Stop if it is absent. The jobs have
+60 seconds to establish their local connections once rendezvous begins.
 
-The site supervisor must reject competing jobs and stale decisions across
-crashes. Bind each decision to the live processes and listener generation.
-Check the actual child independently before releasing any credential.
-The holder's [child inspector](app_worker.py) checks its own child.
-The issuer cannot use it across accounts. Do not trust a PID reported by
-the peer or an HTTP response as evidence of ownership.
+The site also supplies the private channels, gate and container checks,
+bounded health probes and local Serve transport. Compile
+[the native observer](controller_observe.c) with [app_identity.c](app_identity.c)
+into one private library. Verify its protected location and digest before
+loading it. Pin the physical executable paths reported by the kernel.
+The [supervisor's observer](controller_observe.py) checks the holder,
+child, sandbox, listener and accepted probe connection independently.
+A peer's PID or an HTTP reply alone cannot prove ownership.
 
 ## Credential and worker lifetime
 
-1. Use [one session](controller_session.py) per role and [one direct local
-   stream](controller_peer.py) per attempt. Authenticate both peers with
-   kernel credentials. Do not relay or transfer that stream. Reject changed
-   identities, a busy session, a reused decision or a stale boot.
+1. Keep the [direct issuer and holder stream](controller_session.py)
+   separate from both [supervisor links](controller_link.py) and the
+   [listener transfer](controller_listener.py). Check kernel peer identities
+   on every connection. Use one process-wide lock for receiving file
+   descriptors and spawning children.
 2. The holder creates an [empty service-owned file](controller_credential.py)
    in a private directory and unlinks it. The
    [engine checks the file owner](https://github.com/ddalcu/mlx-serve/blob/513700ca3f578a6a2d286e13109abe123c199a60/src/host/keyfile.zig#L42-L51).
    Sending a login-owned file descriptor would preserve the wrong owner.
-   Transfer only the empty write-only descriptor to the issuer. Share
-   the issuer's `spawn_lock` with all its process creators. Release it
-   once the descriptor is non-inheritable so monitoring continues during
-   a slow launch. The holder gives the read-only
-   descriptor to its [child](controller_worker.py) and closes its own copies.
+   Transfer only the empty write-only descriptor to the issuer. The holder
+   passes the read-only descriptor to its [child](controller_worker.py)
+   and closes its own copies.
 3. Wait for the engine's challenge. Check the worker, gate and listener.
-   The issuer must independently match the waiting child's open reader
-   to the writer by device and inode before looking up the credential.
+   The issuer requires the supervisor to match the waiting child's empty
+   reader to the writer by device and inode before looking up the credential.
    Write once and close before allowing the engine to read. The original
-   key file stays in the login account. A
-   missing, replaced or malformed key stops the attempt. Rehearsals use a
-   disposable key on a separate listener.
+   key file stays in the login account. A missing, replaced or malformed
+   key stops the attempt. Rehearsals use a disposable key on a separate
+   listener.
 4. Keep [authorization](controller_protocol.py) responsive during model
    loading and HTTP checks. The engine enforces its own
    [reply and expiry limits](app_lease.py). Verify the job and the exact
@@ -112,6 +111,40 @@ An unlinked file limits path access. It does not protect a secret from a
 compromised login, holder or worker that can already read it. The
 supervisor and both controllers are trusted. Sandbox restrictions on the
 worker do not govern tools that a client can invoke.
+
+## Routing and recovery
+
+The [supervisor](controller_supervisor.py) records the boot in a private
+[active marker](controller_guard.py) before lending the socket. An
+interrupted attempt blocks another start, even across a reboot. Preserve
+the reservation if the owner disappears. Reconcile the exact marker under
+exclusive administrative control only after independently verifying the
+route is absent, the worker is gone and the gate is free. Never retry a
+partially completed change on the strength of a command's exit status.
+
+[Background Serve settings persist across restarts](https://tailscale.com/docs/reference/tailscale-cli/serve#effects-of-rebooting-and-restarting).
+The proposed replacement uses one [foreground session](controller_foreground.py)
+on a dedicated node. The site must verify and drain its own watcher against
+the reviewed [local API](https://github.com/tailscale/tailscale/blob/v1.106.7/ipn/localapi/serve.go).
+Start from an empty configuration. Local readiness alone leaves HTTPS off.
+After a fresh, unblocked monitor check, recheck authorization at the
+conditional write and verify the entire route. Close only that watcher on
+withdrawal. Verify removal and drain existing requests separately.
+
+For an [attended handoff](controller_transition.py), pause clients and
+exclude competing starters. Record the original jobs, key metadata, inputs
+and route. Withdraw the dedicated mapping and drain before stopping the
+login monitor and server. Hold [login ownership](README.md#login-ownership)
+while the signed jobs run. Release only the operator's benchmark window
+before probing the monitor. Keep administrative exclusion through endpoint
+verification.
+
+To roll back, confirm withdrawal and retirement, remove the signed jobs
+and restore a fresh login generation. Keep the enrollment directory.
+Release the benchmark window before the pinned installer takes its own.
+Verify the original local service and monitor before restoring the original
+mapping. If ownership or route state is unclear, keep clients paused and
+resolve it under exclusion.
 
 ## What the protected rehearsal established
 
@@ -133,19 +166,17 @@ restart still need separate testing. For performance, see the earlier
 
 ## Before changing production
 
-- Keep the maintenance lock through protected staging, worker exit and
-  cleanup. Exclude competing starts independently. Keep the dedicated
-  HTTPS mapping absent through an owner change or a restart rehearsal.
-  [Background Serve settings persist across restarts](https://tailscale.com/docs/reference/tailscale-cli/serve#effects-of-rebooting-and-restarting).
-- Verify what happens on an unexpected restart, logout or holder failure.
-  The route must never forward to a port another process could claim.
-  A planned restart with the route withdrawn cannot prove this property.
-- Verify normal FileVault unlock and login after a real restart, then
-  lock the screen and verify authenticated service and recovery again.
-  Check the service account's domain and the active job definitions.
-  Verify a fresh default request and each explicit model on the intended
-  clients. Preserve existing access rules.
-- Rehearse returning to the previous jobs and credential. Treat worker
-  retirement, protected-file cleanup, login-service health and routing
-  as separate results. On uncertain ownership, keep traffic withdrawn
-  and investigate. Never remove another operator's lock.
+The three-job tests use stand-ins for launchd, account separation, the
+model and Serve. They exercise listener transfer, interrupted startup and
+rollback. The protected rehearsal above covered the earlier layout.
+
+1. On the Mac, verify the protected entry points, service domain and actual
+   listener ownership. Rehearse the new jobs with a disposable key, observe
+   loss of a job and prove the dedicated route cannot reach a replacement
+   process. Check the return to the login service.
+2. Verify an approved handoff with the original credential, active monitor
+   and authenticated clients. Keep access rules unchanged. A route check
+   alone cannot prove the previous connections drained.
+3. Before claiming restart recovery, observe a real restart, FileVault
+   unlock, login and screen lock. Confirm the jobs, listener, default
+   request and authenticated route again.

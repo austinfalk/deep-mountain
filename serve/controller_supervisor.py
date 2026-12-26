@@ -1,0 +1,261 @@
+"""One after-login admission under a separately protected system supervisor.
+
+The system job keeps the listening socket open outside serve(), even on
+failure. The operator supplies verified jobs, a private state directory,
+a fixed observer and an independently owned foreground session. No socket
+event calls serve() by itself. See controller.md for site obligations.
+"""
+from dataclasses import dataclass
+from enum import Enum, auto
+import re
+import secrets
+import select
+import socket
+import struct
+import time
+from typing import Callable, Optional
+
+import app_lease
+import controller_guard
+from controller_link import Link, Login, REQUEST, deadline, stamp_ns
+import controller_listener
+from controller_protocol import _bytes, _remaining, require
+import controller_route
+
+
+class Phase(Enum):
+    STARTING = auto()
+    PROBING = auto()
+    LOCAL = auto()
+    SERVING = auto()
+    WITHDRAWN = auto()
+    DRAINING = auto()
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    """A verified foreground watcher, or local-only when session is None.
+
+    status reads the entire configuration. The site compares its fresh
+    watcher ID independently of status and uses conditional writes. Closing
+    a watcher must never remove a different operator's configuration.
+    """
+    host: str
+    session: Optional[str]
+    status: Callable
+    publish: Optional[Callable] = None
+    withdraw: Optional[Callable] = None
+    rehearsal: Optional[bool] = None
+
+    def __post_init__(self):
+        require(callable(self.status) and (self.rehearsal is None or type(self.rehearsal) is bool))
+        if self.session is None:
+            require(self.publish is None and self.withdraw is None)
+        else:
+            require(type(self.rehearsal) is bool and type(self.session) is str
+                    and re.fullmatch("[0-9a-f]{16}", self.session)
+                    and callable(self.publish) and callable(self.withdraw))
+
+    def check(self, rehearsal, *, active=False):
+        require(type(rehearsal) is bool and (self.rehearsal is None or self.rehearsal is rehearsal))
+        session = self.session if active else None
+        controller_route.expect(self.status(), self.host, "off" if session is None else "foreground",
+                                session, rehearsal=rehearsal)
+
+
+class _Attempt:
+    def __init__(self, site, login, grant, observer, endpoint, check):
+        self.site = site
+        self.login = login
+        self.grant = grant
+        self.observer = observer
+        self.endpoint = endpoint
+        self.check = check
+        self.phase = Phase.STARTING
+        self.worker = None
+        self.connected = False
+        self.publishing = False
+
+    def withdraw(self):
+        # A publish call can take effect and then raise. Never infer
+        # withdrawal from the return code of a stop command.
+        if self.publishing:
+            require(self.endpoint.withdraw(self.endpoint.session) is None)
+            self.endpoint.check(self.login.rehearsal)
+            self.publishing = False
+
+    def _route(self, issuer, holder, end):
+        # Only the site can request publication after its own local and
+        # monitor probes. The issuer cannot open the route by sending A.
+        session = self.endpoint.session
+        if session is None:
+            return
+        target = self.site.target(self.grant, self.worker)
+        if target is None:
+            if self.publishing:
+                self.withdraw()
+                self.phase = Phase.WITHDRAWN
+            return
+        require(type(target) is str and target == session)
+        if self.phase is Phase.SERVING:
+            return
+        require(self.phase is Phase.LOCAL)
+        require(self.site.publishable(self.grant, self.worker, session) is None)
+        self.endpoint.check(self.login.rehearsal)
+        def authorized():
+            self.check()
+            require(self.observer.review(self.grant, self.worker) is None)
+            require(self.site.target(self.grant, self.worker) == session)
+            issuer.verify()
+            holder.verify()
+            _remaining(end)
+
+        authorized()
+        self.publishing = True
+        # Recheck after the adapter's conditional read, at the actual write.
+        require(self.endpoint.publish(session, end, authorized) is None)
+        self.endpoint.check(self.login.rehearsal, active=True)
+        authorized()
+        self.phase = Phase.SERVING
+
+    def inspect(self, code, pid, port, fd, device, inode):
+        # Only the independently identified login may ask. The PID and FD
+        # are lookup hints. Corroborate them before every positive reply.
+        require(self.worker is None or self.worker == pid)
+        require(code == b"V" or not port)
+        require(code == b"F" or not (fd or device or inode))
+        require(code in (b"V", b"F", b"A", b"W"))
+        if port:
+            require(self.phase is Phase.PROBING and pid and 1024 < port <= 65535)
+        if pid:
+            require(1 < pid < 2**31 and pid not in (
+                self.login.owner.pid, self.login.holder.pid, self.login.issuer.pid))
+        else:
+            require(code == b"V" and self.phase is Phase.STARTING)
+        require(self.observer.review(self.grant, pid or None, port or None) is None)
+        if pid:
+            self.worker = pid
+        if code == b"F":
+            require(self.phase is Phase.STARTING and fd > 2 and device and inode)
+            require(self.observer.confirm_reader(self.grant, pid, fd, (device, inode)) is None)
+            self.phase = Phase.PROBING
+        elif code == b"A":
+            # The trusted issuer sends A only after controller_session.login
+            # has completed its authenticated checks on the four-model plan.
+            require(self.phase is Phase.PROBING and self.connected)
+            self.phase = Phase.LOCAL
+        elif code == b"W":
+            require(self.phase in (Phase.LOCAL, Phase.SERVING, Phase.WITHDRAWN))
+            self.withdraw()
+            self.phase = Phase.DRAINING
+        elif port:
+            self.connected = True
+        self.check()
+
+    def run(self, issuer, holder, started, startup):
+        until = started + startup
+        last = 0
+        finished = {}
+        while len(finished) < 2:
+            self.check()
+            require(time.monotonic() < until)
+            self.endpoint.check(self.login.rehearsal, active=self.publishing)
+            peers = [p for p in (issuer, holder) if p not in finished]
+            for peer in peers:
+                peer.verify()
+            # Keep a lost login observable during slow model initialization.
+            readable = select.select([p.stream for p in peers], [], [], 1)[0]
+            if not readable:
+                continue
+            peer = next(p for p in peers if p.stream in readable)
+            end = min(until, deadline())
+            frame = peer.read(REQUEST.size, end)
+            code, stamp, pid, port, fd, dev, ino = REQUEST.unpack(frame)
+            local = time.monotonic()
+            age = (stamp_ns() - stamp) / 10**9
+            require(0 <= age < app_lease.REPLY_WINDOW)
+            issued = local - age
+            end = min(end, issued + app_lease.REPLY_WINDOW)
+            if code == b"D":
+                require(self.phase is Phase.DRAINING and self.worker == pid and not (port or fd or dev or ino))
+                finished[peer] = frame
+                continue
+            require(peer is issuer and stamp > last and not finished)
+            last = stamp
+            self.inspect(code, pid, port, fd, dev, ino)
+            if code == b"V" and self.phase in (Phase.LOCAL, Phase.SERVING):
+                self._route(issuer, holder, end)
+            peer.send(frame, end)
+            if self.phase in (Phase.LOCAL, Phase.SERVING, Phase.WITHDRAWN):
+                until = issued + app_lease.LIFETIME
+            elif code == b"W":
+                until = time.monotonic() + startup  # wait for actual drain and retirement
+        self.endpoint.check(self.login.rehearsal)
+        self.check()
+        require(self.site.retired(self.grant, self.worker) is None)
+        self.check()
+        return self.worker, finished
+
+
+def serve(site, login, directory, endpoint, *, listener, inspector, loan, holder, issuer, spawn_lock, startup=1500):
+    """Admit one approved worker. Consume three dedicated, connected streams.
+
+    site.current() rechecks the protected release, account domains, enrollment,
+    job instances, login session and gate. It returns the same Login or raises.
+    All observations and route operations must be bounded. Keep the system
+    reservation and fence on uncertainty. There is no implicit retry.
+    """
+    sockets = (listener, loan, holder, issuer)
+    require(all(type(s) is socket.socket and s.fileno() >= 3 for s in sockets))
+    require(len({s.fileno() for s in sockets}) == len(sockets))
+    with loan, holder, issuer:
+        require(type(login) is Login and type(endpoint) is Endpoint)
+        require(type(startup) in (int, float) and 0 < startup <= 3600)
+        operator = Link(issuer, login.issuer, spawn_lock)
+        background = Link(holder, login.holder, spawn_lock)
+
+        def witnessed():
+            current = site.current()
+            require(type(current) is Login and current == login)
+            require(inspector.generation(listener) == login.listener)
+
+        def empty():
+            witnessed()
+            endpoint.check(login.rehearsal)
+            require(site.idle(login) is None)
+            witnessed()
+
+        empty()
+        with controller_guard.claim(directory, login.boot, empty) as sealed:
+            def check():
+                sealed()
+                witnessed()
+
+            check()
+            require(site.authorize(login) is None)
+            empty()
+            controller_listener.send(loan, listener, inspector, peer=login.holder, generation=login.listener,
+                                     rehearsal=login.rehearsal, spawn_lock=spawn_lock)
+            holder_fd, = struct.unpack("!I", background.read(4, deadline()))
+            require(2 < holder_fd < 2**31)
+            grant = login.grant(secrets.token_hex(16))
+            observer = site.observer(grant, holder_fd)
+            require(observer.review(grant, None) is None)
+            check()
+            ticket = login.ticket(grant)
+            end = deadline()
+            background.send(ticket, end)
+            operator.send(ticket, end)
+            attempt = _Attempt(site, login, grant, observer, endpoint, check)
+            try:
+                pid, finished = attempt.run(operator, background, time.monotonic(), startup)
+            finally:
+                attempt.withdraw()
+        # Both roles have retired and the guard is clear. Leave both
+        # connections open until peers have acknowledged the final echo.
+        end = deadline()
+        for peer, frame in finished.items():
+            peer.send(frame, end)
+        for peer in finished:
+            require(_bytes(peer.stream, 1, end, spawn_lock) == b"")
+        return pid

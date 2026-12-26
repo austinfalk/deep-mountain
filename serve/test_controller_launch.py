@@ -89,6 +89,40 @@ class Jobs(unittest.TestCase):
             with self.subTest(index=index), self.assertRaises(ValueError):
                 launch.verify(pair, self.user, self.login, self.tag, rehearsal=False)
 
+    def test_independent_owner_is_the_only_tcp_job(self):
+        for trial in (True, False):
+            jobs = launch.supervised(self.user, self.login, self.tag, rehearsal=trial)
+            launch.verify_supervised(jobs, self.user, self.login, self.tag, rehearsal=trial)
+            system, owner, user, holder, gui, issuer = jobs
+            self.assertEqual((system, user, gui), ("system", f"user/{self.user.pw_uid}", f"gui/{self.login}"))
+            owner, holder, issuer = map(plistlib.loads, (owner, holder, issuer))
+            expected = self.pair(trial)
+            self.assertEqual(owner["Sockets"], plistlib.loads(expected[1])["Sockets"])
+            self.assertNotIn("Sockets", holder)
+            self.assertNotIn("Sockets", issuer)
+            self.assertEqual(issuer, plistlib.loads(expected[3]))
+            self.assertEqual(holder["LimitLoadToSessionType"], "Background")
+            self.assertEqual(issuer["LimitLoadToSessionType"], "Aqua")
+            self.assertNotIn("LimitLoadToSessionType", owner)
+            self.assertEqual(owner["ProgramArguments"], [app_background.INTERPRETER, "-IBSu",
+                                                         owner["WorkingDirectory"] + "/supervisor.py", "run"])
+            self.assertEqual(len({j["Label"] for j in (owner, holder, issuer)}), 3)
+            self.assertTrue(all(j["KeepAlive"] is False for j in (owner, holder, issuer)))
+            self.assertFalse({"HOME", "TMPDIR"} & owner["EnvironmentVariables"].keys())
+            if trial:
+                for xml in jobs[1::2]:
+                    self.assertNotIn(b"deep-mountain-control", xml)
+            else:
+                import ownership
+                self.assertIn(owner["Label"], ownership.LABELS)
+            for index, change in [(0, gui), (1, expected[1]), (3, expected[1]),
+                                  (5, bytearray(jobs[5])), (5, jobs[5] + b" ")]:
+                with self.subTest(index=index), self.assertRaises(ValueError):
+                    launch.verify_supervised(jobs[:index] + (change,) + jobs[index + 1:],
+                                             self.user, self.login, self.tag, rehearsal=trial)
+            with self.assertRaises(ValueError):
+                launch.verify_supervised(jobs, self.user, self.login, self.tag, rehearsal=not trial)
+
     def test_mode_and_listener_constants_checked_before_activation(self):
         for mode in (1, 0, None, "False"):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
@@ -132,6 +166,27 @@ class Activated(unittest.TestCase):
                 self.fail("wrong port")
         self.assertEqual(self.listener.__exit__.call_count, 4)
         self.close.assert_not_called()
+
+    def test_system_activation_has_a_separate_identity_check(self):
+        from types import SimpleNamespace
+        for name, value in (("getuid", 13), ("geteuid", 13), ("getgid", 42), ("getegid", 42),
+                            ("getppid", 2), ("getpid", 1), ("platform", "linux")):
+            observed = dict(getuid=0, geteuid=0, getgid=0, getegid=0, getpid=87, getppid=1, platform="darwin")
+            observed[name] = value
+            with self.subTest(name=name), patch.object(launch, "sys", SimpleNamespace(platform=observed.pop("platform"))), \
+                    patch.object(launch, "os", SimpleNamespace(**{k: Mock(return_value=v) for k, v in observed.items()})), \
+                    self.assertRaises(reservation.Refused), launch.activate_system(self.inspector, rehearsal=True):
+                self.fail("eligibility uncertain")
+        self.raw.assert_not_called()
+        with patch.object(launch, "os") as system, patch.object(launch.sys, "platform", "darwin"), \
+                patch.object(launch.ctypes, "CDLL") as lib:
+            for check in (system.getuid, system.geteuid, system.getgid, system.getegid):
+                check.return_value = 0
+            system.getppid.return_value = 1
+            system.getpid.return_value = 87
+            with launch.activate_system(self.inspector, rehearsal=False) as listener:
+                self.assertIs(listener, self.listener)
+                self.raw.assert_called_once_with(lib.return_value)
 
     def test_bad_descriptors_close_once(self):
         for fds in ((), (2,), (-1,), (13, 14), (12, 12)):

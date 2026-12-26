@@ -10,7 +10,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "d77505b88eae1af59ae4005080b9d2d4f8271c21df70f3d027a0938181e51fa6"
-MODULES = ("credential", "health", "launch", "peer", "protocol", "session", "worker")
+MODULES = ("credential", "foreground", "guard", "health", "launch", "link", "listener", "observe",
+           "peer", "protocol", "roles", "route", "session", "startup", "stream", "supervisor",
+           "transition", "worker")
 
 
 def source(name):
@@ -35,7 +37,8 @@ def verify_app():
 def snapshot():
     verify_app()
     names = {f"serve/controller_{name}.py" for name in MODULES}
-    if {p.relative_to(ROOT).as_posix() for p in (ROOT / "serve").glob("controller_*.py")} != names:
+    names.add("serve/controller_observe.c")
+    if {p.relative_to(ROOT).as_posix() for p in (ROOT / "serve").glob("controller_*")} != names:
         raise ValueError("unexpected controller source set")
     names.add("scripts/check-controller.py")
     inputs = {"schema": "deep-mountain/controller/v1", "app_candidate_sha256": APP,
