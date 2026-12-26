@@ -35,31 +35,36 @@ class Inspector:
         self.lib.dm_connected.argtypes = [integer] * 3
         self.lib.dm_connected.restype = integer
 
-    def job_start(self, pid, uid, gid, executable, *, launcher=None):
+    def job_start(self, pid, uid, gid, executable, *, launcher=None, registered=None):
         """Pin the birth of a non-root launchd job at its final executable.
 
-        Only at startup, supply the verified launcher path to allow its exec
-        under the same process identity. Omit it on every subsequent check.
+        launchd can publish the PID before either interpreter image can
+        be observed. During bootstrap only, recheck the registered job
+        while waiting. Never authorize a launcher or an unknown image.
         """
         Identity(pid, uid, gid)  # Validate before conversion to native widths.
         job = pid, 1, uid, gid
         image = _executable(executable)
         path = _executable(launcher) if launcher is not None else None
-        require(path != image)
-        began = self.lib.dm_started(*job, path) if path else 0
-        if not began:
-            stamp = self.lib.dm_started(*job, image)
-            require(stamp)
-            return stamp
-
+        require(path != image and (registered is None or path and callable(registered)))
+        began = 0
         end = time.monotonic() + 2
         while True:
-            time.sleep(.01)
+            stamp = self.lib.dm_started(*job, image)
+            require(time.monotonic() < end)
+            if stamp:
+                require(not began or stamp == began)
+                return stamp
+            require(path is not None)
             current = self.lib.dm_started(*job, path)
-            require(time.monotonic() < end and current in (0, began))
-            if not current:
-                require(self.lib.dm_started(*job, image) == began and time.monotonic() < end)
-                return began
+            if current:
+                require(not began or current == began)
+                began = current
+            else:
+                require(registered is not None)
+            if registered is not None:
+                require(registered() == pid)
+            time.sleep(.02)
 
     def generation(self, listener):
         require(type(listener) is socket.socket and listener.fileno() >= 3

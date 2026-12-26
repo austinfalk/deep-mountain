@@ -156,7 +156,8 @@ class Jobs:
         else:
             uid, gid = self.plan.login_uid, self.plan.login_gid
         launcher = Path(app_background.INTERPRETER).resolve(strict=True) if initial else None
-        stamp = self.inspector.job_start(pid, uid, gid, self.image, launcher=launcher)
+        stamp = self.inspector.job_start(pid, uid, gid, self.image, launcher=launcher,
+                                         registered=self.jobs[role].pid if initial else None)
         if initial:
             args = _call("/bin/ps", "-ww", "-p", str(pid), "-o", "command=").decode().strip()
             require(args.endswith(" -IBSu " + str(self.jobs[role].path.with_suffix(".py")) + " run"))

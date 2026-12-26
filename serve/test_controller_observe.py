@@ -57,6 +57,12 @@ class JobStart(unittest.TestCase):
         self.assertEqual(transition(123), 123)
         self.assertEqual(inspector.job_start(*job), 123)
 
+        # launchd may expose a PID before either pinned image is visible.
+        current.clear()
+        with patch.object(observe.time, "sleep", side_effect=lambda _: current.update({image.encode(): 123})):
+            self.assertRaises(Refused, inspector.job_start, *job, launcher=launcher, registered=lambda: 99)
+            self.assertEqual(inspector.job_start(*job, launcher=launcher, registered=lambda: job[0]), 123)
+
 
 class Policy(unittest.TestCase):
     def setUp(self):
