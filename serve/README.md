@@ -373,6 +373,10 @@ The trial tools never install a service. Pause clients and withdraw the
 dedicated route before draining requests. Stop the monitor and then the
 live service before starting a trial worker.
 
+For a separate service account, review the
+[after-login controller](controller.md) and its verification and recovery
+requirements before considering a permanent change.
+
 ## Prepare a restricted trial
 
 This earlier system job uses `sandbox-exec`. The

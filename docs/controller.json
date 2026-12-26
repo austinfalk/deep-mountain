@@ -1,0 +1,14 @@
+{
+  "app_candidate_sha256": "d77505b88eae1af59ae4005080b9d2d4f8271c21df70f3d027a0938181e51fa6",
+  "schema": "deep-mountain/controller/v1",
+  "sources_sha256": {
+    "scripts/check-controller.py": "a9baa427a6a6f972df03d8330781f182cf49f26ed893e9ea6d253703b16eba99",
+    "serve/controller_credential.py": "be2ccd21efbea61837a0f9021d23f6ed8f9cd240bb83243d8389726dbfa2c967",
+    "serve/controller_health.py": "22353353febac86d0abad79f6bd91d5cbfff43abdd83586edd49a987cd6d727f",
+    "serve/controller_launch.py": "4e005f6a8fe296b0b48d4289281484a36401b08e3f939bc4380d81e3f05e41f4",
+    "serve/controller_peer.py": "69ad3a1c37eeb4a60287b2c4c0a656af0e6872c9a9f95e4a7d4ff6e847d2c212",
+    "serve/controller_protocol.py": "02222be2d1ad1c47570f1494caf2cac64a59088ce8c05c002900f4f23f62a212",
+    "serve/controller_session.py": "4f3487bd3e28a3aaedbcf4b50b3ad7e93c2f03edefa351780c53c2d661f03a8c",
+    "serve/controller_worker.py": "bcabc14705dce7f51fd9be1a69b7f2e09a5b78705dea997d2c62a02da950d19c"
+  }
+}
