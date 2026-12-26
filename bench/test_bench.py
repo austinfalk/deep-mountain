@@ -7,10 +7,9 @@ GPU, no network, standard library only; the GPU lock, the key file and every res
 
   python3 bench/test_bench.py
 
-With BENCH_EVIDENCE set to a window's folder (its saved logs/, gates-*.jsonl and ledger.jsonl, beside the ledger
-before it), it also checks the parsers and the noise against those files; the noise's harness commits are read in
-the model repo it runs inside, or the one DEEP_MOUNTAIN_REPO names. Run inside a model repo (deep-mountain a
-submodule), it also checks that repo's noise names every metric.
+The root suite checks the noise rows in each registered recipe. From a recipe directory it checks that recipe.
+Set BENCH_EVIDENCE to the second saved Inkling window with logs/, gates-*.jsonl and ledger.jsonl beside the earlier
+ledger to replay the parser and noise tests. Those tests use the historical calibration fixture in this file.
 """
 import ast, contextlib, copy, functools, inspect, io, itertools, json, math, os, re, shutil, signal, socket
 import statistics, subprocess, sys, tempfile, textwrap, time, unittest, unittest.mock, urllib.error, urllib.request
@@ -23,8 +22,7 @@ HERE = Path(__file__).resolve().parent
 if __name__ == "__main__" and subprocess.run(["sh", str(HERE.parent / "scripts" / "gpu-free.sh")]).returncode:
     sys.exit(1)
 sys.path.insert(0, str(HERE))
-# A model repo the caller names: only the evidence tests that need its git history read it.
-CALLER_REPO = os.environ.pop("DEEP_MOUNTAIN_REPO", None)
+os.environ.pop("DEEP_MOUNTAIN_REPO", None)  # Keep the caller's override out of fixtures.
 os.environ.pop("BENCH_MLX_PY", None)  # else every fixture's MLX python would be the caller's
 os.environ.pop("BENCH_LOCK_HELD", None)  # else every lock test would run as inside a window
 TMP = tempfile.TemporaryDirectory()
@@ -32,8 +30,7 @@ os.environ["BENCH_OUT"] = str(Path(TMP.name) / "results")
 import bench as b  # noqa: E402
 import corpus  # noqa: E402
 
-# The model repo bench.py found on import, before any test points it at a fixture: the superproject when this
-# checkout is a model repo's submodule, else None. Only the tests of that repo's own files read it.
+# Remember the selected recipe before any test points the harness at a fixture.
 REAL_REPO, REAL_KLD_PY = b.REPO, b.KLD_PY
 # A test's servers are its own stand-ins, so a process running MLX beside it, a window's server included, is not the
 # test's to wait for: quiet() sees none. test_gpu_sharers_are_mlx_processes_outside_the_harness reads the real one.
@@ -460,10 +457,6 @@ def write_instrument(out, name="26.12.1-stock", **change):
 
 class NoModelRepo(unittest.TestCase):
     def test_imports_without_one(self):
-        sup = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--show-superproject-working-tree"],
-                             capture_output=True, text=True).stdout.strip()
-        if sup:
-            self.skipTest("this checkout is a submodule: its superproject is the model repo")
         e = {k: v for k, v in os.environ.items() if k not in ("DEEP_MOUNTAIN_REPO", "BENCH_OUT")}
         got = subprocess.run([sys.executable, "-c", "import bench; print(bench.REPO, bench.OUT, bench.PROBLEMS)"],
                              capture_output=True, text=True, cwd=TMP.name, env={**e, "PYTHONPATH": str(HERE)})
@@ -4501,27 +4494,39 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
 
     @unittest.skipUnless(EVIDENCE, "set BENCH_EVIDENCE to a window's folder")
     def test_saved_ledger(self):
-        """On ledger B's own rows, paired by prompt: td-1.0 loses to ctl-td, and two arms of the r1 code
-        (f5-ctl, row 18 void for load) come out neutral."""
+        """Replay the historical arithmetic separately from today's evidence requirements."""
         ledger = Path(EVIDENCE) / "ledger.jsonl"
-        rows_ = [json.loads(l) for l in ledger.read_text().splitlines()]
+        rows_ = b.ledger_rows(ledger)
         pick = lambda name: [r for r in rows_ if r["name"] == name and not b.void(r)]
-        lines, verdict = b.keep_rule(pick("ctl-td"), pick("td-1.0"))
+        # The fixture predates setup-specific eligibility. Using no noise when the
+        # historical binaries are gone silently changes the minimum detectable effect.
+        fixed = {m: [v, v] for entry in INK_NOISE["series"] for m, v in entry["noise"].items()}
+        lines, verdict = b.keep_rule(pick("ctl-td"), pick("td-1.0"), noise=fixed)
         self.assertEqual(verdict, "REJECT")
         self.assertTrue(any("paired by prompt" in l for l in lines))
-        lines, verdict = b.keep_rule([rows_[n - 1] for n in (15, 17, 19)], [rows_[n - 1] for n in (21, 23)])
+        ctrl = [rows_[n - 1] for n in (15, 17, 19)]
+        cand = [rows_[n - 1] for n in (21, 23)]
+        self.assertFalse(any(b.void(r) for r in ctrl + cand))
+        self.assertTrue(b.void(rows_[17]))
+        lines, verdict = b.keep_rule(ctrl, cand, noise=fixed)
         self.assertEqual(verdict, "NEUTRAL")
+        # Never provide fixture noise to the live comparison. Missing engine
+        # identities and an absent instrument still prevent an actual verdict.
         out = compare_ledger(ledger, "15", "17", "18", "19", "vs", "21", "23")
         self.assertIn("row 18 f5-ctl", out)
-        # Their binaries are gone and they predate prov.engine, so compare cannot place them in any noise series.
-        self.assertRegex(out, r"thinkdef_med +- +NOISE OUT OF SERIES: f5-ctl: engine unknown")
+        if any(b.row_engine(r) is None for r in ctrl + cand):
+            noise, skip = b.arm_noise((ctrl, cand))
+            self.assertEqual(noise, {})
+            for metric in ("think_med", "thinkdef_med"):
+                self.assertIn("engine unknown", skip[metric])
+                self.assertRegex(out, rf"{metric} +- +NOISE OUT OF SERIES: f5-ctl: engine unknown")
         self.assertIn("VERDICT NONE: a build has no instrument check", out)
 
     @unittest.skipUnless(EVIDENCE and (Path(EVIDENCE or "/").parent / "ledger.jsonl").exists(),
                          "set BENCH_EVIDENCE to ledger B's folder, beside ledger A")
     def test_text_bar_from_the_ledger(self):
         """text_bar is the largest split of two 2-run arms of one setup in ledger A's first 219 rows, rounded up."""
-        rows_ = [json.loads(l) for l in (Path(EVIDENCE).parent / "ledger.jsonl").read_text().splitlines()[:219]]
+        rows_ = b.ledger_rows(Path(EVIDENCE).parent / "ledger.jsonl")[:219]
         setups = {}
         for r in rows_:
             if not b.void(r):
@@ -4539,40 +4544,46 @@ class InklingKeepRule(KeepRuleTests, unittest.TestCase):
                                 bars[i] = max(bars[i], b.text_split(x, y))
         self.assertEqual({w: [math.ceil(v * 100) / 100 for v in bars] for w, bars in got.items()}, b.TEXT_BAR)
 
-    @unittest.skipUnless(EVIDENCE and (REAL_REPO or CALLER_REPO) and
-                         (Path(EVIDENCE or "/").parent / "ledger.jsonl").exists(),
-                         "set BENCH_EVIDENCE to ledger B's folder, beside ledger A, and run inside the Inkling repo "
-                         "(or set DEEP_MOUNTAIN_REPO to it): its harness commits are in that repo's history")
+    @unittest.skipUnless(EVIDENCE and (Path(EVIDENCE or "/").parent / "ledger.jsonl").exists(),
+                         "set BENCH_EVIDENCE to ledger B's folder beside ledger A")
     def test_noise_from_the_ledgers(self):
-        """The repo's noise is noise_of() over the rows it cites: the low-effort metrics and the plain step the
-        larger of r5's and v26122i's six panels at the minimal effort, the rest the 14 admitted r1 panels."""
-        b.use(Path(CALLER_REPO) if CALLER_REPO else REAL_REPO)
+        """Rebuild the original noise fixture from 26 saved rows, independent of later recipe series."""
         ev = Path(EVIDENCE)
-        pick = lambda path, ns: [json.loads(l) for i, l in enumerate(path.read_text().splitlines(), 1) if i in ns]
-        rows_ = pick(ev.parent / "ledger.jsonl", {74, 75, 77, 79}) + \
-            pick(ev / "ledger.jsonl", {12, 15, 17, 19, 21, 23, 24, 26, 27, 29})
-        r5 = pick(ev.parent / "ledger.jsonl", {204, 205, 209, 213, 214, 218})
-        v26122i = pick(ev.parent / "ledger.jsonl", {202, 206, 210, 212, 216, 217})
-        for rows in (rows_, r5, v26122i):
+        a, b_ = b.ledger_rows(ev.parent / "ledger.jsonl"), b.ledger_rows(ev / "ledger.jsonl")
+        pick = lambda rows, *ns: [rows[n - 1] for n in ns]
+        rows_ = pick(a, 74, 75, 77, 79) + pick(b_, 12, 15, 17, 19, 21, 23, 24, 26, 27, 29)
+        r5 = pick(a, 204, 205, 209, 213, 214, 218)
+        v26122i = pick(a, 202, 206, 210, 212, 216, 217)
+        for rows, count, metric in ((rows_, 14, "think_med"), (r5, 6, "greedy_med"), (v26122i, 6, "greedy_med")):
+            self.assertEqual(len(rows), count)
             self.assertFalse(any(b.void(r) for r in rows))
-        # Each series' rows lie inside its key and span two windows. The minimal rows' binaries still match their
-        # sha256, so their engines are read; the r1 rows' binaries are gone, so only their pack can be checked.
-        for r in r5 + v26122i:
-            self.assertIsNone(b.outside_series(r, key_of("greedy_med")), (r["name"], r["t"]))
-        for r in rows_:
-            self.assertIn("engine unknown", b.outside_series(r, key_of("think_med")), (r["name"], r["t"]))
-        for rows in (r5, v26122i, rows_):
             self.assertGreaterEqual(b.windows(rows), b.MIN_WINDOWS)
+            # The fixture repo lacks the original Git graph. Check the recorded
+            # harness revisions below, independently of local binary availability.
+            key = {k: v for k, v in key_of(metric).items() if k not in ("harness", "harness_also")}
+            for r in rows:
+                self.assertIn(b.pack_of(r), key["model"])
+                if b.row_engine(r) is None:
+                    self.assertIn("engine unknown", b.outside_series(r, key))
+                else:
+                    self.assertIsNone(b.outside_series(r, key))
+        builds = set()
         for name, rows in (("r5", r5), ("v26122i", v26122i)):
             self.assertEqual({r["name"] for r in rows}, {name})
             self.assertEqual({r.get("panel_effort") for r in rows}, set(key_of("greedy_med")["effort"]))
-        # The r1 rows ran two binaries, so two setups to noise_of, which pools per setup (DESIGN 11). The repo's
-        # values pool all 14 as one, as Inkling's noise_of did; per setup they read 0.001-0.002 higher.
+            digests = {r["prov"]["bin_sha256"] for r in rows}
+            self.assertEqual(len(digests), 1)
+            self.assertRegex(next(iter(digests)), r"^[0-9a-f]{64}$")
+            builds.update(digests)
+            self.assertFalse(any(r["prov"].get("harness_dirty") or r["prov"].get("repo_dirty") for r in rows))
+            self.assertEqual(sorted(r["prov"]["harness"] for r in rows), ["090883b3fb18"] * 3 + ["600c78af0586"] * 3)
+        self.assertEqual(len(builds), 2)
+        # Historical Inkling pooled the r1 rows from two binaries into one group.
         low = b.AT_PANEL_EFFORT | {"plain_step_ms"}
         got = {m: cv for m, (cv, n) in b.noise_of([{**r, "cfg": {}} for r in rows_]).items() if m not in low}
         two = [b.noise_of(r5), b.noise_of(v26122i)]
         got.update({m: max(s[m][0] for s in two) for m in low})
-        self.assertEqual(got, {m: v for e in b.NOISE_SERIES for m, v in e["noise"].items()})
+        self.assertEqual(got, {m: v for e in INK_NOISE["series"] for m, v in e["noise"].items()})
 
 
 class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
@@ -4978,20 +4989,28 @@ class Qwen4KeepRule(KeepRuleTests, unittest.TestCase):
 
 
 class RealModelRepo(unittest.TestCase):
-    """The model repo deep-mountain is a submodule of, when this checkout is one: its noise against this harness."""
+    """Check real recipes even when the caller runs from the unified repository root."""
 
     def test_noise_rows_are_known(self):
         """Its noise names only metrics and dimensions the harness knows, and has a row for every metric its rows
         record: each tok/s, time and info metric, and each mechanism metric its drafter's log reports."""
-        if not REAL_REPO:
-            self.skipTest("not a model repo's submodule")
-        b.use(REAL_REPO)
-        noise = json.loads((REAL_REPO / b.RECIPE["bench"]["noise"]).read_text())
-        self.assertEqual(b.noise_problems(noise), [])
-        stats = b.DRAFTER["stats"]("")
-        logged = {m for m in b.MECHANISM if m in stats or m in (stats.get("spec") or {})}
-        want = {m for m, _ in b.METRICS if m not in b.MECHANISM} | logged
-        self.assertEqual(want - set(b.NOISE), set())
+        if REAL_REPO:
+            folders = [REAL_REPO]
+        else:
+            registry = json.loads((HERE.parent / "recipes.json").read_bytes())
+            folders = [HERE.parent / pin["path"] for pin in registry["recipes"].values()]
+        self.assertTrue(folders)
+        self.addCleanup(b.use, REAL_REPO)
+        for folder in folders:
+            with self.subTest(recipe=folder.name):
+                b.use(folder)
+                self.assertEqual(b.PROBLEMS, [])
+                noise = json.loads((folder / b.RECIPE["bench"]["noise"]).read_text())
+                self.assertEqual(b.noise_problems(noise), [])
+                stats = b.DRAFTER["stats"]("")
+                logged = {m for m in b.MECHANISM if m in stats or m in (stats.get("spec") or {})}
+                want = {m for m, _ in b.METRICS if m not in b.MECHANISM} | logged
+                self.assertEqual(want - set(b.NOISE), set())
 
 
 class Paths(unittest.TestCase):

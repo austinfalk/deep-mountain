@@ -55,6 +55,23 @@ class LocalRecipes(unittest.TestCase):
         plan["recipes"][next(iter(self.entries))] = {"repo": "org/old", "commit": "c" * 40}
         self.assertTrue(any(line.startswith("FAIL") for line in verify()))
 
+    def test_login_and_generated_clients_keep_regular_qwen_as_default(self):
+        plan = self.plan()
+        default = "qwen4-35b-a3b"
+        variant = "qwen4-35b-a3b-spellbreaker"
+        self.assertEqual(service.selected_ids(self.catalog, self.home, []), [default])
+        self.assertEqual(next(iter(plan["models"])), default)
+        self.assertEqual(Path(plan["models"][default]["pack"]).name, "Qwen4-35B-A3B-8bit")
+        self.assertEqual(Path(plan["models"][variant]["pack"]).name, "Qwen4-35B-A3B-Spellbreaker-8bit")
+        command = service.argv(plan, self.paths)
+        self.assertEqual(command[command.index("--model") + 1], str(self.paths["served"] / default))
+        files = service.client_files(plan, "https://example.invalid")
+        self.assertEqual(json.loads(files["pi-settings.json"])["defaultModel"], default)
+        opencode = json.loads(files["opencode.json"])
+        self.assertEqual(opencode["model"], "tailnet/" + default)
+        self.assertIn(variant, opencode["providers"]["tailnet"]["models"])
+        self.assertIn("OPENAI_MODEL=" + default, files["openai.env"].decode().splitlines())
+
     def test_local_release_pins_are_exact_and_include_the_engine(self):
         plan = self.plan()
         recipes = copy.deepcopy(plan["recipes"])

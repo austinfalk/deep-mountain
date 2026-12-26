@@ -85,6 +85,28 @@ class LayoutFixture(unittest.TestCase):
 
 
 class Layout(LayoutFixture):
+    def test_inventory_refuses_redirected_and_special_metadata(self):
+        for key in ("launch", "settings"):
+            path = self.paths[key]
+            saved = path.with_suffix(".original")
+            path.rename(saved)
+            path.symlink_to(saved)
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                layout.inventory(self.home)
+            path.unlink()
+            os.mkfifo(path)
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                layout.inventory(self.home)
+            path.unlink()
+            saved.rename(path)
+
+    def test_inventory_refuses_login_default_drift_even_when_both_packs_exist(self):
+        catalog = json.loads(service.SERVE_JSON.read_bytes())
+        for changed in ("variant", "missing"):
+            put(service.SERVE_JSON, {**catalog, "default": changed})
+            with self.subTest(default=changed), self.assertRaisesRegex(ValueError, "selection or recipe"):
+                layout.inventory(self.home)
+
     def test_dry_run_never_hashes_and_keeps_client_state_out(self):
         with patch.object(layout.asset_copy, "digest", side_effect=AssertionError):
             data = layout.inventory(self.home, ["variant"])

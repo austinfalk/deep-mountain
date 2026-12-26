@@ -17,18 +17,34 @@ def sole_listener(table, pid, port):
         row = line.split()
         if len(row) < 19 or row[0] not in ("tcp4", "tcp6", "tcp46"):
             return False
+        # Darwin lists unbound TCP sockets with two wildcards. Exclude only
+        # a complete, idle CLOSED row from a different named process. A
+        # wildcard address with a port is still a possible competing bind.
+        if row[3:6] == ["*.*", "*.*", "CLOSED"]:
+            owner = re.fullmatch(r"[^:]+:([1-9][0-9]*)", row[10])
+            if (len(row) != 19 or not owner or owner[1] == pid
+                    or row[1:3] != ["0", "0"] or row[6:8] != ["0", "0"]
+                    or not all(re.fullmatch("[0-9]+", v) for v in row[8:10])
+                    or not all(re.fullmatch("[0-9a-fA-F]+", v) for v in row[11:])):
+                return False
+            continue
         if row[5] != "LISTEN":
             if row[4] == "*.*" or row[5].startswith("LISTEN"):
                 return False
             continue
         # A process name can contain spaces. The eight columns after process:pid are fixed.
-        owner = re.fullmatch(r".+:([1-9][0-9]*)", row[-9])
+        owner = re.fullmatch(r"(.*):([1-9][0-9]*)", row[-9])
         local = re.fullmatch(r".+\.([1-9][0-9]{0,4})", row[3])
         if not owner or not local or int(local[1]) > 65535 or row[4] != "*.*":
             return False
-        if owner[1] != pid and int(local[1]) != port:
+        # Darwin can show just :pid after a worker exits on a shared listener.
+        # This row can exclude an unrelated socket, never prove ownership.
+        name, listener_pid = owner.groups()
+        if not name and len(row) != 19:
+            return False
+        if listener_pid != pid and int(local[1]) != port:
             continue
-        if found or owner[1] != pid or row[0] != "tcp4" or row[3] != f"{HOST}.{port}":
+        if not name or found or listener_pid != pid or row[0] != "tcp4" or row[3] != f"{HOST}.{port}":
             return False
         found = True
     return found

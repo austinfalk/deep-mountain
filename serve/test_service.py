@@ -191,6 +191,7 @@ class Tracked(unittest.TestCase):
         self.assertEqual(svc.check_serve(serve_json(), registry), [])
         for edit, want in ((lambda s: s["args"].update({"--port": "9000"}), "--port"),
                            (lambda s: s["args"].update({"--api-key-env": "X"}), "--api-key-env"),
+                           (lambda s: s["args"].update({"--reserved-fds": "3,4"}), "--reserved-fds"),
                            (lambda s: s.update(default="gamma"), "default 'gamma'"),
                            (lambda s: s.update(env="both"), "env is one of"),
                            (lambda s: s.update(build="../x"), "build"),

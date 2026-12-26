@@ -18,13 +18,14 @@ cd "$(dirname "$0")/.."
 command -v python3 >/dev/null 2>&1 ||
 	{ echo 'FAIL: python3 is missing, and this check reads recipe.json with it'; exit 1; }
 
+recipe=${1:-}
 engine=$(python3 -I -c 'import json, sys
 from pathlib import Path
 directory = sys.argv[1] or next(iter(json.load(open("recipes.json"))["recipes"].values()))["path"]
 e = json.loads((Path(directory) / "recipe.json").read_bytes())["engine"]
 print(e["git"])
 print(e["commit"])
-print(" ".join(p["path"] for p in e["patches"]))' "${1:-}")
+print(" ".join(p["path"] for p in e["patches"]))' "$recipe")
 git_url=$(printf '%s\n' "$engine" | sed -n 1p)
 commit=$(printf '%s\n' "$engine" | sed -n 2p)
 # shellcheck disable=SC2046 # one path a word: the recipe's paths have no spaces
@@ -44,3 +45,10 @@ for p in "$@"; do
 	printf 'ok   %s applies (%d of %d)\n' "$p" "$n" "$#"
 done
 printf 'ok   recipe.json: all %d patches apply to %s in order\n' "$#" "$commit"
+
+# The registry check also covers the optional app build, after all recipe patches.
+# Keep explicit recipe replays independent of the current sandbox candidate.
+if [ -z "$recipe" ]; then
+	git -C "$tmp" apply --check "$PWD/serve/patches/reserved-fds.patch"
+	printf 'ok   reserved-fds.patch applies after all recipe patches\n'
+fi

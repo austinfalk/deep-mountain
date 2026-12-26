@@ -1,0 +1,558 @@
+diff --git a/src/host/api/ollama_routes.zig b/src/host/api/ollama_routes.zig
+index c110492..44be39b 100644
+--- a/src/host/api/ollama_routes.zig
++++ b/src/host/api/ollama_routes.zig
+@@ -36,6 +36,7 @@ const sendResponse = @import("../http/respond.zig").sendResponse;
+ /// writer interface, bypassing the `ollama_sink` hook in writeAll.
+ fn ollamaSinkOut(impl: *anyopaque, data: []const u8) anyerror!void {
+     const c: *Conn = @ptrCast(@alignCast(impl));
++    if (!@import("../http/reservation.zig").allowed(c.io)) return error.WriteFailed;
+     try c.writer().writeAll(data);
+     try c.writer().flush();
+ }
+diff --git a/src/host/http/conn.zig b/src/host/http/conn.zig
+index 2ff5701..90aa84a 100644
+--- a/src/host/http/conn.zig
++++ b/src/host/http/conn.zig
+@@ -208,6 +208,7 @@ pub const Conn = struct {
+     }
+ 
+     pub fn writeAll(c: *Conn, data: []const u8) !void {
++        if (!@import("reservation.zig").allowed(c.io)) return error.WriteFailed;
+         c.heartbeat.noteWrite(nowMsMonotonic(c.io));
+         if (c.ollama_sink) |s| return s.feed(data);
+         try c.writer().writeAll(data);
+@@ -215,12 +216,14 @@ pub const Conn = struct {
+     }
+ 
+     pub fn writeAllNoFlush(c: *Conn, data: []const u8) !void {
++        if (!@import("reservation.zig").allowed(c.io)) return error.WriteFailed;
+         c.heartbeat.noteWrite(nowMsMonotonic(c.io));
+         if (c.ollama_sink) |s| return s.feed(data);
+         try c.writer().writeAll(data);
+     }
+ 
+     pub fn flush(c: *Conn) !void {
++        if (!@import("reservation.zig").allowed(c.io)) return error.WriteFailed;
+         c.heartbeat.noteWrite(nowMsMonotonic(c.io));
+         if (c.ollama_sink != null) return;
+         try c.writer().flush();
+@@ -255,7 +258,10 @@ pub const Conn = struct {
+     /// response closes at once: its reader knows where the body ends.
+     pub fn close(c: *Conn) void {
+         c.flush() catch {};
+-        if (c.length_framed) return c.stream.close(c.io);
++        if (c.length_framed) {
++            @import("reservation.zig").leave(c.io, c.stream.socket.handle);
++            return c.stream.close(c.io);
++        }
+         if (comptime builtin.os.tag == .windows) return c.closeAfterPeerWindows();
+         const fd = c.stream.socket.handle;
+         _ = std.posix.system.shutdown(fd, std.posix.SHUT.WR);
+@@ -268,6 +274,7 @@ pub const Conn = struct {
+             // EOF or reset ends the wait; a byte from a pipelining client is dropped.
+             if (std.c.recv(fd, &sink, sink.len, std.posix.MSG.DONTWAIT) <= 0) break;
+         }
++        @import("reservation.zig").leave(c.io, fd);
+         c.stream.close(c.io);
+     }
+ 
+diff --git a/src/host/http/router.zig b/src/host/http/router.zig
+index f39b9b8..6bfa091 100644
+--- a/src/host/http/router.zig
++++ b/src/host/http/router.zig
+@@ -221,9 +221,11 @@ pub fn handleConnection(
+     };
+     var head: RequestHead = .{};
+     if (!try readHead(stream, &head, REQUEST_READ_LIMIT_MS)) return;
++    if (!@import("reservation.zig").allowed(stream.io)) return;
+     if (try refusedBeforeBody(stream, &head)) return drainBody(stream, &head, REQUEST_READ_LIMIT_MS);
+     const raw = (try readBody(allocator, stream, &head, REQUEST_READ_LIMIT_MS)) orelse return;
+     defer raw.deinit(allocator);
++    if (!@import("reservation.zig").allowed(stream.io)) return;
+     // The request's ablation key points into `raw.buf`.
+     defer stream.clearAblation();
+     const total_read = raw.len;
+diff --git a/src/host/http/server.zig b/src/host/http/server.zig
+index 866cb08..8465221 100644
+--- a/src/host/http/server.zig
++++ b/src/host/http/server.zig
+@@ -1,4 +1,5 @@
+ const std = @import("std");
++const reservation = @import("reservation.zig");
+ const env = @import("../../env.zig");
+ const crt = @import("../../sdk/util/crt.zig");
+ const win_io = @import("../../sdk/util/win_io.zig");
+@@ -441,13 +442,13 @@ pub fn serve(
+     // Bound before the startup load, which can take minutes (a first Neural Engine compile):
+     // until it ends, `StartupResponder` answers in place of the accept loop below.
+     const ip_addr: std.Io.net.IpAddress = .{ .ip4 = .{ .bytes = parseIp4(host) orelse return error.InvalidHost, .port = port } };
+-    var server = listenExclusive(io, ip_addr) catch |err| {
++    var server = if (reservation.enabled) try reservation.adopt(ip_addr) else listenExclusive(io, ip_addr) catch |err| {
+         if (err == error.AddressInUse) log.err("Port {d} is already in use — another mlx-serve instance may be running.\n", .{port});
+         return err;
+     };
+     defer server.deinit(io);
+     var startup: StartupResponder = .{ .server = &server, .registry = load_params.registry, .allocator = allocator, .io = io };
+-    if (!load_params.no_initial_load) startup.start();
++    if (!reservation.enabled and !load_params.no_initial_load) startup.start();
+     defer startup.stop();
+ 
+     var scheduler = try mlx_engine.start(allocator, io, load_params, max_concurrent);
+@@ -676,8 +677,15 @@ pub fn serve(
+         });
+     }
+ 
++    if (reservation.enabled) {
++        try reservation.arm(io);
++        scheduler.queue_mu.lockUncancelable(io);
++        scheduler.reservation_check = reservation.allowed;
++        scheduler.queue_mu.unlock(io);
++    }
+     var last_rdma_sweep_ms: i64 = 0;
+     while (!shutdown_requested.load(.acquire)) {
++        if (!reservation.allowed(io)) break;
+         if (g_cache_transfer.enabled()) {
+             const sweep_now_ms = nowMsMonotonic(io);
+             if (sweep_now_ms - last_rdma_sweep_ms >= 1_000) {
+@@ -686,7 +694,7 @@ pub fn serve(
+             }
+         }
+         // Poll with 1-second timeout so we can check shutdown flag
+-        const ready = socketReadable(server.socket.handle, 1000) catch |err| {
++        const ready = if (reservation.enabled) reservation.readable() catch break else socketReadable(server.socket.handle, 1000) catch |err| {
+             if (shutdown_requested.load(.acquire)) break;
+             log.err("poll error: {}\n", .{err});
+             continue;
+@@ -694,7 +702,7 @@ pub fn serve(
+         if (!ready) continue; // timeout, re-check shutdown flag
+         if (shutdown_requested.load(.acquire)) break;
+ 
+-        const accepted_stream = server.accept(io) catch |err| {
++        const accepted_stream = if (reservation.enabled) (reservation.take() catch break) orelse continue else server.accept(io) catch |err| {
+             if (shutdown_requested.load(.acquire)) break;
+             log.err("accept error: {}\n", .{err});
+             continue;
+@@ -707,7 +715,12 @@ pub fn serve(
+         // thread, so the connection thread NEVER touches `xfm.s` directly —
+         // it parses HTTP, encodes the prompt, calls `scheduler.submit`,
+         // reads tokens via `slot.waitNext`, and writes the response.
++        if (!reservation.enter(io, accepted_stream.socket.handle)) {
++            accepted_stream.close(io);
++            continue;
++        }
+         const args = allocator.create(ConnThreadArgs) catch |err| {
++            reservation.leave(io, accepted_stream.socket.handle);
+             log.err("conn thread args alloc failed: {}\n", .{err});
+             accepted_stream.close(io);
+             continue;
+@@ -721,6 +734,7 @@ pub fn serve(
+         // thread that's about to start; the thread decrements on return.
+         _ = active_conn_threads.fetchAdd(1, .acq_rel);
+         const conn_thread = std.Thread.spawn(.{}, handleConnectionThread, .{args}) catch |err| {
++            reservation.leave(io, accepted_stream.socket.handle);
+             log.err("spawn conn thread failed: {}\n", .{err});
+             _ = active_conn_threads.fetchSub(1, .acq_rel);
+             accepted_stream.close(io);
+@@ -730,6 +744,15 @@ pub fn serve(
+         conn_thread.detach();
+     }
+ 
++    if (reservation.enabled) {
++        shutdown_requested.store(true, .release);
++        reservation.revoke(io);
++        // Allow the inference thread to drain; prevent late submitters racing cancellation.
++        scheduler.queue_mu.lockUncancelable(io);
++        scheduler.submit_cond.broadcast(io);
++        scheduler.session_cond.broadcast(io);
++        scheduler.queue_mu.unlock(io);
++    }
+     // Shutdown ordering (prevents a SIGSEGV in Scheduler.complete): the accept
+     // loop has exited. Cancel every in-flight slot so its connection thread
+     // unblocks from waitNext and runs its `defer complete(...)`, then WAIT for
+@@ -753,7 +776,12 @@ pub fn serve(
+             waited_ms += 20;
+         }
+         const remaining = active_conn_threads.load(.acquire);
+-        if (remaining > 0)
++        // Detached threads may still touch the scheduler and the response store.
++        // Never run destructors underneath them. Reap before the next admission.
++        if (remaining > 0 and reservation.enabled) {
++            log.warn("shutdown: waiting for remaining connections with admission closed\n", .{});
++            while (active_conn_threads.load(.acquire) > 0) crt.sleepMs(250);
++        } else if (remaining > 0)
+             log.warn("shutdown: {d} connection thread(s) still active after {d}ms — proceeding\n", .{ remaining, waited_ms });
+     }
+     @import("../api/cache_rdma.zig").quiesceGlobal(io);
+diff --git a/src/main.zig b/src/main.zig
+index deb3ac9..99c988e 100644
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -851,6 +851,7 @@ pub fn main(init: std.process.Init) !void {
+     var ablation_profiles: ?[]const u8 = null;
+     var ablation_key_file: ?[]const u8 = null;
+     var api_key_file: ?[]const u8 = null;
++    var reserved_fds: ?[]const u8 = null;
+     var api_key_given = false;
+     var api_key_env_given = false;
+     var cache_transfer_loopback = false;
+@@ -940,6 +941,10 @@ pub fn main(init: std.process.Init) !void {
+                 log.err("--glp-alpha takes a finite number, got '{s}'\n", .{args[i]});
+                 std.process.exit(1);
+             }
++        } else if (std.mem.eql(u8, args[i], "--reserved-fds")) {
++            if (reserved_fds != null or i + 1 >= args.len) return error.InvalidReservation;
++            i += 1;
++            reserved_fds = args[i];
+         } else if (std.mem.eql(u8, args[i], "--port") and i + 1 < args.len) {
+             i += 1;
+             port = try std.fmt.parseInt(u16, args[i], 10);
+@@ -1471,6 +1476,11 @@ pub fn main(init: std.process.Init) !void {
+     // Fail closed: an explicitly requested key file that cannot be loaded
+     // stops the launch, it never falls back to an open server. The error
+     // names the path and the reason, never the key itself.
++    if (reserved_fds) |pair| {
++        if (!no_plugins or !server_mod.g_api_key_strict or api_key_file == null or !host_explicit or !serve_mode or prompt != null)
++            return error.InvalidReservation;
++        try @import("host/http/reservation.zig").prepare(io, pair, host, port);
++    }
+     if (api_key_file) |path| {
+         if (path.len == 0) {
+             log.err("--api-key-file refused: the path is empty\n", .{});
+@@ -1675,7 +1685,7 @@ pub fn main(init: std.process.Init) !void {
+     // In serve mode, check if the port is already in use before loading the model
+     // (model loading takes seconds — fail fast instead of wasting time)
+     if (serve_mode) {
+-        if (portInUse(io, port)) {
++        if (reserved_fds == null and portInUse(io, port)) {
+             log.err("Port {d} is already in use — another mlx-serve instance may be running.\n", .{port});
+             log.err("Stop it first (pkill -f mlx-serve) or use a different port (--port {d}).\n", .{port + 1});
+             std.process.exit(1);
+diff --git a/src/host/http/reservation.zig b/src/host/http/reservation.zig
+new file mode 100644
+index 0000000..0b4cef2
+--- /dev/null
++++ b/src/host/http/reservation.zig
+@@ -0,0 +1,212 @@
++//! Private Darwin listener experiment. One inherited pair and one admission per process.
++const std = @import("std");
++const c = std.c;
++const P = std.posix;
++const Bad = error.InvalidReservation;
++pub var enabled = false;
++var listener: c_int = -1;
++var control: c_int = -1;
++var since: std.Io.Timestamp = undefined;
++var active = std.atomic.Value(bool).init(false);
++var lock: std.Io.Mutex = .init;
++var clients: [64]c_int = @splat(-1);
++
++fn option(fd: c_int, key: u32) !c_int {
++    var value: c_int = 0;
++    var len: c.socklen_t = @sizeOf(c_int);
++    if (c.getsockopt(fd, c.SOL.SOCKET, key, &value, &len) != 0 or len != @sizeOf(c_int)) return Bad;
++    return value;
++}
++
++fn discard() !void {
++    for (0..128) |_| {
++        const fd = c.accept(listener, null, null);
++        if (fd < 0) {
++            if (P.errno(fd) == .AGAIN) return;
++            return Bad;
++        }
++        _ = c.close(fd);
++    }
++    return Bad;
++}
++
++fn event(fd: c_int, ms: i32) !bool {
++    var p = [_]P.pollfd{.{ .fd = fd, .events = P.POLL.IN, .revents = 0 }};
++    return try P.poll(&p, ms) != 0;
++}
++
++fn notify(code: u8) !void {
++    if (c.send(control, &code, 1, P.MSG.DONTWAIT) != 1) return Bad;
++}
++
++fn expect(code: u8) !void {
++    var b: u8 = 0;
++    if (!try event(control, 5000) or c.recv(control, &b, 1, P.MSG.DONTWAIT) != 1 or b != code or try event(control, 0)) return Bad;
++}
++
++pub fn prepare(io: std.Io, pair: []const u8, host: []const u8, port: u16) !void {
++    if (!std.mem.eql(u8, host, "127.0.0.1") or port < 1024) return Bad;
++    var it = std.mem.splitScalar(u8, pair, ',');
++    listener = try std.fmt.parseInt(c_int, it.next() orelse return Bad, 10);
++    control = try std.fmt.parseInt(c_int, it.next() orelse return Bad, 10);
++    if (it.next() != null or listener < 3 or control < 3 or listener == control) return Bad;
++    for ([_]c_int{ listener, control }) |fd| {
++        if (c.fcntl(fd, c.F.SETFD, @as(c_int, 1)) != 0 or try option(fd, c.SO.TYPE) != c.SOCK.STREAM) return Bad;
++    }
++    const flags = c.fcntl(listener, c.F.GETFL);
++    if (flags < 0 or flags & 4 == 0 or try option(listener, c.SO.REUSEPORT) != 0) return Bad;
++    var addr: c.sockaddr.in = undefined;
++    var size: c.socklen_t = @sizeOf(@TypeOf(addr));
++    if (c.getsockname(listener, @ptrCast(&addr), &size) != 0 or size != @sizeOf(@TypeOf(addr)) or
++        addr.family != c.AF.INET or addr.port != std.mem.nativeToBig(u16, port) or addr.addr != std.mem.nativeToBig(u32, 0x7f000001)) return Bad;
++    var peer: c.sockaddr = undefined;
++    size = @sizeOf(c.sockaddr);
++    if (c.getpeername(control, &peer, &size) != 0 or peer.family != c.AF.UNIX) return Bad;
++    const yes: c_int = 1;
++    if (c.setsockopt(control, c.SOL.SOCKET, c.SO.NOSIGPIPE, &yes, @sizeOf(c_int)) != 0) return Bad;
++    if (try event(control, 0)) return Bad;
++    try discard();
++    const challenge = std.Io.Timestamp.now(io, .boot);
++    try notify('?');
++    try expect('S');
++    if (challenge.untilNow(io, .boot).nanoseconds >= 5 * std.time.ns_per_s) return Bad;
++    enabled = true;
++}
++
++pub fn adopt(address: std.Io.net.IpAddress) !std.Io.net.Server {
++    if (try event(control, 0)) return Bad;
++    return .{ .socket = .{ .handle = listener, .address = address }, .options = {} };
++}
++
++pub fn arm(io: std.Io) !void {
++    if (try event(control, 0)) return Bad;
++    const challenge = std.Io.Timestamp.now(io, .boot);
++    try notify('R');
++    try expect('A');
++    try discard();
++    if (challenge.untilNow(io, .boot).nanoseconds >= 5 * std.time.ns_per_s or try event(control, 0)) return Bad;
++    since = challenge;
++    try notify('O');
++    active.store(true, .release);
++}
++
++// One private channel per engine. A response only extends the current generation.
++// No service traffic is read from the control socket.
++const renew_after = 10 * std.time.ns_per_s;
++const lifetime = 15 * std.time.ns_per_s;
++const reply_window = 5 * std.time.ns_per_s;
++var control_lock: std.Io.Mutex = .init;
++var issued: ?std.Io.Timestamp = null;
++var question: [17]u8 = undefined;
++var reply: [17]u8 = undefined;
++var received: usize = 0;
++
++fn check(io: std.Io) !void {
++    if (since.untilNow(io, .boot).nanoseconds >= lifetime) return Bad;
++    if (issued) |sent| {
++        if (sent.untilNow(io, .boot).nanoseconds >= reply_window) return Bad;
++        // Consume all available fragments, including EOF following a valid prefix.
++        while (received < reply.len) {
++            const n = c.recv(control, reply[received..].ptr, reply.len - received, P.MSG.DONTWAIT);
++            if (n < 0 and P.errno(n) == .AGAIN) break;
++            if (n <= 0) return Bad;
++            received += @intCast(n);
++            if (!std.mem.eql(u8, reply[0..received], question[0..received])) return Bad;
++        }
++        if (sent.untilNow(io, .boot).nanoseconds >= reply_window or
++            since.untilNow(io, .boot).nanoseconds >= lifetime) return Bad;
++        if (received == reply.len) {
++            if (try event(control, 0)) return Bad;
++            if (sent.untilNow(io, .boot).nanoseconds >= reply_window or
++                since.untilNow(io, .boot).nanoseconds >= lifetime) return Bad;
++            since = sent;
++            issued = null;
++            received = 0;
++            try notify('K');
++        }
++    } else {
++        if (try event(control, 0)) return Bad;
++        if (since.untilNow(io, .boot).nanoseconds >= renew_after) {
++            question[0] = 'N';
++            c.arc4random_buf(question[1..].ptr, question.len - 1);
++            issued = .now(io, .boot);
++            if (c.send(control, &question, question.len, P.MSG.DONTWAIT) != question.len) return Bad;
++        }
++    }
++    if (issued) |sent| {
++        if (sent.untilNow(io, .boot).nanoseconds >= reply_window) return Bad;
++    }
++    if (since.untilNow(io, .boot).nanoseconds >= lifetime) return Bad;
++}
++
++pub fn allowed(io: std.Io) bool {
++    if (!enabled) return true;
++    control_lock.lockUncancelable(io);
++    defer control_lock.unlock(io);
++    if (!active.load(.acquire)) return false;
++    check(io) catch {
++        active.store(false, .release);
++        return false;
++    };
++    return true;
++}
++
++// Wake on control traffic or the ordinary one-second shutdown tick.
++pub fn readable() !bool {
++    var fds = [_]P.pollfd{
++        .{ .fd = control, .events = P.POLL.IN, .revents = 0 },
++        .{ .fd = listener, .events = P.POLL.IN, .revents = 0 },
++    };
++    _ = try P.poll(&fds, 1000);
++    return fds[0].revents == 0 and fds[1].revents != 0;
++}
++
++pub fn enter(io: std.Io, fd: c_int) bool {
++    if (!enabled) return true;
++    lock.lockUncancelable(io);
++    defer lock.unlock(io);
++    if (!allowed(io)) return false;
++    for (&clients) |*slot| if (slot.* == -1) {
++        slot.* = fd;
++        return true;
++    };
++    return false;
++}
++
++pub fn leave(io: std.Io, fd: c_int) void {
++    if (!enabled) return;
++    lock.lockUncancelable(io);
++    defer lock.unlock(io);
++    for (&clients) |*slot| if (slot.* == fd) {
++        slot.* = -1;
++        return;
++    };
++}
++
++pub fn revoke(io: std.Io) void {
++    active.store(false, .release);
++    lock.lockUncancelable(io);
++    defer lock.unlock(io);
++    for (clients) |fd| if (fd >= 0) {
++        _ = c.shutdown(fd, P.SHUT.RDWR);
++    };
++}
++
++pub fn take() !?std.Io.net.Stream {
++    var addr: c.sockaddr.in = undefined;
++    var size: c.socklen_t = @sizeOf(@TypeOf(addr));
++    const fd = c.accept(listener, @ptrCast(&addr), &size);
++    if (fd < 0) switch (P.errno(fd)) {
++        .AGAIN, .INTR, .CONNABORTED => return null,
++        else => return Bad,
++    };
++    errdefer _ = c.close(fd);
++    const flags = c.fcntl(fd, c.F.GETFL);
++    if (flags < 0 or c.fcntl(fd, c.F.SETFD, @as(c_int, 1)) != 0 or c.fcntl(fd, c.F.SETFL, flags & ~@as(c_int, 4)) != 0) return Bad;
++    if (size != @sizeOf(@TypeOf(addr)) or addr.family != c.AF.INET) return Bad;
++    if (addr.addr != std.mem.nativeToBig(u32, 0x7f000001)) {
++        _ = c.close(fd);
++        return null;
++    }
++    return .{ .socket = .{ .handle = fd, .address = .{ .ip4 = .loopback(std.mem.bigToNative(u16, addr.port)) } } };
++}
+diff --git a/src/engines/mlx/scheduler.zig b/src/engines/mlx/scheduler.zig
+index 3f7d2fe..2c24432 100644
+--- a/src/engines/mlx/scheduler.zig
++++ b/src/engines/mlx/scheduler.zig
+@@ -568,23 +568,23 @@ fn submitWaiting(self: *Scheduler, params: SubmitParams, wait: bool) !*Slot {
+ 
+     var blocked: Blocked = .{};
+     defer blocked.leave(&self.submit_waiting);
+-    while (self.in_flight >= self.queue_cap and !self.shutdown.load(.acquire)) {
++    while (self.in_flight >= self.queue_cap and !self.submissionClosedLocked()) {
+         if (!wait) return error.QueueFull;
+         blocked.enter(&self.submit_waiting);
+         self.submit_cond.waitUncancelable(self.io, &self.queue_mu);
+     }
+-    if (self.shutdown.load(.acquire)) return error.Shutdown;
++    if (self.submissionClosedLocked()) return error.Shutdown;
+ 
+     // An engine beside MLX serves as many requests at once as it has sessions (a llama.cpp sequence,
+     // a Neural Engine slot), each reusing its KV across requests. Block here until one is free,
+     // then claim it (released in `complete`).
+     if (params.model.sessionCapacity()) |cap| {
+-        while (params.model.session_claims >= cap and !self.shutdown.load(.acquire)) {
++        while (params.model.session_claims >= cap and !self.submissionClosedLocked()) {
+             if (!wait) return error.QueueFull;
+             blocked.enter(&self.submit_waiting);
+             self.session_cond.waitUncancelable(self.io, &self.queue_mu);
+         }
+-        if (self.shutdown.load(.acquire)) return error.Shutdown;
++        if (self.submissionClosedLocked()) return error.Shutdown;
+         params.model.session_claims += 1;
+         slot.holds_session = true;
+     }
+@@ -1056,7 +1056,7 @@ fn ensureLoadedOnce(self: *Scheduler, id_or_empty: []const u8) !*LoadedModel {
+     {
+         self.queue_mu.lockUncancelable(self.io);
+         defer self.queue_mu.unlock(self.io);
+-        if (self.shutdown.load(.acquire)) return error.Shutdown;
++        if (self.submissionClosedLocked()) return error.Shutdown;
+         try self.load_queue.append(self.allocator, &req);
+         self.queue_cond.broadcast(self.io);
+     }
+@@ -1116,7 +1116,7 @@ pub fn runGeneration(self: *Scheduler, req: *GenRequest) !void {
+     {
+         self.queue_mu.lockUncancelable(self.io);
+         defer self.queue_mu.unlock(self.io);
+-        if (self.shutdown.load(.acquire)) return error.Shutdown;
++        if (self.submissionClosedLocked()) return error.Shutdown;
+         try self.gen_queue.append(self.allocator, req);
+         self.queue_cond.broadcast(self.io);
+     }
+@@ -1226,6 +1226,10 @@ pub fn idleModelToUnload(self: *Scheduler, keep: []const u8) ?[]const u8 {
+ /// returned rows + outer slice (allocated with `req.allocator`).
+ pub fn computeEmbeddings(self: *Scheduler, req: *EmbedRequest) ![][]f32 {
+     self.queue_mu.lockUncancelable(self.io);
++    if (self.reservation_check != null and self.submissionClosedLocked()) {
++        self.queue_mu.unlock(self.io);
++        return error.Shutdown;
++    }
+     self.embed_queue.append(self.allocator, req) catch |err| {
+         self.queue_mu.unlock(self.io);
+         return err;
+@@ -1257,6 +1261,10 @@ pub fn computeEmbeddings(self: *Scheduler, req: *EmbedRequest) ![][]f32 {
+ pub fn encodeVision(self: *Scheduler, req: *VisionEncodeRequest) !mlx.mlx_array {
+     // Post + wake.
+     self.queue_mu.lockUncancelable(self.io);
++    if (self.reservation_check != null and self.submissionClosedLocked()) {
++        self.queue_mu.unlock(self.io);
++        return error.Shutdown;
++    }
+     self.vision_queue.append(self.allocator, req) catch |err| {
+         self.queue_mu.unlock(self.io);
+         return err;
+diff --git a/src/host/api/responses/ws.zig b/src/host/api/responses/ws.zig
+index 11aea0c..bf12be7 100644
+--- a/src/host/api/responses/ws.zig
++++ b/src/host/api/responses/ws.zig
+@@ -201,6 +201,7 @@ pub fn handleResponsesWebSocket(
+         };
+         defer allocator.free(msg.payload);
+ 
++        if (!@import("../../http/reservation.zig").allowed(stream.io)) return;
+         switch (msg.opcode) {
+             .close => {
+                 ws_conn.writeClose(1000, "") catch {};
+diff --git a/src/host/gpu_thread/scheduler.zig b/src/host/gpu_thread/scheduler.zig
+index 3aea1e4..2cb6255 100644
+--- a/src/host/gpu_thread/scheduler.zig
++++ b/src/host/gpu_thread/scheduler.zig
+@@ -288,6 +288,9 @@ pub const Scheduler = struct {
+     force_batched: bool,
+ 
+     queue_mu: std.Io.Mutex,
++    // Optional host check, installed only for a reserved listener after warm-up.
++    // The engine calls it under queue_mu before waiting or assigning a slot.
++    reservation_check: ?*const fn (std.Io) bool = null,
+     queue_cond: std.Io.Condition,
+     pending: std.ArrayList(*Slot),
+     decoding: std.ArrayList(*Slot),
+@@ -394,6 +397,11 @@ pub const Scheduler = struct {
+ 
+     // ── calls into the engine (`host/engines/mlx.zig`)
+ 
++    pub fn submissionClosedLocked(self: *Scheduler) bool {
++        if (self.shutdown.load(.acquire)) return true;
++        if (self.reservation_check) |check| return !check(self.io);
++        return false;
++    }
+     /// Stops the GPU thread and frees every request and model it holds.
+     pub fn deinit(self: *Scheduler) void {
+         mlx_engine.api().stop(self);
