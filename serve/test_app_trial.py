@@ -57,6 +57,24 @@ class Launch(Fixture):
                 self.assertEqual(args.count(flag), 1)
             self.assertFalse({"--api-key", "--api-key-env"}.intersection(args))
 
+    def test_only_the_signed_path_requires_an_explicit_app_default(self):
+        catalog = json.loads(trial.service.SERVE_JSON.read_bytes())
+        registry = json.loads(trial.service.REGISTRY.read_bytes())
+        self.assertEqual(catalog.pop("app_default"), DEFAULT)
+        self.assertFalse(trial.service.check_serve(catalog, registry))
+        path = self.home / "catalog.json"
+        self.use(patch.object(trial.service, "SERVE_JSON", path))
+        path.write_text(json.dumps(catalog))
+        with self.assertRaisesRegex(ValueError, "app_default"):
+            app_plan.plan()
+        for bad in (None, [], 1, "", "unknown"):
+            with self.subTest(value=bad):
+                catalog["app_default"] = bad
+                self.assertTrue(trial.service.check_serve(catalog, registry))
+                path.write_text(json.dumps(catalog))
+                with self.assertRaises(ValueError):
+                    app_plan.plan()
+
     def test_subset_requires_default_and_unique_known_models(self):
         self.assertEqual(list(app_plan.plan([OTHER, DEFAULT])["models"]), [DEFAULT, OTHER])
         for selection in ([OTHER], [DEFAULT, DEFAULT], [DEFAULT, "unknown"]):

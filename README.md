@@ -13,11 +13,15 @@ API key. The tested machine is a 64 GB M1 Max.
    `config.env` first. Run `sh serve/install.sh --list-models` at the
    repository root to see available models without installing anything.
 2. Follow [Set up the Mac](serve/README.md#steps-on-a-new-mac). Prepare the
-   Qwen4 Spellbreaker pack and [choose optional models](serve/README.md#choose-models).
-   The regular Qwen4 recipe alone does not provide the default pack.
+   regular Qwen4 pack and [choose optional models](serve/README.md#choose-models).
    Weights and the engine build live outside Git.
 3. [Connect a client](serve/clients.md). Use the default model or choose
    an ID from the authenticated `/v1/models` response.
+
+The login service defaults to regular Qwen4. The separate
+[App Sandbox trial](serve/app-sandbox.md) loads Qwen4 Spellbreaker first
+on a private listener. It needs the separately prepared Spellbreaker pack.
+Each client controls the permissions of its own tools.
 
 ## Moving from separate model repositories
 

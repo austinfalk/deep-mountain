@@ -7,6 +7,8 @@ from pathlib import Path
 import socket
 import stat
 import subprocess
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -145,14 +147,14 @@ class WorkerLifetime(unittest.TestCase):
         return [self.executable, "--port", str(port), "--reserved-fds", f"{listener},{control}",
                 "--api-key-file", f"/dev/fd/{key}"]
 
-    def trial(self):
+    def trial(self, *, output=subprocess.DEVNULL, **options):
         return worker.trial(self.listener, self.inspector, self.command, self.home,
-                            subprocess.DEVNULL, self.authorize, timeout=2)
+                            output, self.authorize, timeout=2, **options)
 
     def launch(self, args, *, pass_fds, **options):
-        listener, control, key = pass_fds
+        listener, control, key = pass_fds[:3]
         self.assertEqual(listener, self.listener.fileno())
-        self.assertEqual(len(set(pass_fds)), 3)
+        self.assertEqual(len(set(pass_fds)), len(pass_fds))
         self.assertEqual(args, self.command(52345, listener, control, key))
         self.assertEqual(options["env"], {"HOME": str(self.home), "TMPDIR": str(self.home) + "/",
                                           "PATH": "/usr/bin:/bin"})
@@ -190,10 +192,67 @@ class WorkerLifetime(unittest.TestCase):
             self.assertTrue(token not in repr(self.spawn.call_args))
             self.inspector.verify.reset_mock()
             check()
+            self.assertEqual(len(self.spawn.call_args.kwargs["pass_fds"]), 3)
             control = self.spawn.call_args.kwargs["pass_fds"][1]
             self.inspector.verify.assert_called_once_with(child, self.executable, self.listener, 123, control)
         self.child.wait.assert_called_once()
         self.spawn.assert_called_once()
+
+    def gate_metadata(self, fd, **overrides):
+        # Only ownership and file metadata are synthetic. Keep the real access
+        # mode, lock and all other descriptors, including the disposable key.
+        values = dict(st_uid=0, st_gid=os.getegid(), st_mode=stat.S_IFREG | 0o640, st_nlink=1)
+        info = SimpleNamespace(**{**values, **overrides})
+        real = os.fstat
+        return patch.object(os, "fstat", lambda n: info if n == fd else real(n))
+
+    def test_borrows_the_locked_gate_only_in_pass_fds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            gate = Path(folder) / "gate"
+            gate.touch()
+            with gate.open("rb") as owner, gate.open("rb") as other:
+                fd = owner.fileno()
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.gate_metadata(fd), patch.object(fcntl, "flock") as change:
+                    with self.trial(gate=fd):
+                        self.assertEqual(self.spawn.call_args.kwargs["pass_fds"][3:], (fd,))
+                    change.assert_not_called()
+                self.child.wait.assert_called_once()
+                self.assertFalse(os.get_inheritable(fd))
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_spawn_failure_leaves_gate_with_caller(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gate"
+            path.touch()
+            with path.open("rb") as gate, self.gate_metadata(gate.fileno()):
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.spawn.side_effect = OSError("fixture launch failed")
+                with self.assertRaisesRegex(OSError, "fixture launch failed"), self.trial(gate=gate.fileno()):
+                    self.fail("launch succeeded")
+                self.assertFalse(os.get_inheritable(gate.fileno()))
+                with path.open("rb") as other, self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_unsafe_gate_or_alias_never_reaches_the_worker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gate"
+            with path.open("w+b") as writable, path.open("rb") as gate:
+                for fd, metadata in ((gate.fileno(), {"st_uid": 1}), (gate.fileno(), {"st_gid": os.getegid() + 1}),
+                                     (gate.fileno(), {"st_mode": stat.S_IFREG | 0o660}),
+                                     (gate.fileno(), {"st_mode": stat.S_IFDIR | 0o640}),
+                                     (gate.fileno(), {"st_nlink": 2}), (writable.fileno(), {}),
+                                     (self.listener.fileno(), {}), (1, {})):
+                    with self.subTest(fd=fd, metadata=metadata), self.gate_metadata(fd, **metadata), \
+                            self.assertRaises(worker.Refused), self.trial(gate=fd):
+                        self.fail("unsafe gate admitted")
+                with self.gate_metadata(gate.fileno()), self.assertRaises(worker.Refused), \
+                        self.trial(gate=gate.fileno(), output=gate):
+                    self.fail("gate also used for output")
+        with self.assertRaises(worker.Refused), self.trial(gate=2**40):
+            self.fail("unavailable descriptor admitted")
+        self.spawn.assert_not_called()
 
     def test_denial_before_launch_never_starts_a_worker(self):
         self.authorize.return_value = False

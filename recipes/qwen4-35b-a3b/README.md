@@ -17,11 +17,11 @@ cd recipes/qwen4-35b-a3b
 ```
 
 Run the pack commands below from this directory as the serving user.
-The service defaults to `qwen4-35b-a3b-spellbreaker`. It requires a separately
-prepared and verified `Qwen4-35B-A3B-Spellbreaker-8bit` directory under
-`~/.mlx-serve/models`. The download and manifest below cover regular Qwen4
-only. Keep the packs separate. To serve regular Qwen4 alongside the default,
-select `qwen4-35b-a3b` as an extra. See the
+The download and manifest below cover regular Qwen4, the login service's
+default. The [signed app](../../serve/app-sandbox.md) defaults to
+`qwen4-35b-a3b-spellbreaker`. To use that model, prepare and verify
+`Qwen4-35B-A3B-Spellbreaker-8bit` separately under `~/.mlx-serve/models`
+and include it in the installed selection. See the
 [release limitations](../../docs/releases.md#what-a-release-does-not-pin).
 
 Check the recipe and build the engine.

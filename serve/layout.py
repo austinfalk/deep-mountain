@@ -101,7 +101,7 @@ def _metadata(home, path):
     return value
 
 
-def inventory(home, selected=(), *, allow_default_change=False):
+def inventory(home, selected=()):
     p = service.paths(home)
     root = p["models"].parent
     if root.resolve(strict=True) != root:
@@ -109,12 +109,6 @@ def inventory(home, selected=(), *, allow_default_change=False):
     plan = _metadata(home, p["launch"])
     catalog = json.loads(service.SERVE_JSON.read_text())
     registry = json.loads(service.REGISTRY.read_text())
-    # For candidate packaging only, the same installed packs can supply a
-    # different default. Both IDs must still be installed and in this catalog.
-    if allow_default_change:
-        available = plan["models"].keys() & catalog["models"].keys()
-        if plan.get("default") in available and catalog["default"] in available:
-            catalog = {**catalog, "default": plan["default"]}
     if any(s.startswith("FAIL") for s in service.pin_lines(plan, catalog, registry)):
         raise ValueError("the installed selection or recipe pins have changed")
     build = catalog["build"]
@@ -234,8 +228,6 @@ def main():
     parser.add_argument("--model", action="append", help="installed ID to include, repeatable (default all)")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--hash", action="store_true", help="read and hash all selected assets")
-    parser.add_argument("--allow-default-change", action="store_true",
-                        help="with --hash, accept an installed default different from the candidate")
     action.add_argument("--stage", type=Path, help="new release directory under a private scratch parent")
     parser.add_argument("--manifest", type=Path, help="reviewed --hash output, required with --stage")
     args = parser.parse_args()
@@ -243,11 +235,9 @@ def main():
         parser.error("run without sudo")
     if bool(args.stage) != bool(args.manifest):
         parser.error("use --stage and --manifest together")
-    if args.allow_default_change and not args.hash:
-        parser.error("--allow-default-change requires --hash")
     home = args.home.resolve(strict=True)
     root = home / ".mlx-serve"
-    layout = inventory(home, args.model, allow_default_change=args.allow_default_change)
+    layout = inventory(home, args.model)
     if args.stage:
         dest = args.stage.absolute()
         count = rehearse(root, layout, json.loads(args.manifest.read_text()), dest)

@@ -21,7 +21,9 @@ def plan(models=()):
     if errors or registry.get("schema") != checker.LOCAL or catalog["env"] != "per-model":
         raise ValueError("expected the local catalog with per-model settings")
     selected = list(models or catalog["models"])
-    default = catalog["default"]
+    default = catalog.get("app_default")
+    if default is None:
+        raise ValueError("the signed app needs an explicit app_default")
     if (len(selected) != len(set(selected)) or default not in selected or
             not set(selected) <= catalog["models"].keys()):
         raise ValueError("select the default and each optional model at most once")

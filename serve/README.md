@@ -273,12 +273,10 @@ sh serve/install.sh --list-models
 
 The list shows the required default, optional model IDs, selected extras
 (`[x]`) and pack folders. `present` checks only for `config.json`. Verify
-each pack against its own manifest. The default is
-`qwen4-35b-a3b-spellbreaker`. Its separate pack is required even with
-`--default-only`. The Qwen4 recipe prepares the regular pack. If you only
-have that pack, set `default` in [serve.json](serve.json) to
-`qwen4-35b-a3b` before installation and review the local difference before
-comparing against a release.
+each pack against its own manifest. The login service defaults to
+`qwen4-35b-a3b`. The [signed trial](app-sandbox.md) defaults to
+`qwen4-35b-a3b-spellbreaker`. To run that trial, prepare the variant
+separately and include it in the installed selection.
 See [release limitations](../docs/releases.md#what-a-release-does-not-pin).
 
 1. Open the [Qwen4 guide](../recipes/qwen4-35b-a3b/README.md) or
@@ -368,9 +366,11 @@ with sudo to create a protected release.
 
 ## Prepare an App Sandbox candidate
 
-The [local packaging guide](app-sandbox.md) covers a static rehearsal,
-team signing, model access and rollback. This path leaves the installed
-service unchanged.
+The [signed trial guide](app-sandbox.md) covers the optional engine build,
+local signing, private catalog and inference checks, and rollback.
+It requires a unified installation with the selected packs available.
+The trial tools never install a service. Drain the live installation and
+withdraw its route before running a worker.
 
 ## Prepare a restricted trial
 
@@ -559,7 +559,8 @@ only if the model supports disabling reasoning.
 | `build` | Engine folder under `~/.mlx-serve/builds` |
 | `env` | `none` ignores launch variables. `process` rejects conflicting values. `per-model` writes individual command-buffer limits and requires engine support. |
 | `args` | Server-wide overrides. Resolve flags here when recipes differ or only some specify a flag. |
-| `default` | Model loaded at startup, listed first and selected by generated clients |
+| `default` | Login model loaded at startup, listed first and selected by generated clients |
+| `app_default` | First model for the signed App Sandbox build, required when preparing its plan |
 | `models` | Each client ID maps to a recipe, pack folder, display name, input types and thinking levels. |
 
 The served directory contains links to the selected packs. An entry for
@@ -577,9 +578,9 @@ installed files, running plan and kernel egress policy.
 
 The login job and restricted trial both depend on `sandbox-exec`. Apple
 [deprecated this command](https://developer.apple.com/forums/thread/661939).
-[App Sandbox](https://developer.apple.com/documentation/security/app-sandbox)
-is a possible future replacement. Neither launcher uses it today. Keep
-the current restrictions in place until a replacement has been verified.
+The separate [signed trial](app-sandbox.md) uses
+[App Sandbox](https://developer.apple.com/documentation/security/app-sandbox).
+Changing the default or installing a login job does not enable it.
 
 A failed plan leaves the running service alone. Rerunning `install.sh`
 updates the record and restarts the server if the running command, key,

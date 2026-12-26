@@ -1,0 +1,73 @@
+{
+  "args": {
+    "--ctx-size": "262144",
+    "--kv-quant": "8",
+    "--max-resident-models": "3",
+    "--prefill-chunk": "4096",
+    "--prefix-cache-mem": "8GB",
+    "--warmup-full": null
+  },
+  "default": "qwen4-35b-a3b-spellbreaker",
+  "engine": {
+    "additional_patch": {
+      "path": "serve/patches/reserved-fds.patch",
+      "sha256": "002f27a72df666a439d7c3c121839b414d990ea362df9bc6535f5d7f1a657bbb"
+    },
+    "commit": "513700ca3f578a6a2d286e13109abe123c199a60",
+    "patches_sha256": "f7c1ad8c04c64099d9a1dfdabc446c908731cb50c35a8cf6afdfde679f9b8a98",
+    "recipe_engine_sha256": "f9e0d33fbef249b59b62b5da9b47c8f80258a2427df322cef983b71ff22d0b75"
+  },
+  "entitlements": {
+    "com.apple.security.app-sandbox": true
+  },
+  "models": {
+    "inkling-2-mini": {
+      "pack": "Inkling-2-Mini-8bit",
+      "recipe": "inkling-2-mini",
+      "settings": {
+        "max_mb_per_buffer": 1000000,
+        "max_ops_per_buffer": 100
+      }
+    },
+    "inkling-2-mini-spellbreaker": {
+      "pack": "Inkling-2-Mini-Spellbreaker-8bit",
+      "recipe": "inkling-2-mini",
+      "settings": {
+        "max_mb_per_buffer": 1000000,
+        "max_ops_per_buffer": 100
+      }
+    },
+    "qwen4-35b-a3b": {
+      "pack": "Qwen4-35B-A3B-8bit",
+      "recipe": "qwen4-35b-a3b",
+      "settings": {}
+    },
+    "qwen4-35b-a3b-spellbreaker": {
+      "pack": "Qwen4-35B-A3B-Spellbreaker-8bit",
+      "recipe": "qwen4-35b-a3b",
+      "settings": {}
+    }
+  },
+  "recipes": {
+    "inkling-2-mini": {
+      "manifests": {
+        "draft": "8d8878b01aa0174df69093270b50c178efbb61669dd37508fdbe8ec63222feb5",
+        "pack": "6fe3c38fa493bcdfab03933531752c52f7c59d1d23d77aede3278ba6f0b0bd04",
+        "source": "97f569afa68a19841e935fdf497816086f238dd0204de8bc8c9b007b5ba7658b"
+      },
+      "path": "recipes/inkling-2-mini",
+      "sha256": "57211fa902ec8b2548e53f82628bfcbab2193b5ab336eb246b90931f652624b8"
+    },
+    "qwen4-35b-a3b": {
+      "manifests": {
+        "pack": "eba856341696c56cb531065a1d430b5c4f83b3ea1d68d760a5f82517cacc6920",
+        "source": "e65a0b86ba8e20364519cf667a44983b8419010e5b748a03e010efebad0678bf"
+      },
+      "path": "recipes/qwen4-35b-a3b",
+      "sha256": "7861d890df145a724c280b813d0419723d0443195c3423ca4cde2d597927630f"
+    }
+  },
+  "recipes_sha256": "095f0e6ed9e19055a0e0fe118ce20aa7d8e7c4f3a6d089930856a10cf92faf0a",
+  "schema": "deep-mountain/app-candidate/v1",
+  "serve_sha256": "03270bf476bc7a51ef106f19756eb61b96f2488a2ba0ee40b39cf185f74a73b6"
+}

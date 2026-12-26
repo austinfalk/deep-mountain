@@ -4,6 +4,32 @@ Deep Mountain publishes the tested combination. Each [release](../releases/)
 has a tag, a JSON manifest and Markdown notes. Main can advance between
 releases. Use the tag and the matching layout when reproducing one.
 
+## Checking the signed candidate
+
+The [App Sandbox trial](../serve/app-sandbox.md) adds one service patch
+after the six shared recipe patches. The [candidate inputs](app-candidate.json)
+record the ordered digest of all seven, the unified recipe pins, catalog,
+default, per-model settings, flags and expected entitlement. The checker
+also renders Pi, OpenCode and OpenAI-compatible settings in memory with
+a placeholder address. It verifies the app's default and route order
+without installing client files. Check these inputs at the reviewed
+revision before building.
+
+```sh
+python3 scripts/check-app-candidate.py docs/app-candidate.json
+```
+
+For a new candidate, use `--print` to write a separate proposed JSON file.
+Review the differences before updating the recorded inputs. Retain the
+build inventory and signed receipt privately. This check establishes
+source consistency only. It cannot inspect an installed worker, verify a
+signing certificate or confer a release verdict.
+
+The existing release manifests cover the login service. The signed worker
+has a different executable, permissions and startup procedure. Keep its
+evidence separate and qualify it under its intended account and launcher
+before promoting it.
+
 ## Installing a release
 
 For a custom selection use the [machine guide](../serve/README.md#choose-models)

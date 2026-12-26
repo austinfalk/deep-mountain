@@ -65,7 +65,7 @@ class Assets(unittest.TestCase):
         paths["state"].mkdir(parents=True)
         paths["launch"].write_text(json.dumps(plan))
         paths["settings"].write_text(json.dumps(settings))
-        for attr, data in (("SERVE_JSON", {"models": specs, "default": "variant", "build": "demo"}),
+        for attr, data in (("SERVE_JSON", {"models": specs, "default": "base", "build": "demo"}),
                            ("REGISTRY", {"recipes": pins})):
             path = self.home / attr
             path.write_text(json.dumps(data))
@@ -80,7 +80,7 @@ class Assets(unittest.TestCase):
             os.chmod(folder, 0o700)
 
     def manifest(self, selected=()):
-        return layout.manifest(self.root, layout.inventory(self.home, selected, allow_default_change=True))
+        return layout.manifest(self.root, layout.inventory(self.home, selected))
 
     def replace(self, module, name, value):
         change = patch.object(module, name, value)

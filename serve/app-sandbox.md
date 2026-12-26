@@ -1,114 +1,203 @@
-# Prepare a local App Sandbox candidate
+# Run a signed App Sandbox trial
 
-The login service still uses its existing launcher. This tool builds a separate
-app for local testing. It never starts the engine, installs jobs, changes a route
-or opens an API key. It does not add inherited socket support to an engine.
-Use a separately reviewed build that implements that protocol for worker tests.
+Use this procedure to run a private macOS app on the serving Mac.
+The build and trial tools leave system jobs, Tailscale and the login
+service's API key alone. An operator must drain any live installation
+before testing and verify it again during recovery. Keep that checkout
+and its working build available. The [login installer](README.md) still
+uses its original launcher.
 
-## Check the package
+The trial places the engine under [Apple App Sandbox](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox).
+The controller runs outside that sandbox as the user who started the trial.
+It binds one loopback socket on a new port. Only that listener, a private
+control stream and an unlinked, read-only credential file pass to the
+engine in addition to standard input and output. The engine has no incoming
+or outgoing network entitlement. It can answer on the inherited listener.
+An authorized client can still exchange data over an
+[established TCP connection](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.server).
+Tools run by a client retain that client's own permissions.
 
-Run from the repository root as the signing user on an Apple silicon Mac.
-Use a physical build directory with the nine inputs in `layout.BUILD_FILES`.
-Keep the input, scratch directory and signing identity under your control.
-Store inventories outside the repository.
+## Build from the unified checkout
+
+Use a local Apple silicon Mac with the [build prerequisites](README.md),
+Command Line Tools, Metal compiler, a valid Apple Development identity and
+enough space for a clean build. Use APFS for the model store and scratch
+area, on the same volume. Use a physical directory with private permissions.
+Run as the ordinary signing user. The trial tools run without sudo.
+
+Packaging needs an existing unified installation, including the launch
+record, build, per-model settings, model links and selected weights. This
+guide assumes all four packs are installed. The signed app uses
+`app_default` in [serve.json](serve.json), currently Qwen4 Spellbreaker.
+The login service and generated client files keep their own `default`,
+regular Qwen4. To test just the app's default
+pack, append `--model qwen4-35b-a3b-spellbreaker` to the **inventory of
+installed assets**, signing, inspection and trial commands. Repeat
+`--model` in the same order for each extra route. Include the default.
+
+Stop at the first error. Use the same shell for the following steps.
+
+From the repository root, set up a scratch directory and build the
+inherited-listener engine.
 
 ```sh
 umask 077
+python3 scripts/check-app-candidate.py docs/app-candidate.json || exit 1
 scratch=$(mktemp -d) || exit 1
 scratch=$(cd "$scratch" && pwd -P) || exit 1
-build="$HOME/.mlx-serve/builds/$(python3 -c 'import json; print(json.load(open("serve/serve.json"))["build"])')"
-python3 serve/app_bundle.py "$build" --inventory >"$scratch/build.json"
+(
+  cd recipes/qwen4-35b-a3b &&
+  python3 ../../serve/app_build.py --check &&
+  python3 ../../serve/app_build.py --output "$scratch/engine" --log "$scratch/compiler.log"
+)
 ```
 
-Compare every digest with an independently reviewed build record. A local
-inventory alone cannot establish provenance. For the installed build, compare
-each name with the corresponding `builds/<build>/<name>` entry in the
-[reviewed asset manifest](README.md#rehearse-a-model-copy). A patched engine
-needs its own review and digest.
+Either recipe builds the same engine. The build takes the benchmark lock,
+checks the engine pin, applies the six shared patches in recipe order,
+then applies [the socket patch](patches/reserved-fds.patch). It uses a
+fresh source tree. The script refuses an existing output. Preserve the
+compiler log, the exact build and its digests for review.
 
 ```sh
-python3 serve/app_bundle.py "$build" --manifest "$scratch/build.json" --check
+python3 serve/app_bundle.py "$scratch/engine" --inventory >"$scratch/build.json"
 ```
 
-This checks a disposable ad hoc signature and discards the app. It verifies
-the arm64 load paths, internal shader link through the bundle seal, nested
-signatures, Hardened Runtime flags and the single App Sandbox entitlement.
-It cannot establish that the loader will accept the libraries at runtime.
-
-## Stage a signed candidate
-
-For local tests use a valid Apple Development signing identity in the login
-keychain. Obtain its uppercase certificate fingerprint locally with
-`security find-identity -v -p codesigning`. Confirm the Team ID separately.
-Keep both values private. Set `IDENTITY` and `TEAM_ID` in the local shell.
+Inventory the installed assets. The login plan must match the checkout,
+including its default, settings, recipe pins and model links.
 
 ```sh
-python3 serve/app_bundle.py "$build" --manifest "$scratch/build.json" \
-  --identity "$IDENTITY" --team "$TEAM_ID" --output "$scratch/DeepMountain.app"
+python3 serve/layout.py --hash >"$scratch/assets.json"
 ```
 
-The tool checks the input digests as it copies. It signs the four libraries
-first, then the app. Verification requires the specified Apple team and
-certificate on all five pieces of code. The app has no network entitlement
-or library validation exception. The destination must be new. Failed
-verification leaves no published candidate. This is a local test build
-without a secure timestamp, distribution signing or notarization.
+Independent review also needs the expected digest of each variant and
+of the unpinned metadata. A list generated
+from a local copy alone cannot establish its origin. Neither an app nor a
+model pack belongs in Git.
 
-See Apple's [code signing steps](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)
-and [library validation requirements](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation).
+## Sign and verify
 
-## Prepare model access
+Review the nine build inputs and the asset manifest before signing.
+Keep a trusted copy of both. A small rehearsal can omit the assets.
+It uses ad hoc signing, checks the layout and discards the result.
 
-The tool above packages code and notices only. The next path-based trial
-should stage a **private** data tree in `Contents/Resources/Assets` before
-the outer signature. Adding files afterward invalidates the seal. Keep the
-data local and check free space before staging. A model update would require
-another signed generation. Measure signing, verification and cold launch
-costs with one pack before attempting the full selection.
+```sh
+python3 serve/app_bundle.py "$scratch/engine" --manifest "$scratch/build.json" --check
+```
 
-- Generate a fresh reviewed `layout.py --hash` manifest for the selection.
-  Check all digests, including local variants, tokenizer files, templates,
-  converted metadata and drafter files. Allow only the listed data files.
-- Rebuild the relative `served`, `models` and `drafters` links from
-  the reviewed inventory. Both Inkling routes need their shared drafter.
-  Refuse links outside the tree. Never include a key or a user home.
-- Install the eventual signed copy under protected ownership. Verify the
-  worker cannot replace any ancestor, pack or link. A developer-owned
-  scratch directory does not provide that guarantee.
-- Pass the final served directory to the engine. Confirm its effective home
-  and settings lookup. Regenerate settings using the final absolute served
-  paths. Verify both Inkling limits and both Qwen defaults through model
-  switches. Test cache and warm-up marker writes separately. Treat the
-  [app container](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
-  as writable by the app.
+Use `security find-identity -v -p codesigning` locally to identify the
+signing certificate. Confirm the corresponding Team ID separately.
+Set `IDENTITY` to the uppercase certificate fingerprint and `TEAM_ID` to
+the confirmed team. Keep both private. Do not export a private key.
 
-## Qualification and rollback
+```sh
+app="$scratch/DeepMountain.app"
+python3 serve/app_bundle.py "$scratch/engine" --manifest "$scratch/build.json" \
+  --assets "$scratch/assets.json" --identity "$IDENTITY" --team "$TEAM_ID" --output "$app" &&
+python3 serve/app_trial.py "$app" --assets "$scratch/assets.json" \
+  --identity "$IDENTITY" --team "$TEAM_ID" --inspect >"$scratch/receipt.json"
+```
 
-1. Record the working checkout, install records, job ownership, model IDs,
-   client and key metadata, route and monitor state. Keep the current
-   deployment available. Save the result of `sh serve/verify.sh` privately.
-2. Test the signed candidate on a private inherited loopback socket with an
-   empty catalog and disposable credential. Verify identity and signatures,
-   denied file and network operations, failed and successful authentication,
-   renewal, stale connections, restart and shutdown. Check the socket
-   generation and worker independently. A blank process name can appear on
-   an unrelated socket after a child exits. It cannot prove service ownership.
-3. In an approved maintenance window, drain requests and keep the public
-   mapping away from the trial. Check the restricted account, service
-   ownership and single listener before any real inference. Never start a
-   second full model server alongside the first. Test cancellation, cache
-   loss, warm restart, output equivalence, long context, memory pressure and
-   matched cold and warm timings. Rehearse rollback and reboot recovery.
-4. Stop on any failed or uncertain gate. Drain and stop the trial, confirm
-   the worker and controller have exited and verify release of the listener
-   and lock. Retire the disposable credential. If the original service was
-   stopped, restore its recorded jobs, assets, settings and original launcher
-   before reconnecting clients. Never fall back to an unconfined worker.
-5. Check local readiness with bounded polling after a model switch. Verify
-   the expected owner, one listener, rejected and authorized requests, model
-   list and monitor. Only then restore the recorded mapping if it was
-   withdrawn. Run `sh serve/verify.sh --inference` and confirm the original
-   default, per-model limits and monitor health. Keep the previous generation
-   until the new one has passed a separate deployment review.
+The first command creates APFS clones and checks each clone against the
+reviewed inventory. It regenerates only the relative links needed to
+serve the packs and share the Inkling drafter. The four libraries are
+signed before the outer app. The verifier checks [Hardened Runtime](https://developer.apple.com/documentation/security/hardened-runtime),
+[normal library validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation),
+the certificate, Team ID, load paths, entitlements, signed resource hashes
+and link targets. Code signing and validation read large files. Allow
+time for both to complete.
 
-This checklist does not authorize or perform a production switch.
+The second command records the signed result, model selection and launch
+settings without starting the app. Compare it with the reviewed build
+and asset records. Signing changes executable and library bytes. Preserve
+the local receipt outside the bundle. Any change of model, code or signing
+identity requires a fresh review. This development build has no secure
+timestamp or notarization. Do not distribute it.
+
+## Rehearse without publishing
+
+Arrange local recovery and independent management. Record the serving
+jobs and dedicated HTTPS mapping. Pause clients. If a proxy is shared or
+its ownership is unclear, stop. With authorization, withdraw the dedicated
+mapping before freeing the backend port and confirm requests have drained.
+Stop the health monitor first and then the server. Prevent automatic
+relaunch. Confirm both jobs, the listener and the GPU workload are gone.
+Keep the route down throughout the test.
+
+The commands below refuse a busy benchmark lock, an existing engine or
+independent service ownership. They leave any existing controller and
+the route alone.
+
+```sh
+python3 serve/app_trial.py "$app" --assets "$scratch/assets.json" \
+  --identity "$IDENTITY" --team "$TEAM_ID" --receipt "$scratch/receipt.json" --catalog &&
+python3 serve/app_trial.py "$app" --assets "$scratch/assets.json" \
+  --identity "$IDENTITY" --team "$TEAM_ID" --receipt "$scratch/receipt.json" --smoke
+```
+
+Each run revalidates the receipt, checks the engine version and verifies
+the [app container](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
+The engine has write access to that container. The trial generates
+settings for the final absolute paths and refuses to overwrite existing
+settings. It retires the unchanged file after the worker exits. The app's
+own caches may persist between trials.
+
+The catalog test checks authentication, all selected IDs and a renewed
+lease with no model preloaded. The weights remain readable in this mode.
+The smoke test loads the configured
+default and requires an exact short answer. Both use a fresh credential
+with no persistent path. The controller inspects the child, the socket
+generation and the kernel's network denials before admission and renewal.
+A successful send does not confirm renewal. The worker must acknowledge
+each response. The controller checks the catalog again after the initial
+permission has expired.
+
+## Protected copy checks
+
+Two helper modules support a separate rehearsal under a service account.
+The local CLI above never calls them. They do not grant access, install
+a daemon, or accept a production port.
+
+- [app_protected.py](app_protected.py) takes a trusted inspection receipt
+  and checks an administrator-owned copy under the service group. It
+  rehashes the complete bundle and checks the sealed resources, library
+  load paths and signatures. Provision the receipt and controller outside
+  the app. Keep the entire parent path under administrator control.
+- [app_reservation.py](app_reservation.py) takes a lock on the existing
+  gate and activates a single launchd test listener. The controller checks
+  that the locked file is unchanged and passes its descriptor through to
+  the worker. Close the descriptor after worker exit. Explicitly unlocking
+  it could release the worker's lock.
+
+The separate controller calls `app_protected.verify`, holds
+`open_gate(GATE)` and `activate(inspector)` through worker exit, and calls
+`app_worker.trial` with `gate=verify_gate()`. Its authorization callback
+must recheck the gate and the decision to continue at every renewal.
+
+The operator still has to verify the registered job, old worker exit and
+an explicit decision for each start. A free gate is insufficient evidence
+to start another worker. The controller also has to manage stale caches
+and verify settings inside the writable app container. Recheck the
+kernel and process inspection interfaces after a macOS upgrade. If the
+controller cannot confirm confinement, the worker stays unavailable.
+
+## Recovery and limits
+
+Keep the reservation until the worker has actually exited. With a model
+loading or a GPU batch in flight, revocation can precede exit. Give it
+time to drain. If identity, settings or ownership change, inspect the
+evidence before removing a lock or restarting. Do not substitute an
+unconfined engine.
+
+Restore only the previous jobs and settings from the deployment checkout.
+Confirm local readiness, listener ownership, missing-credential rejection
+and authenticated model listing. Restore the monitor and verify it before
+restoring the recorded HTTPS mapping. Run `sh serve/verify.sh --inference`
+there. This check uses the original login key and the restored route. A
+fresh client should also check its default and any explicit model choice.
+
+These tests establish local behavior for one generation. The owner of
+a scratch app can change its permissions. A protected service also
+needs an immutable deployment, separate service account, independently
+reserved listener, controlled recovery and tested rollback. Review
+[release criteria](../docs/releases.md#what-must-pass-before-a-release)
+before changing production.

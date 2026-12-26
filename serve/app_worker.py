@@ -91,14 +91,34 @@ class Inspector:
         _require(child.poll() is None, "worker exited")
 
 
+def _check_gate(gate, fds, output):
+    output_fd = output if output is None or isinstance(output, int) else output.fileno()
+    _require(type(gate) is int and gate > 2 and gate not in fds and gate != output_fd, "invalid gate descriptor")
+    try:
+        info = os.fstat(gate)
+        flags = fcntl.fcntl(gate, fcntl.F_GETFL)
+    except (OSError, OverflowError):
+        raise Refused("unavailable gate descriptor") from None
+    _require(info.st_mode == stat.S_IFREG | 0o640 and info.st_nlink == 1
+             and info.st_uid == 0 and info.st_gid == os.getegid()
+             and flags & os.O_ACCMODE == os.O_RDONLY
+             and not flags & (getattr(os, "O_PATH", 0) | getattr(os, "O_EVTONLY", 0)), "unsafe gate")
+
+
 @contextmanager
-def trial(listener, inspector, command, home, output, authorize, *, timeout=1500):
+def trial(listener, inspector, command, home, output, authorize, *, gate=None, timeout=1500):
     """Start one verified local generation. Never start a replacement automatically.
 
     command(port, listener_fd, control_fd, key_fd) must be a reviewed renderer.
     authorize() checks the caller's trial lock and permission to continue. Keep
     that check local and bounded. A live lease is insufficient evidence of HTTP
     readiness. Call check() before sending any credential on a new connection.
+
+    Optional gate is a borrowed read-only descriptor for a single-link regular
+    file owned by root and the controller's effective group with mode 0640.
+    The caller must already hold an exclusive flock on it, verify the expected
+    gate in authorize() and keep it open through retirement. Descriptor checks
+    cannot prove lock ownership. Never explicitly unlock the shared open file.
     """
     unprivileged()
     port = listener.getsockname()[1]
@@ -112,6 +132,9 @@ def trial(listener, inspector, command, home, output, authorize, *, timeout=1500
             fds = (listener.fileno(), control_fd, key_fd)
             _require(min(fds) > 2, "overlapping standard descriptors")
             args = command(port, *fds)
+            if gate is not None:
+                _check_gate(gate, fds, output)
+                fds += (gate,)
             child = subprocess.Popen(args, cwd=home, env={"HOME": str(home), "TMPDIR": str(home) + "/",
                                      "PATH": "/usr/bin:/bin"}, pass_fds=fds, stdin=subprocess.DEVNULL,
                                      stdout=output, stderr=subprocess.STDOUT)

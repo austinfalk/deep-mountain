@@ -96,7 +96,7 @@ def check_serve(serve, registry):
     errs = []
     if not isinstance(serve, dict) or serve.get("schema") != "deep-mountain/serve/v1":
         return ["serve.json: schema must be deep-mountain/serve/v1"]
-    known = {"schema", "build", "env", "args", "default", "models"}
+    known = {"schema", "build", "env", "args", "default", "app_default", "models"}
     errs += [f"serve.json: unknown field {k}" for k in sorted(set(serve) - known)]
     if not isinstance(serve.get("build"), str) or not BUILD.match(serve["build"]):
         errs.append("serve.json: build is the name of a folder under ~/.mlx-serve/builds")
@@ -140,8 +140,12 @@ def check_serve(serve, registry):
     packs = [m.get("pack") for m in models.values() if isinstance(m, dict)]
     errs += [f"serve.json: two models serve pack {x}, which mlx-serve would list once" for x in
              sorted({x for x in packs if packs.count(x) > 1 and isinstance(x, str)})]
-    if serve.get("default") not in models:
-        errs.append(f"serve.json: default {serve.get('default')!r} is not one of models")
+    # Existing login-only catalogs and historical releases have no app default.
+    for field in ("default", "app_default"):
+        if field == "app_default" and field not in serve:
+            continue
+        if not isinstance(serve.get(field), str) or serve[field] not in models:
+            errs.append(f"serve.json: {field} {serve.get(field)!r} is not one of models")
     return errs
 
 

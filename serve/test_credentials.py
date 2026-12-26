@@ -116,6 +116,22 @@ def socket_row(pid=123, port=svc.PORT, host=svc.HOST, proto="tcp4", state="LISTE
 
 
 class SocketEvidence(unittest.TestCase):
+    def test_unbound_closed_socket_is_not_a_listener(self):
+        good = socket_row()
+        closed = ("tcp4 0 0 *.* *.* CLOSED 0 0 131072 131072 fixture:456 "
+                  "00000 00000000 000000000000abcd 00000000 00000800 1 0 000000\n")
+        self.assertTrue(client.sole_listener(TABLE + closed + good, "123", svc.PORT))
+        self.assertTrue(client.sole_listener(TABLE + good + closed, "123", svc.PORT))
+        self.assertFalse(client.sole_listener(TABLE + closed, "123", svc.PORT))
+        for bad in (closed.replace("*.*", f"*.{svc.PORT}", 1), closed.replace("CLOSED", "LISTEN"),
+                    closed.replace("CLOSED", "UNKNOWN"), closed.replace("456", "123"),
+                    closed.replace("fixture:", ":"), closed.replace("fixture:", "two words:"),
+                    closed.replace("456", "0"), closed.replace("0 0", "0 1", 1),
+                    closed.replace("131072", "?"), closed.replace("abcd", "??"),
+                    closed.rsplit(" ", 1)[0], closed + socket_row(pid=456, host="*")):
+            with self.subTest(row=bad):
+                self.assertFalse(client.sole_listener(TABLE + good + bad, "123", svc.PORT))
+
     def test_blank_process_name_only_on_an_unrelated_listener(self):
         good = socket_row()
         other = socket_row(pid=456, port=svc.PORT + 1, name="")

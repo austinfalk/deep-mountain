@@ -100,28 +100,12 @@ class Layout(LayoutFixture):
             path.unlink()
             saved.rename(path)
 
-    def test_candidate_inventory_only_tolerates_a_known_change_of_default(self):
-        original = layout.inventory(self.home)
+    def test_inventory_refuses_login_default_drift_even_when_both_packs_exist(self):
         catalog = json.loads(service.SERVE_JSON.read_bytes())
-        put(service.SERVE_JSON, {**catalog, "default": "variant"})
-        with self.assertRaisesRegex(ValueError, "selection or recipe"):
-            layout.inventory(self.home)
-        self.assertEqual(layout.inventory(self.home, allow_default_change=True), original)
-        with patch.object(sys, "argv", ["layout.py", "--home", str(self.home), "--hash",
-                                        "--allow-default-change"]), redirect_stdout(io.StringIO()) as output:
-            layout.main()
-        self.assertEqual(json.loads(output.getvalue()), layout.manifest(self.root, original))
-        launch = json.loads(self.paths["launch"].read_bytes())
-        for bad in ({**launch, "default": "missing"},
-                    {**launch, "models": {"base": launch["models"]["base"]}},
-                    {**launch, "recipes": {"base": {"commit": "b" * 40}}}):
-            put(self.paths["launch"], bad)
-            with self.assertRaisesRegex(ValueError, "selection or recipe"):
-                layout.inventory(self.home, allow_default_change=True)
-        put(self.paths["launch"], launch)
-        put(service.SERVE_JSON, {**catalog, "default": "missing"})
-        with self.assertRaisesRegex(ValueError, "selection or recipe"):
-            layout.inventory(self.home, allow_default_change=True)
+        for changed in ("variant", "missing"):
+            put(service.SERVE_JSON, {**catalog, "default": changed})
+            with self.subTest(default=changed), self.assertRaisesRegex(ValueError, "selection or recipe"):
+                layout.inventory(self.home)
 
     def test_dry_run_never_hashes_and_keeps_client_state_out(self):
         with patch.object(layout.asset_copy, "digest", side_effect=AssertionError):

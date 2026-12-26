@@ -68,13 +68,13 @@ def selection(home, reviewed, models):
     if not isinstance(reviewed, dict):
         raise ValueError("expected a reviewed asset manifest")
     subset = models and reviewed.get("models") == list(models)
-    inventory = layout.inventory(home, models if subset else (), allow_default_change=True)
+    inventory = layout.inventory(home, models if subset else ())
     sums = layout.reviewed_hashes(inventory, reviewed)
     if not models:
         if set(inventory["models"]) != set(json.loads(service.SERVE_JSON.read_bytes())["models"]):
             raise ValueError("full packaging requires every catalog model")
     elif not subset:
-        inventory = layout.inventory(home, models, allow_default_change=True)
+        inventory = layout.inventory(home, models)
         for field in ("sizes", "links", "recipe_sha256"):
             if not inventory[field].items() <= reviewed[field].items():
                 raise ValueError("trial assets differ from the reviewed inventory")
@@ -112,8 +112,13 @@ def stage(home, reviewed, models, dest):
 
 def verify(app, files, links):
     """After strict codesign verification, bind the seal to the reviewed files and links."""
+    _tree(app / "Contents/Resources/Assets", files, links)
+    verify_seal(app, files, links)
+
+
+def verify_seal(app, files, links):
+    """Compare CodeResources after checking the physical tree and strict signature separately."""
     contents = app / "Contents"
-    _tree(contents / "Resources/Assets", files, links)
     resources = plistlib.loads((contents / "_CodeSignature/CodeResources").read_bytes())
     sealed = resources.get("files2") if isinstance(resources, dict) else None
     prefix = "Resources/Assets/"

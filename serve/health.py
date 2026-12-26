@@ -17,6 +17,17 @@ def sole_listener(table, pid, port):
         row = line.split()
         if len(row) < 19 or row[0] not in ("tcp4", "tcp6", "tcp46"):
             return False
+        # Darwin lists unbound TCP sockets with two wildcards. Exclude only
+        # a complete, idle CLOSED row from a different named process. A
+        # wildcard address with a port is still a possible competing bind.
+        if row[3:6] == ["*.*", "*.*", "CLOSED"]:
+            owner = re.fullmatch(r"[^:]+:([1-9][0-9]*)", row[10])
+            if (len(row) != 19 or not owner or owner[1] == pid
+                    or row[1:3] != ["0", "0"] or row[6:8] != ["0", "0"]
+                    or not all(re.fullmatch("[0-9]+", v) for v in row[8:10])
+                    or not all(re.fullmatch("[0-9a-fA-F]+", v) for v in row[11:])):
+                return False
+            continue
         if row[5] != "LISTEN":
             if row[4] == "*.*" or row[5].startswith("LISTEN"):
                 return False
