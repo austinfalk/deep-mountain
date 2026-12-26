@@ -106,6 +106,11 @@ class Protected(unittest.TestCase):
         nodes = {self.app, *self.app.rglob("*")}
         self.assertEqual(set(self.acl.call_args.args[0]), {*self.app.parents, *nodes})
         self.assertEqual({entry.args[0] for entry in self.attrs.call_args_list}, nodes)
+        self.attrs.reset_mock()
+        with patch.object(protected, "_installed_root") as root:
+            protected.verify(self.app, self.record, IDENTITY, TEAM, root_macl_sha256="a" * 64)
+            self.assertEqual([c.args[0] for c in root.call_args_list], [self.app, self.app])
+            self.assertEqual({c.args[0] for c in self.attrs.call_args_list}, nodes - {self.app})
 
     def test_refuses_incorrect_ownership_or_mode(self):
         for node, change in ((self.app.parent, {"st_mode": stat.S_IFDIR | 0o775}), (self.app, {"st_uid": 23}),

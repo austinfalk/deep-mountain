@@ -278,6 +278,13 @@ The helpers cannot grant access, install a daemon or accept a production port.
   rehashes the complete bundle and checks the sealed resources, library
   load paths and signatures. Provision the receipt and controller outside
   the app. Keep the entire parent path under administrator control.
+  For a retained installation, first launch can leave `com.apple.macl`
+  on the app directory. After independent review, the administrator can
+  pin its exact 72-byte value by SHA-256 in the private release record.
+  Pass that digest as `root_macl_sha256` on subsequent checks. This
+  requires exactly that attribute and `com.apple.provenance` on the root.
+  All descendants and new copies keep their original checks. Never strip
+  attributes or derive a trusted pin during startup.
 - [app_background.py](app_background.py) renders and checks the exact
   launchd job in the service account's background user domain. The caller
   supplies a reviewed `holder.py` in the protected trial directory. It must

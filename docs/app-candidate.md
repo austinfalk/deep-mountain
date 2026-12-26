@@ -453,10 +453,13 @@ record also interrupted earlier comparisons.
   and generated clients stayed the same. No live installer ran.
 - The supervised study recorded the input manifest with SHA-256
   `0127c60cd9e53ce4c08e7083f095df7cb3f1ad779ad91557fa941e8edc389e2b`.
-  The [current manifest](app-candidate.json) has SHA-256
+  The standalone readiness update produced SHA-256
   `d77505b88eae1af59ae4005080b9d2d4f8271c21df70f3d027a0938181e51fa6`.
-  Only the digest of `serve/app_trial.py` changed between them. The
-  standalone readiness wait is separate from the supervised results.
+  Only `serve/app_trial.py` changed in that update.
+  The [current manifest](app-candidate.json) has SHA-256
+  `ba322dbbef691cd150bf06d2916898091946324202c7b3845a4deab1719678bf`.
+  Only `serve/app_protected.py` changed since the readiness update.
+  It checks pinned metadata on a retained installation after first launch.
   The engine, seven patches, recipes, four packs, worker and settings
   remained unchanged.
 - The serving Mac ran macOS 27.3. The engine came from a fresh build with
