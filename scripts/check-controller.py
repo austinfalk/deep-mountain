@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "d77505b88eae1af59ae4005080b9d2d4f8271c21df70f3d027a0938181e51fa6"
-MODULES = ("credential", "foreground", "guard", "health", "launch", "link", "listener", "observe",
+MODULES = ("credential", "foreground", "guard", "health", "launch", "link", "listener", "login", "observe",
            "peer", "protocol", "roles", "route", "session", "startup", "stream", "supervisor",
            "transition", "worker")
 

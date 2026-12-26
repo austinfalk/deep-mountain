@@ -351,7 +351,8 @@ class Lifecycle(unittest.TestCase):
         site = Installation(self)
         before = site.listener.getsockname()
         transition.adopt(site, site.baseline)
-        self.assertEqual(len(set(site.received)), 10)
+        self.assertEqual(len({p for p in site.received if type(p) is int}), 10)
+        self.assertEqual(sum(isinstance(s, socket.socket) for s in site.received), 1)
         self.assertEqual(site.published, [WATCH])
         (site.private / "renew").touch()
         end = time.monotonic() + 4

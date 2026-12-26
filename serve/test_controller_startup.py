@@ -1,12 +1,14 @@
 """Check boot and login admission without contacting launchd."""
 from contextlib import nullcontext
 from dataclasses import replace
+import plistlib
 from types import SimpleNamespace
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
 import controller_launch
+import controller_login
 import controller_startup as startup
 from controller_protocol import Refused
 from test_controller_supervisor import LOGIN
@@ -32,6 +34,83 @@ class Jobs(unittest.TestCase):
         return patch.object(startup, "os", SimpleNamespace(
             getuid=lambda: process.uid, geteuid=lambda: process.uid, getpid=lambda: process.pid,
             getgid=lambda: process.gid, getegid=lambda: process.gid, getppid=lambda: 1))
+
+    def test_missing_domain_waits_but_permission_error_or_different_login_refuses(self):
+        plan = self.site.installation
+        missing = f"Bad request.\nCould not find domain for user gui: {plan.login_uid}\n".encode()
+        with patch.object(controller_login.subprocess, "run") as run:
+            run.return_value = SimpleNamespace(stdout=b"", stderr=missing, returncode=112)
+            self.assertIsNone(controller_login.session(plan))
+            run.return_value = SimpleNamespace(stdout=b"", stderr=b"Operation not permitted", returncode=1)
+            with self.assertRaises(Refused):
+                controller_login.session(plan)
+        gui = f"uid = {plan.login_uid}\nsession = Aqua\nasid = 42\n"
+        background = f"user/{plan.account.pw_uid} = {{\n"
+        row = {"kCGSSessionUserIDKey": plan.login_uid, "kCGSessionLoginDoneKey": True,
+               "kCGSSessionAuditIDKey": 42, "CGSSessionScreenIsLocked": True}
+        for audit in (42, 43):
+            row["kCGSSessionAuditIDKey"] = audit
+            data = plistlib.dumps({"IOConsoleUsers": [row]})
+            with patch.object(controller_login, "_print", side_effect=[gui, None, background]), \
+                    patch.object(controller_login, "_call", return_value=data):
+                if audit == 42:
+                    self.assertEqual(controller_login.session(plan), audit)
+                else:
+                    with self.assertRaises(Refused):
+                        controller_login.session(plan)
+
+    def test_supervisor_waits_for_both_domains_and_starts_only_reviewed_jobs_once(self):
+        plan = self.site.installation
+        inspector = Mock()
+        inspector.job_start.return_value = 42
+        owner = LOGIN.owner.pid
+        issued = []
+        def observe(name, missing=None):
+            if name.startswith("pid/"):
+                return "asid = " + str(LOGIN.audit_session)
+            role, = (role for role, job in jobs.jobs.items() if job.name == name)
+            if role != "supervisor" and role not in issued:
+                return None
+            n = {"supervisor": owner, "issuer": LOGIN.issuer.pid, "holder": LOGIN.holder.pid}[role]
+            return f"path = {jobs.jobs[role].path}\npid = {n}"
+
+        def call(program, *args):
+            if program == "/bin/launchctl":
+                verb, domain, path = args
+                role = path.split("/")[-1].split(".")[0]
+                self.assertEqual((verb, domain), ("bootstrap", jobs.jobs[role].name.rsplit("/", 1)[0]))
+                issued.append(role)
+                return b""
+            self.assertEqual(program, "/bin/ps")
+            path = jobs.jobs[issued[-1]].path.with_suffix(".py")
+            return f"python -IBSu {path} run".encode()
+
+        def pause(_):
+            self.assertEqual(issued, [])
+            logged_in.side_effect = None
+            logged_in.return_value = LOGIN.audit_session
+
+        with self.role("supervisor"), patch.object(controller_login.sys, "platform", "darwin"), \
+                patch.object(controller_login, "os", startup.os), patch.object(controller_login._Job, "verify"), \
+                patch.object(controller_login, "_print", side_effect=observe), \
+                patch.object(controller_login, "_call", side_effect=call), \
+                patch.object(controller_login, "session", return_value=None) as logged_in, \
+                patch.object(controller_login.time, "sleep", side_effect=pause), \
+                patch.object(controller_login.Path, "resolve", return_value="/launcher"):
+            jobs = controller_login.Jobs(plan, inspector, "/interpreter")
+            reserve = Mock(return_value=None)
+            session, pids = jobs.start(reserve, lambda: None)
+            self.assertEqual((session, pids["holder"]), (LOGIN.audit_session, LOGIN.holder.pid))
+            self.assertEqual(issued, ["issuer", "holder"])
+            with self.assertRaises(Refused):
+                jobs.start(reserve, lambda: None)
+            reserve.assert_called_once_with()
+            inspector.job_start.return_value = 43
+            with self.assertRaises(Refused):
+                jobs.verify()
+            logged_in.return_value = None
+            with self.assertRaises(Refused):
+                jobs.verify()
 
     def test_both_users_and_owner_require_the_same_verified_login(self):
         for role in ("supervisor", "issuer", "holder"):

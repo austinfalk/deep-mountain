@@ -374,10 +374,11 @@ dedicated route before draining requests. Stop the monitor and then the
 live service before starting a trial worker.
 
 For a separate service account, review the
-[after-login controller](controller.md). Its proposed system job reserves
+[after-login controller](controller.md). The system job reserves
 the port while a Background job starts the worker and an Aqua job supplies
-the credential. The protected programs and live routing checks still need
-to be supplied on the Mac. The login installer does not load these jobs.
+the credential. The three jobs ran together in a temporary rehearsal.
+Automatic startup and recovery after a restart still need verification on
+the Mac. The login installer does not load these jobs.
 
 ## Prepare a restricted trial
 

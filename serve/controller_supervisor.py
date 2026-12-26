@@ -17,6 +17,7 @@ from typing import Callable, Optional
 
 import app_lease
 import controller_guard
+import controller_health
 from controller_link import Link, Login, REQUEST, deadline, stamp_ns
 import controller_listener
 from controller_protocol import _bytes, _remaining, require
@@ -75,6 +76,26 @@ class _Attempt:
         self.worker = None
         self.connected = False
         self.publishing = False
+        self.next_probe = 0
+        self.warming_since = None
+
+    def _monitor(self, end):
+        # Probe before the conditional write and during service. Multiple
+        # authorization checks share one five-second reply budget.
+        now = time.monotonic()
+        if self.phase is Phase.SERVING and now < self.next_probe:
+            return
+        try:
+            controller_health.probe(self.grant, self.worker, self.observer, timeout=min(2, _remaining(end)))
+            self.warming_since = None
+        except controller_health.Warming:
+            # A model switch may briefly report warming on an already
+            # authorized worker. It cannot qualify a new publication.
+            require(self.phase is Phase.SERVING)
+            if self.warming_since is None:
+                self.warming_since = now
+            require(time.monotonic() - self.warming_since < controller_health.READY_TIMEOUT)
+        self.next_probe = now + app_lease.REPLY_WINDOW
 
     def withdraw(self):
         # A publish call can take effect and then raise. Never infer
@@ -97,9 +118,10 @@ class _Attempt:
                 self.phase = Phase.WITHDRAWN
             return
         require(type(target) is str and target == session)
+        require(self.phase in (Phase.LOCAL, Phase.SERVING))
+        self._monitor(end)
         if self.phase is Phase.SERVING:
             return
-        require(self.phase is Phase.LOCAL)
         require(self.site.publishable(self.grant, self.worker, session) is None)
         self.endpoint.check(self.login.rehearsal)
         def authorized():

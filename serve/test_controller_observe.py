@@ -23,6 +23,41 @@ PID, LISTENER, READER = 31, 7, 9
 FILE = (16, (1 << 52) + 4)
 
 
+class JobStart(unittest.TestCase):
+    def test_only_a_verified_launcher_can_finish_exec_at_startup(self):
+        inspector = observe.Inspector.__new__(observe.Inspector)
+        inspector.lib = Mock()
+        image, launcher = "/checked/interpreter", "/checked/launcher"
+        job = (21, 22, 22, image)
+        current = {launcher.encode(): 123}
+
+        def started(pid, parent, uid, gid, path):
+            self.assertEqual((pid, parent, uid, gid), (21, 1, 22, 22))
+            return current.get(path, 0)
+
+        inspector.lib.dm_started.side_effect = started
+        with patch.object(observe.time, "sleep", side_effect=AssertionError):
+            self.assertRaises(Refused, inspector.job_start, *job)
+            self.assertRaises(Refused, inspector.job_start, *job, launcher="/other")
+        with patch.object(observe.time, "sleep"), patch.object(observe.time, "monotonic", side_effect=[0, 2]):
+            self.assertRaises(Refused, inspector.job_start, *job, launcher=launcher)
+
+        def transition(stamp):
+            current.clear()
+            current[launcher.encode()] = 123
+
+            def finish(_):
+                current.clear()
+                current[image.encode()] = stamp
+
+            with patch.object(observe.time, "sleep", finish):
+                return inspector.job_start(*job, launcher=launcher)
+
+        self.assertRaises(Refused, transition, 124)
+        self.assertEqual(transition(123), 123)
+        self.assertEqual(inspector.job_start(*job), 123)
+
+
 class Policy(unittest.TestCase):
     def setUp(self):
         self.native, self.sandbox = Mock(), Mock()

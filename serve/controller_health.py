@@ -1,4 +1,4 @@
-"""Local admission probes. The login issuer independently checks ownership.
+"""Local admission and supervisor probes with independent ownership checks.
 
 Only anonymous health can repeat. Use a new socket for each request, require
 the live grant again on that connection, and never follow a redirect.
@@ -14,9 +14,17 @@ import time
 import service
 from controller_protocol import Grant
 
+READY_TIMEOUT = 90
+_OK = 200, {"status": "ok"}
+_WARMING = 503, {"status": "warming"}
+
 
 class Refused(RuntimeError):
     """The authenticated service has not demonstrated readiness."""
+
+
+class Warming(Refused):
+    """A verified worker is loading a model and has not reported readiness."""
 
 
 def _require(ok):
@@ -61,17 +69,13 @@ def _invalid_number(_):
     raise Refused
 
 
-def _verify(grant, plan, check, token, timeout):
+def _requests(grant, check, timeout, token=None):
     _require(type(grant) is Grant and grant.catalog_only is False)
     port = grant.port
     _require(type(port) is int and 1024 < port <= 65535)
     endpoint = service.HOST, port
     _require(type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0)
     end = time.monotonic() + timeout
-    models, first, context = plan["models"], plan["default"], plan["ctx"]
-    _require(type(models) is dict and len(models) == 4 and first in models
-             and all(service.ID.fullmatch(name) for name in models) and type(context) is int and context > 0)
-    ids = set(models)
 
     def current(sock=None):
         _remaining(end)
@@ -112,14 +116,49 @@ def _verify(grant, plan, check, token, timeout):
                 return reply.status, json.loads(body.decode("utf-8"), object_pairs_hook=_unique,
                                                 parse_constant=_invalid_number)
 
+    return end, current, request
+
+
+def probe(grant, pid, observer, *, timeout=2):
+    """Check one accepted connection without a credential. Never retry or follow redirects.
+
+    Warming is distinct from success. Only an already serving worker may
+    be given a bounded interval to finish a model switch by the caller.
+    """
+    def review(approved, sock):
+        if sock is None:
+            return observer.review(approved, pid)
+        return observer.review(approved, pid, sock)
+
+    try:
+        _require(type(pid) is int and pid > 1)
+        end, _, request = _requests(grant, review, timeout)
+        response = request("/health")
+        _remaining(end)
+    except Exception:
+        pass
+    else:
+        if response == _OK:
+            return
+        if response == _WARMING:
+            raise Warming("worker warming")
+    raise Refused("worker health unconfirmed")
+
+
+def _verify(grant, plan, check, token, timeout):
+    end, current, request = _requests(grant, check, timeout, token)
+    models, first, context = plan["models"], plan["default"], plan["ctx"]
+    _require(type(models) is dict and len(models) == 4 and first in models
+             and all(service.ID.fullmatch(name) for name in models) and type(context) is int and context > 0)
+    ids = set(models)
     current()
     consecutive = 0
     while consecutive < 2:
         response = request("/health")
-        if response == (200, {"status": "ok"}):
+        if response == _OK:
             consecutive += 1
         else:
-            _require(response == (503, {"status": "warming"}))
+            _require(response == _WARMING)
             consecutive = 0
         if consecutive < 2:
             _require(_remaining(end) > 0.5)
@@ -139,7 +178,7 @@ def _verify(grant, plan, check, token, timeout):
     current()
 
 
-def verify(grant, plan, check, token, *, timeout=90):
+def verify(grant, plan, check, token, *, timeout=READY_TIMEOUT):
     """Require the four planned routes and the loaded default within one budget.
 
     The caller supplies bounded local callbacks. check(grant, sock) verifies

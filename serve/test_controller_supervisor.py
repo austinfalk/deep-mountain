@@ -15,6 +15,7 @@ from controller_link import Login, Link, deadline, stamp_ns
 from controller_peer import Peer
 from controller_protocol import Refused
 from controller_supervisor import Endpoint, Phase, _Attempt, serve
+import controller_health
 import controller_route
 import app_reservation
 import service
@@ -88,6 +89,9 @@ class Contradictions(unittest.TestCase):
 
 class Publication(unittest.TestCase):
     def setUp(self):
+        monitor = patch.object(controller_health, "probe", return_value=None)
+        self.probe = monitor.start()
+        self.addCleanup(monitor.stop)
         self.events = []
         self.data = b"{}"
         self.endpoint = Endpoint(HOST, WATCH, lambda: self.data, self.publish, self.withdraw, rehearsal=True)
@@ -139,6 +143,23 @@ class Publication(unittest.TestCase):
             self.evaluate()
         self.attempt.inspect(b"W", 62, 0, 0, 0, 0)
         self.assertEqual(self.events, ["publish", "withdraw"])
+
+    def test_only_an_already_published_worker_can_warm_for_a_bounded_time(self):
+        self.local()
+        self.site.target.return_value = WATCH
+        self.probe.side_effect = controller_health.Warming
+        with self.assertRaises(Refused):
+            self.evaluate()
+        self.assertFalse(self.events)
+        self.probe.side_effect = None
+        self.evaluate()
+        self.probe.side_effect = controller_health.Warming
+        now = self.attempt.next_probe
+        with patch("time.monotonic", return_value=now):
+            self.evaluate()
+        with patch("time.monotonic", return_value=now + controller_health.READY_TIMEOUT):
+            with self.assertRaises(Refused):
+                self.evaluate()
 
     def test_mixed_rehearsal_and_production_target_is_rejected_before_publication(self):
         with self.assertRaises(Refused):

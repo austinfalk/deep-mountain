@@ -59,14 +59,26 @@ rehearsal. Never load the two layouts together. A connection may wake
 the socket owner. Only a verified login can authorize service.
 
 The protected programs `supervisor.py`, `holder.py` and `issuer.py` call
-[the corresponding startup functions](controller_startup.py). Each needs
-independent evidence of the boot, Aqua session, account identities, release,
-enrollment, registered jobs and process identities. Verify the service
-account's Background domain separately. Stop if it is absent. The jobs have
-60 seconds to establish their local connections once rendezvous begins.
+[the corresponding startup functions](controller_startup.py). Install only
+the system definition in LaunchDaemons. Keep the other two definitions in
+their protected release directories, outside automatic login discovery.
 
-The site also supplies the private channels, gate and container checks,
-bounded health probes and local Serve transport. Compile
+The [login coordinator](controller_login.py) asks the site to consume a
+single boot decision before waiting. It matches a completed Aqua login to
+the same audit session in the IORegistry, including under the lock screen.
+It waits for the restricted account's existing Background domain. Never
+create that domain as part of the check. The site must recheck its release
+pin, enrollment, ownership and route before either bootstrap.
+
+Start the issuer first, then the holder. Match their registered paths,
+processes and actual executable images. At launch the interpreter can
+replace its launcher in place. Require an unchanged process birth stamp
+across that transition. Later observations require the final image. The
+jobs have 60 seconds to establish their local connections once rendezvous
+begins. An interrupted start needs an independent recovery decision.
+
+The site also supplies private channels, gate and container checks and
+the local Serve transport. Compile
 [the native observer](controller_observe.c) with [app_identity.c](app_identity.c)
 into one private library. Verify its protected location and digest before
 loading it. Pin the physical executable paths reported by the kernel.
@@ -127,9 +139,14 @@ The proposed replacement uses one [foreground session](controller_foreground.py)
 on a dedicated node. The site must verify and drain its own watcher against
 the reviewed [local API](https://github.com/tailscale/tailscale/blob/v1.106.7/ipn/localapi/serve.go).
 Start from an empty configuration. Local readiness alone leaves HTTPS off.
-After a fresh, unblocked monitor check, recheck authorization at the
-conditional write and verify the entire route. Close only that watcher on
-withdrawal. Verify removal and drain existing requests separately.
+After authenticated readiness and release of the maintenance window,
+the supervisor independently [probes the worker](controller_health.py)
+without a credential. It verifies the accepted connection before sending
+the request. A warming response cannot open HTTPS. During service the
+supervisor allows a bounded warming interval for a model switch.
+Recheck authorization at the conditional write and verify the entire
+route. Close only that watcher on withdrawal. Verify removal and drain
+existing requests separately. Retire cleanly before a planned restart.
 
 For an [attended handoff](controller_transition.py), pause clients and
 exclude competing starters. Record the original jobs, key metadata, inputs
@@ -146,7 +163,7 @@ Verify the original local service and monitor before restoring the original
 mapping. If ownership or route state is unclear, keep clients paused and
 resolve it under exclusion.
 
-## What the protected rehearsal established
+## What the protected rehearsals established
 
 On 26 December 2026 an interactive issuer and a temporary Background job
 ran while the Mac was locked after desktop login. A separate observer verified
@@ -157,26 +174,28 @@ second worker on the same reserved listener. It loaded Spellbreaker and
 answered again. Missing and incorrect credentials were rejected on both
 starts.
 
-The rehearsal used a disposable credential, a separate loopback port and
-a private supervisor. It ended with removal of the temporary job and
-staged copy, then verification of the original login service and its
-dedicated HTTPS mapping. Live credential delivery and startup after
-restart still need separate testing. For performance, see the earlier
+Later that day the three launchd jobs ran together under a temporary
+operator. While the Mac was locked, a request over the dedicated HTTPS
+route explicitly selected Spellbreaker and received the expected answer.
+After the request drained, loss of the issuer withdrew the foreground route.
+The system retained the socket and the interruption marker remained in
+place until retirement was verified. The operator restored and checked
+the original service, monitor and route.
+
+Both runs used disposable credentials and a separate loopback port.
+The operator supplied startup and monitoring in the three-job run.
+The new automatic path still needs a live check. For performance, see the earlier
 [signed candidate measurements](../docs/app-candidate.md).
 
 ## Before changing production
 
-The three-job tests use stand-ins for launchd, account separation, the
-model and Serve. They exercise listener transfer, interrupted startup and
-rollback. The protected rehearsal above covered the earlier layout.
-
-1. On the Mac, verify the protected entry points, service domain and actual
-   listener ownership. Rehearse the new jobs with a disposable key, observe
-   loss of a job and prove the dedicated route cannot reach a replacement
-   process. Check the return to the login service.
+1. Verify the protected installation on the Mac. Confirm that the system
+   supervisor starts both user jobs and monitors the worker independently.
+   Check orderly retirement and preserve the return path to the login service.
 2. Verify an approved handoff with the original credential, active monitor
    and authenticated clients. Keep access rules unchanged. A route check
    alone cannot prove the previous connections drained.
 3. Before claiming restart recovery, observe a real restart, FileVault
-   unlock, login and screen lock. Confirm the jobs, listener, default
-   request and authenticated route again.
+   unlock, login and screen lock. Observe the Background domain before
+   invoking the service account. Confirm the jobs, listener, loaded default
+   and authenticated route again.
