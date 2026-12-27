@@ -378,10 +378,10 @@ live service before starting a trial worker.
 For a separate service account, review the
 [after-login controller](controller.md). The system job reserves
 the port while a Background job starts the worker and an Aqua job supplies
-the credential. In the [live handoff](controller.md#live-handoff), the
-system job started both user jobs during an existing desktop session.
-Startup after a real restart still needs verification. The login installer
-does not load these jobs.
+the credential. After a [planned restart](controller.md#planned-restart)
+and FileVault login, the supervisor started both jobs automatically.
+Qwen4 Spellbreaker answered over HTTPS with the screen locked.
+The login installer does not load these jobs.
 
 ## Prepare a restricted trial
 

@@ -203,10 +203,25 @@ credential the client saw all four models and received the expected
 answer from Spellbreaker. The worker and route remained active after
 the operator exited.
 
-This handoff used an existing Background domain. Startup after a real
-restart and FileVault login remains unverified. Before a planned restart,
-pause clients, withdraw the route, drain requests and confirm clean
-retirement. An uncleared active marker blocks service on the next boot.
+## Planned restart
+
+Pause clients and automatic retries. Ask the verified issuer to stop.
+Confirm that the route is gone, requests have drained, the worker and
+user jobs have exited cleanly, and the supervisor has recorded retirement.
+Keep the supervisor registered. An uncleared active marker blocks service
+on the next boot.
+
+On 26 December 2026 the operator followed this procedure, restarted the Mac,
+unlocked FileVault and signed in. The supervisor verified the desktop
+session and existing Background domain, then started both user jobs
+automatically. The loopback listener was present while the model loaded.
+HTTPS opened after readiness.
+
+With the screen locked, a client on the same Mac repeated the HTTPS check.
+The anonymous request returned 401. The authenticated catalog listed all
+four models with Qwen4 Spellbreaker first and loaded. Spellbreaker answered
+the request correctly. This check covered one clean restart. Recovery
+after a sudden power loss can still require administrative review.
 
 ## Deployment checklist
 
