@@ -219,7 +219,7 @@ def create_account(uid):
     user, group = "/Users/" + site.SERVICE, "/Groups/" + site.SERVICE
     for path, fields in (
             (group, {"Password": "*", "PrimaryGroupID": str(uid)}),
-            (user, {"Password": "*", "UserShell": "/usr/bin/false", "IsHidden": "1",
+            (user, {"Password": "*", "UserShell": "/usr/bin/false", site.HIDDEN_ATTRIBUTE: "1",
                     "RealName": "Deep Mountain Service", "NFSHomeDirectory": str(site.HOME),
                     "PrimaryGroupID": str(uid), "UniqueID": str(uid)})):
         command = ("/usr/bin/dscl", ".", "-create", path)
