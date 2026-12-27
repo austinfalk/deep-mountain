@@ -144,7 +144,8 @@ class Publication(unittest.TestCase):
         self.attempt.inspect(b"W", 62, 0, 0, 0, 0)
         self.assertEqual(self.events, ["publish", "withdraw"])
 
-    def test_only_an_already_published_worker_can_warm_for_a_bounded_time(self):
+    @patch("time.monotonic", return_value=100.0)
+    def test_only_an_already_published_worker_can_warm_for_a_bounded_time(self, clock):
         self.local()
         self.site.target.return_value = WATCH
         self.probe.side_effect = controller_health.Warming
@@ -154,12 +155,12 @@ class Publication(unittest.TestCase):
         self.probe.side_effect = None
         self.evaluate()
         self.probe.side_effect = controller_health.Warming
-        now = self.attempt.next_probe
-        with patch("time.monotonic", return_value=now):
+        # Whole seconds keep the elapsed time exact at the refusal boundary.
+        clock.return_value = self.attempt.next_probe
+        self.evaluate()
+        clock.return_value += controller_health.READY_TIMEOUT
+        with self.assertRaises(Refused):
             self.evaluate()
-        with patch("time.monotonic", return_value=now + controller_health.READY_TIMEOUT):
-            with self.assertRaises(Refused):
-                self.evaluate()
 
     def test_mixed_rehearsal_and_production_target_is_rejected_before_publication(self):
         with self.assertRaises(Refused):
