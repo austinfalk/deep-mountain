@@ -1,0 +1,49 @@
+{
+  "schema": "deep-mountain/signed-release/v1",
+  "name": "v26.12.27",
+  "date": "2026-12-27",
+  "controller_sha256": "9fef4b9478d17a80126005fe3cc8e8ccb7aa7daaee7ee3c8071e1d356493a674",
+  "qualification": {
+    "speed": {
+      "verdict": "pass",
+      "note": "Four control starts bracketed three signed starts. For each of four models we measured six warm counting replies per start. No signed median fell more than 5% behind either adjacent control on decode rate, time to first content or total time.",
+      "evidence": [
+        "docs/app-candidate.md#warm-counting",
+        "docs/app-candidate.md#a-short-question-during-a-long-request"
+      ]
+    },
+    "numerics": {
+      "verdict": "pass",
+      "note": "Across four models and two prompt lengths, all eight standard top-20 probability captures matched the control byte for byte. Mean KL and the measured perplexity increase were zero over 279,056 positions per pass.",
+      "evidence": [
+        "docs/app-candidate.md#numerical-comparison"
+      ]
+    },
+    "gates": {
+      "verdict": "neutral",
+      "note": "All four models retrieved three codes near full context, answered the cached single-token check at 262,144 input tokens and rejected 262,145. Both builds scored 17/24 on the strict screen and passed 36/36 simulated file exchanges. The signed build scored 68/80 concurrent exact replies versus 69/80 for the control. Guarded runs recorded no new GPU faults.",
+      "evidence": [
+        "docs/app-candidate.md#context-and-boundaries",
+        "docs/app-candidate.md#conversation-and-tool-checks",
+        "docs/app-candidate.md#two-clients-and-exact-references",
+        "docs/app-candidate.md#resource-limits-and-recovery"
+      ]
+    },
+    "soak": {
+      "verdict": "pass",
+      "note": "The signed worker completed all 1,160 paced requests across four models in 30.2 minutes of timed batches. Six replies missed the exact-answer requirement. This verdict covers request completion and stability.",
+      "evidence": [
+        "docs/app-candidate.md#sustained-use",
+        "docs/app-candidate.md#resource-limits-and-recovery"
+      ]
+    },
+    "sandbox": {
+      "verdict": "pass",
+      "note": "The restricted worker served all four models on the inherited listener. Inspection verified its entitlement and network policy. A matching signed probe could neither bind nor connect on loopback. After a FileVault restart the prepared installation denied anonymous HTTPS access and served an authenticated Spellbreaker answer.",
+      "evidence": [
+        "docs/app-candidate.md#isolation-and-recovery",
+        "releases/v26.12.27.md#automatic-startup"
+      ]
+    }
+  }
+}

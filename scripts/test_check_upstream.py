@@ -78,6 +78,14 @@ class Replay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "b: patches/first.patch digest"):
             up.patches(self.rel, self.root)
 
+    def test_signed_replay_includes_the_service_patch_in_the_digest(self):
+        app = json.loads((up.release.ROOT / "docs/app-candidate.json").read_bytes())
+        files = up.signed_patches(app)
+        self.assertEqual(files[-1][0], "serve/patches/reserved-fds.patch")
+        app["engine"]["patches_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "patch digest"):
+            up.signed_patches(app)
+
     def test_wrong_pin_wrong_model_and_missing_objects(self):
         self.add_recipe("a")
         self.rel["recipes"]["wrong"] = self.rel["recipes"].pop("a")

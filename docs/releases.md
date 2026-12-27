@@ -54,10 +54,12 @@ app signing and first launch together still need a fresh Mac run.
 python3 scripts/check-upstream.py ENGINE_DIR --onto FULL_COMMIT
 ```
 
-The script uses the newest [release manifest](../releases/) and a local
-engine checkout. It checks the recipe pins and replays the shared patches
-in a temporary index. Check the additional [service patch](../serve/patches/reserved-fds.patch)
-and build the signed worker separately.
+Run this from the release checkout with a local copy of the engine.
+The script verifies the newest [release manifest](../releases/) against
+the signed server inputs. It replays all seven patches in order, including
+the [service patch](../serve/patches/reserved-fds.patch), on the pinned
+commit and the proposed commit in a temporary index. Build and test the
+worker separately.
 
 ## What must pass before a release
 
@@ -80,16 +82,18 @@ can use different evidence. Preserve that distinction.
 
 ## Cutting one
 
-1. Run `sh scripts/check.sh origin/main` on the proposed revision. The
-   [release checker](../scripts/check-release.py) also verifies the
-   historical manifests in `releases/`. Their evidence describes their
-   own launcher, settings and model selection.
-2. Review the exact commit, source manifests, intended selection and test
-   evidence. For a source prerelease, state what remains unverified.
-   Keep the local app, weights, signing identifiers, credentials and
-   machine-specific configuration out of the release.
-3. Prepare release notes with the tested revision, account type,
-   measurements and known limitations. Use `vYY.MM.DD` with a numeric
-   suffix for another release on the same day.
-4. Submit the changes through a pull request. Verify the merged contents
-   and checks. Obtain explicit approval before tagging or publishing.
+1. Review the exact revision, source manifests, intended model selection
+   and evidence. Use `vYY.MM.DD` with a numeric suffix for another
+   release on the same day.
+2. Record the SHA-256 of `docs/controller.json` and the five verdicts in
+   `releases/NAME.json`. The controller already pins the app and its
+   inputs. Write `releases/NAME.md` with the tested revision, account type,
+   measurements and limits. Keep the local app, weights, signing identifiers,
+   credentials and machine-specific configuration private.
+3. Run `sh scripts/check.sh origin/main` and
+   `python3 scripts/check-release.py --cut NAME`. The first checks every
+   manifest on its own. The second requires the newest release to match the
+   checkout, down to the signed server sources, recipes and patches.
+4. Submit a pull request. Verify the merged contents and checks, then
+   rerun `--cut` on the commit to tag. Obtain explicit approval before
+   tagging or publishing.
