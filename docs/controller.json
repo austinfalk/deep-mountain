@@ -21,7 +21,7 @@
     "serve/controller_roles.py": "8e74c831525162d1888884375d1a3bf6402d9bf15658a5199edd69c1f140b369",
     "serve/controller_route.py": "f81cd3d30d7bb272a217371bdab3c84114dfc9ff9532624c7c3b63c601ce6464",
     "serve/controller_session.py": "350693cb2a458fcc48faeb9a7001bdbbbc851f75cd99ae03f0f9b6b5f3fe1913",
-    "serve/controller_site.py": "a337e52506be1303961392b33100eb72a59f3998234e762b5962dae2f7555738",
+    "serve/controller_site.py": "9566d06ab2a473a538cefa3c41a0d5714e2dd6728217fd1ad79c5efea12009b6",
     "serve/controller_stage.py": "929bde00c2c63c6948acf65ea90760352d852551a6dfecc376e598cad58820b6",
     "serve/controller_startup.py": "54e269e0e7955491d449ba8381cf700b9ce650627bd4e022bc31a28c2d663b3b",
     "serve/controller_stream.py": "8811c0e135c52a26bd68c0d92cd6285c6c873631f59d3301eb3173b8070491d5",

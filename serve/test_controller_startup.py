@@ -1,7 +1,10 @@
 """Check boot and login admission without contacting launchd."""
 from contextlib import nullcontext
 from dataclasses import replace
+import os
+from pathlib import Path
 import plistlib
+import tempfile
 from types import SimpleNamespace
 import threading
 import unittest
@@ -9,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import controller_launch
 import controller_login
+import controller_site as site
 import controller_startup as startup
 from controller_protocol import Refused
 from test_controller_supervisor import LOGIN
@@ -136,6 +140,41 @@ class Jobs(unittest.TestCase):
             with self.assertRaises(Refused):
                 startup.holder(self.site)
         self.site.container.assert_not_called()
+
+    def test_only_initialization_can_replace_the_marker_for_the_same_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            container = home / "Library/Containers" / site.app_bundle.APP_ID
+            data = container / "Data"
+            for folder in (container.parent.parent, container.parent, container, data):
+                folder.mkdir(mode=0o700)
+            marker = container / ".com.apple.containermanagerd.metadata.plist"
+            metadata = dict(MCMMetadataIdentifier=site.app_bundle.APP_ID,
+                            MCMMetadataUUID="01234567-89AB-CDEF-0123-456789ABCDEF")
+
+            def initialize(app):
+                replacement = home / "new.plist"
+                replacement.touch(mode=0o600)
+                replacement.write_bytes(plistlib.dumps(metadata))
+                replacement.replace(marker)
+                return data
+
+            self.site.private, self.site.uid = home, os.getuid()
+            self.site.config = dict(groups=os.getgroups(), receipt={}, signer=[])
+            with patch.multiple(site, HOME=home, CONTAINER=container), patch.object(Path, "home", return_value=home), \
+                    patch.object(site.asset_copy, "_no_acl"), patch.object(site.app_protected, "verify"), \
+                    patch.object(site, "AppMetadata") as app, patch.object(site.app_plan, "settings", return_value={}), \
+                    patch.object(site.app_trial, "initialize", initialize):
+                app.return_value.snapshot.return_value = app.return_value.before
+                initialize(self.site.app)
+                with site.Site.container(self.site, LOGIN) as (_, verify):
+                    verify()
+                    initialize(self.site.app)
+                    with self.assertRaises(Refused):
+                        verify()
+                metadata["MCMMetadataUUID"] = "11234567-89AB-CDEF-0123-456789ABCDEF"
+                with self.assertRaises(Refused), site.Site.container(self.site, LOGIN):
+                    self.fail("accepted a different container UUID")
 
     def test_socket_demand_or_job_change_cannot_supply_a_grant(self):
         self.site.wait_login.side_effect = Refused
