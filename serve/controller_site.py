@@ -16,6 +16,7 @@ import stat
 import subprocess
 import threading
 import time
+from uuid import UUID
 
 import app_bundle
 import app_plan
@@ -32,6 +33,7 @@ import controller_peer
 from controller_protocol import _read, require
 import controller_startup as startup
 import controller_supervisor
+import controller_volume
 import ownership
 import service
 
@@ -47,10 +49,15 @@ CONTAINER = HOME / "Library/Containers" / app_bundle.APP_ID
 ROLES = ("supervisor", "holder", "issuer")
 
 
-def read(path, owner=0):
+def checked_file(path, owner):
     st = path.lstat()
     require(st.st_uid == owner and stat.S_ISREG(st.st_mode) and not st.st_mode & 0o022
             and st.st_nlink == 1 and st.st_size <= 2_000_000 and path.resolve(strict=True) == path)
+    return st
+
+
+def read(path, owner=0):
+    checked_file(path, owner)
     return path.read_bytes()
 
 
@@ -85,13 +92,31 @@ def wait(path, end):
 def container_id(uid):
     marker = CONTAINER / ".com.apple.containermanagerd.metadata.plist"
     data = CONTAINER / "Data"
+    directories = []
     for path in (HOME, CONTAINER.parent.parent, CONTAINER.parent, CONTAINER, data):
         st = path.lstat()
         require(path.resolve(strict=True) == path and st.st_uid == uid and stat.S_ISDIR(st.st_mode)
                 and not st.st_mode & 0o022)
-    require(plistlib.loads(read(marker, uid))["MCMMetadataIdentifier"] == app_bundle.APP_ID)
+        if path in (CONTAINER, data):
+            directories.append((st.st_dev, st.st_ino))
+    st = checked_file(marker, uid)
+    with os.fdopen(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
+        require(os.path.samestat(st, os.fstat(src.fileno())))
+        raw = src.read(st.st_size + 1)
+        require(len(raw) == st.st_size and os.path.samestat(st, marker.lstat())
+                and os.fstat(src.fileno()).st_ctime_ns == st.st_ctime_ns)
+    metadata = plistlib.loads(raw)
+    require(type(metadata) is dict and metadata.get("MCMMetadataIdentifier") == app_bundle.APP_ID)
+    value = metadata.get("MCMMetadataUUID")
+    require(type(value) is str)
+    identifier = UUID(value)
+    require(identifier.int and str(identifier) == value.lower())
     require({p.name for p in CONTAINER.iterdir()} == {marker.name, "Data"})
-    return tuple((p.stat().st_dev, p.stat().st_ino) for p in (CONTAINER, marker, data))
+    return (tuple(directories), identifier), (st.st_dev, st.st_ino)
+
+
+def existing_container(uid):
+    return container_id(uid) if os.path.lexists(CONTAINER) else None
 
 
 def text(*args):
@@ -183,7 +208,8 @@ class AppMetadata:
         st = self.app.lstat()
         require(self.app.resolve(strict=True) == self.app
                 and (st.st_uid, st.st_gid, st.st_mode) == (0, self.uid, stat.S_IFDIR | 0o550))
-        return [self.seal, st.st_dev, st.st_ino, *app_protected.root_attributes(self.app, st)]
+        return [self.seal, controller_volume.volume_uuid(self.app, st), st.st_ino,
+                *app_protected.root_attributes(self.app, st)]
 
     def check_files(self):
         asset_copy._no_acl([self.app, self.pin] + ([self.guard] if self.guard else []))
@@ -420,14 +446,16 @@ class Site:
         st = self.private.lstat()
         require(st.st_uid == self.uid and st.st_mode == stat.S_IFDIR | 0o700)
         asset_copy._no_acl([self.private])
-        previous = container_id(self.uid) if os.path.lexists(CONTAINER) else None
+        previous = existing_container(self.uid)
         self.metadata = AppMetadata(self.app, self.uid, self.seal, supervisor=False)
         app_protected.verify(self.app, self.config["receipt"], *self.config["signer"],
                              root_macl_sha256=self.metadata.before[-1])
         require(self.current() == login and self.metadata.snapshot() == self.metadata.before)
+        require(existing_container(self.uid) == previous)
+        # macOS may atomically rewrite the marker during the signed --version probe.
         data = app_trial.initialize(self.app)
         identity = container_id(self.uid)
-        require(data == CONTAINER / "Data" and previous in (None, identity))
+        require(data == CONTAINER / "Data" and (previous is None or previous[0] == identity[0]))
         with app_trial.model_settings(data, app_plan.settings(self.app, self.plan)) as settings:
             def verified():
                 self.metadata.check()

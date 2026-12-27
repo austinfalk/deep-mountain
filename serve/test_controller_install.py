@@ -50,13 +50,18 @@ class Install(unittest.TestCase):
             self.assertFalse(set(data) & {"app_setup.py", "controller_install.py", "controller_stage.py"})
 
     def test_private_key_is_reused_on_cancel_and_never_repaired(self):
+        if sys.platform != "darwin":
+            volume = patch.object(install.controller_volume, "volume_uuid", return_value="a" * 32)
+            volume.start()
+            self.addCleanup(volume.stop)
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp).resolve()):
             path = install.LoginKey.path()
             path.parent.parent.mkdir(mode=0o700)
             meta = install.key_metadata()
             self.assertEqual(meta, install.key_metadata())
             self.assertEqual(len(meta), 5)
-            self.assertTrue(all(type(n) is int for n in meta))
+            self.assertTrue(install.controller_volume.valid_uuid(meta[0]))
+            self.assertTrue(all(type(n) is int for n in meta[1:]))
             self.assertEqual(meta[-2:], [65, 0o600])
             path.write_bytes(b"broken")
             with self.assertRaises(Refused):

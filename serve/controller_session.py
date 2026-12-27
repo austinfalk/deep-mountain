@@ -20,6 +20,7 @@ import asset_copy
 import controller_health
 import controller_protocol as protocol
 from controller_protocol import Attempt, Grant, require
+import controller_volume
 import controller_worker
 import service
 
@@ -76,7 +77,7 @@ class Rehearsal:
 class LoginKey:
     """Match the administrator-reviewed login metadata before and after each read.
 
-    The expected tuple is device, inode, modification time in ns, size and
+    The expected tuple is volume UUID, inode, modification time in ns, size and
     permissions. An altered or missing key stops the handoff. Do not regenerate.
     """
     @staticmethod
@@ -84,7 +85,8 @@ class LoginKey:
         return Path.home() / ".deep-mountain-app" / "access" / "api-key"
 
     def __init__(self, expected):
-        require(len(expected) == 5 and all(type(v) is int for v in expected)
+        require(type(expected) in (tuple, list) and len(expected) == 5 and controller_volume.valid_uuid(expected[0])
+                and all(type(v) is int for v in expected[1:])
                 and 0 < expected[3] < 4096 and expected[4] == 0o600)
         self._expected = tuple(expected)
 
@@ -95,12 +97,15 @@ class LoginKey:
             st = folder.lstat()
             require(st.st_uid == os.getuid() and st.st_mode == stat.S_IFDIR | 0o700)
         asset_copy._no_acl([*parents, path])
-        return self._stamp(path.lstat())
+        info = path.lstat()
+        stamp = self._stamp(info)
+        require(controller_volume.volume_uuid(path, info) == self._expected[0])
+        return stamp
 
     def _stamp(self, info):
         require(info.st_mode == stat.S_IFREG | 0o600 and info.st_uid == os.getuid() and info.st_nlink == 1)
-        require(self._expected == (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, 0o600))
-        return info.st_ctime_ns
+        require(self._expected[1:] == (info.st_ino, info.st_mtime_ns, info.st_size, 0o600))
+        return info.st_dev, info.st_ctime_ns
 
     def __call__(self, grant):
         require(grant.port == service.PORT and not grant.catalog_only and protocol._self() == grant.issuer)

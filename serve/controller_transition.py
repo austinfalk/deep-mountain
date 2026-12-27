@@ -17,6 +17,7 @@ import re
 import secrets
 
 from controller_link import stamp_ns
+import controller_volume
 
 
 class Refused(RuntimeError):
@@ -67,7 +68,8 @@ class State:
     def __post_init__(self):
         _require(_numbers(self.admin, 2) and type(self.window) is tuple
                  and (not self.window or _numbers(self.window, 2) and self.window != self.admin))
-        _require(_numbers(self.key, 5) and 32 <= self.key[3] < 4096 and self.key[4] == 0o600)
+        _require(type(self.key) is tuple and len(self.key) == 5 and controller_volume.valid_uuid(self.key[0])
+                 and _numbers(self.key[1:], 4) and 32 <= self.key[3] < 4096 and self.key[4] == 0o600)
         _require(type(self.inputs) is str and re.fullmatch("[0-9a-f]{64}", self.inputs))
         _require(type(self.mode) is str and (self.mode in ("legacy", "hold")
                                           or re.fullmatch("[0-9a-f]{32}", self.mode)))

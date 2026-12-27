@@ -3,6 +3,7 @@ from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -71,7 +72,10 @@ class Credentials(unittest.TestCase):
         self.path.write_bytes(b"fixture-value\n")
         self.path.chmod(0o600)
         st = self.path.stat()
-        self.expected = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, 0o600)
+        if sys.platform != "darwin":
+            stack.enter_context(patch.object(session.controller_volume, "volume_uuid", return_value="a" * 32))
+        volume = session.controller_volume.volume_uuid(self.path, st)
+        self.expected = (volume, st.st_ino, st.st_mtime_ns, st.st_size, 0o600)
         self.source = session.LoginKey(self.expected)
 
     def test_role_and_purpose_checked_before_lookup(self):
@@ -89,10 +93,28 @@ class Credentials(unittest.TestCase):
     def test_every_reviewed_field_is_required_before_reading(self):
         for index in range(len(self.expected)):
             metadata = list(self.expected)
-            metadata[index] += 1
+            if index == 0:
+                metadata[0] = "b" * 32 if metadata[0] != "b" * 32 else "c" * 32
+            else:
+                metadata[index] += 1
             with self.subTest(index=index), self.assertRaises(Refused):
                 session.LoginKey(metadata)(LIVE)
         self.io.open.assert_not_called()
+
+    def test_legacy_or_malformed_volume_is_refused(self):
+        for volume in (self.path.stat().st_dev, "0" * 32, "A" * 32, "a" * 31):
+            with self.assertRaises(Refused):
+                session.LoginKey((volume, *self.expected[1:]))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin volume attributes")
+    def test_volume_lookup_rejects_swapped_inode_and_redirected_parent(self):
+        info = self.path.stat()
+        with self.assertRaises(ValueError):
+            session.controller_volume.volume_uuid(self.path.parent, info)
+        link = self.path.parent.with_name("link")
+        link.symlink_to(self.path.parent, target_is_directory=True)
+        with self.assertRaises(OSError):
+            session.controller_volume.volume_uuid(link / self.path.name, info)
 
     def test_widened_directory_and_linked_or_missing_key(self):
         self.path.parent.chmod(0o750)
@@ -148,15 +170,34 @@ class Credentials(unittest.TestCase):
             with self.assertRaises(Refused):
                 self.source(LIVE)
 
+    def test_remount_between_reads_preserves_the_volume_pin(self):
+        self.assertEqual(self.source(LIVE), "fixture-value")
+        lstat, fstat = Path.lstat, os.fstat
+        original = self.path.stat()
+
+        def renumber(info):
+            if not os.path.samestat(info, original):
+                return info
+            changed = SimpleNamespace(**{k: getattr(info, k) for k in dir(info) if k.startswith("st_")})
+            changed.st_dev += 1
+            return changed
+
+        self.io.fstat.side_effect = lambda fd: renumber(fstat(fd))
+        with patch.object(Path, "lstat", lambda path: renumber(lstat(path))), \
+                patch.object(os, "fstat", lambda fd: renumber(fstat(fd))):
+            self.assertEqual(self.source(LIVE), "fixture-value")
+
     def test_descriptor_change_during_read_even_if_path_looks_unchanged(self):
         before = self.path.stat()
         after = SimpleNamespace(**{k: getattr(before, k) for k in dir(before) if k.startswith("st_")})
-        after.st_ctime_ns += 1
-        self.io.fstat.side_effect = [before, after]
-        with self.assertRaises(Refused):
-            self.source(LIVE)
-        self.io.read.assert_called_once()
-        self.io.close.assert_called_once()
+        for field in ("st_ctime_ns", "st_dev"):
+            setattr(after, field, getattr(before, field) + 1)
+            self.io.fstat.side_effect = [before, after]
+            with self.subTest(field=field), self.assertRaises(Refused):
+                self.source(LIVE)
+            setattr(after, field, getattr(before, field))
+        self.assertEqual(self.io.read.call_count, 2)
+        self.assertEqual(self.io.close.call_count, 2)
 
 
 class Admission(unittest.TestCase):
@@ -171,7 +212,7 @@ class Admission(unittest.TestCase):
                 exchange.current()
 
     def test_wrong_provider_or_purpose_never_starts_exchange(self):
-        real = session.LoginKey((1, 2, 3, 4, 0o600))
+        real = session.LoginKey(("a" * 32, 2, 3, 4, 0o600))
         trial = session.Rehearsal()
         for grant, source in ((LIVE, trial), (TRIAL, real), (replace(TRIAL, catalog_only=True), trial)):
             with self.subTest(port=grant.port), self.assertRaises(Refused), session.login(
