@@ -18,13 +18,13 @@ API key. The tested machine is a 64 GB M1 Max.
 3. [Connect a client](serve/clients.md). Use the default model or choose
    an ID from the authenticated `/v1/models` response.
 
-The login service defaults to regular Qwen4. The separate
-[App Sandbox trial](serve/app-sandbox.md) loads Qwen4 Spellbreaker first
-on a private listener. It needs the separately prepared Spellbreaker pack.
-See [the measured results](docs/app-candidate.md) for recovery, quality,
-speed and remaining deployment checks. The [after-login controller](serve/controller.md)
-describes how to verify the worker and pass it a credential. Each client
-controls the permissions of its own tools.
+The login installer starts regular Qwen4 by default. The signed
+[App Sandbox](serve/app-sandbox.md) deployment starts **Qwen4 Spellbreaker**.
+It needs the Spellbreaker pack and a separately installed
+[after-login controller](serve/controller.md). See the
+[deployment results](serve/controller.md#live-handoff) for startup and
+recovery, and the [signed candidate measurements](docs/app-candidate.md)
+for quality and speed. Each client controls the permissions of its own tools.
 
 ## Moving from separate model repositories
 
@@ -73,7 +73,7 @@ manifests retain the revisions they qualified.
 | Reproduce a tested combination or prepare a release | [Releases](releases/) and [release procedure](docs/releases.md) |
 
 In the [service configuration](serve/serve.json), `default` controls login
-startup and `app_default` controls the signed trial. The
+startup and `app_default` controls the signed app. The
 [default-model comparison](docs/default-model.md) tracks a separate
 performance study. The [Linux evaluation plan](docs/omarchy.md) is future work.
 

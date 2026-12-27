@@ -85,6 +85,30 @@ class Admission(unittest.TestCase):
         self.assertIsNone(result.exception.__context__)
         self.assertNotIn(FIXTURE, str(result.exception))
 
+    def test_supervisor_probes_only_the_verified_worker_without_credentials(self):
+        observer = Mock()
+        reviews = []
+
+        def review(approved, pid, sock=None):
+            reviews.append((approved, pid, sock is not None, len(seen)))
+
+        observer.review.side_effect = review
+        with endpoint() as (grant, seen):
+            self.assertIsNone(health.probe(grant, 123, observer))
+            self.assertEqual(reviews, [(grant, 123, True, 0), (grant, 123, False, 1)])
+            self.assertEqual([r for _, r in seen], [("/health", None, False)])
+            observer.review.side_effect = ValueError(FIXTURE)
+            with self.assertRaises(health.Refused) as result:
+                health.probe(grant, 123, observer)
+            self.assertIsNone(result.exception.__context__)
+            self.assertEqual(len(seen), 1)
+
+        observer.review.side_effect = review
+        with endpoint(lambda *args: (503, {"status": "warming"})) as (grant, seen):
+            with self.assertRaises(health.Warming):
+                health.probe(grant, 123, observer)
+            self.assertEqual(len(seen), 1)
+
     def test_complete_protocol(self):
         connections = {}
 

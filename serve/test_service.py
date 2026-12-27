@@ -126,6 +126,14 @@ class Base(unittest.TestCase):
     def render(self, serve=None, endpoint="https://llm.example.com"):
         return svc.render(self.plan(serve), self.home, endpoint)
 
+    def home_cli(self, cmd, *args, answer=""):
+        # Keep the scratch home and its mocked login ownership in the same process.
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(answer)), mock.patch.object(sys, "stdout", stdout), \
+                mock.patch.object(sys, "stderr", stderr):
+            rc = svc.main([cmd, "--home", str(self.home), *args])
+        return rc, stdout.getvalue(), stderr.getvalue()
+
     def problems(self, serve=None):
         with self.assertRaises(svc.Problems) as e:
             self.plan(serve)
@@ -219,12 +227,9 @@ class Selection(Base):
             self.addCleanup(patch.stop)
 
     def cli(self, cmd, *args, answer="", status=0):
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.object(sys, "stdin", io.StringIO(answer)), mock.patch.object(sys, "stdout", stdout), \
-                mock.patch.object(sys, "stderr", stderr):
-            rc = svc.main([cmd, "--home", str(self.home), *args])
-        self.assertEqual(rc, status, stderr.getvalue())
-        return stdout.getvalue(), stderr.getvalue()
+        rc, stdout, stderr = self.home_cli(cmd, *args, answer=answer)
+        self.assertEqual(rc, status, stderr)
+        return stdout, stderr
 
     def apply(self, *args, **kw):
         return self.cli("render", "--endpoint", "https://example.com", *args, **kw)
@@ -785,14 +790,14 @@ class Installed(Base):
                                         text=True)
         r = run("check")
         self.assertEqual((r.returncode, r.stdout), (0, "ok   serve.json\n"))
-        r = run("installed", "--home", str(self.home))
-        self.assertEqual(r.returncode, 1)
-        self.assertTrue(r.stdout.startswith("FAIL  no plan recorded"), r.stdout + r.stderr)
+        rc, out, err = self.home_cli("installed")
+        self.assertEqual(rc, 1)
+        self.assertTrue(out.startswith("FAIL  no plan recorded"), out + err)
         self.render()
-        r = run("installed", "--home", str(self.home))
+        rc, out, err = self.home_cli("installed")
         # The scratch IDs are absent from the real checkout's catalog.
-        fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
-        self.assertEqual((r.returncode, r.stderr), (len(fails), ""))
+        fails = [l for l in out.splitlines() if l.startswith("FAIL")]
+        self.assertEqual((rc, err), (len(fails), ""))
         self.assertTrue(any("selected model alpha is no longer" in l for l in fails), fails)
         r = run("paths", "--home", "/h")
         self.assertIn("MLX_SERVE_LABEL=com.llmserver.mlx-serve\n", r.stdout)

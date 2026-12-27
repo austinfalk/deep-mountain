@@ -3,6 +3,7 @@
 The fixture substitutes the deployment, kernel identity and protected gate
 metadata. Tests for the Darwin identities and gate live beside those modules.
 """
+from array import array
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 import fcntl
@@ -461,6 +462,15 @@ class Flow(unittest.TestCase):
 
 
 class Contract(unittest.TestCase):
+    def test_withdrawal_never_accepts_a_descriptor(self):
+        first, second = socket.socketpair()
+        with first, second, tempfile.TemporaryFile() as unexpected:
+            control = protocol.Admission(first, None, None, 0)
+            second.sendmsg([b"W"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [unexpected.fileno()]))])
+            second.shutdown(socket.SHUT_WR)
+            with self.assertRaises(protocol.Refused):
+                control.withdrawn(1)
+
     def test_lost_issuer_cannot_pose_as_a_clean_withdrawal(self):
         for reply in (b"", b"X", b"WW"):
             first, second = socket.socketpair()

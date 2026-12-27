@@ -1,7 +1,9 @@
 # Set up the Mac
 
-One mlx-serve LaunchAgent serves the default and your chosen extras from
-[serve.json](serve.json).
+This guide installs one login LaunchAgent for the models selected in
+[serve.json](serve.json). If the [after-login controller](controller.md)
+owns the listener, follow its retirement and rollback instructions
+before switching back to the login service.
 Run service commands from the **Deep Mountain root**. Both
 [recipe directories](../recipes/) share the same installer, engine
 patches and [machine settings](#settings). When moving from separate
@@ -374,8 +376,12 @@ dedicated route before draining requests. Stop the monitor and then the
 live service before starting a trial worker.
 
 For a separate service account, review the
-[after-login controller](controller.md) and its verification and recovery
-requirements before considering a permanent change.
+[after-login controller](controller.md). The system job reserves
+the port while a Background job starts the worker and an Aqua job supplies
+the credential. After a [planned restart](controller.md#planned-restart)
+and FileVault login, the supervisor started both jobs automatically.
+Qwen4 Spellbreaker answered over HTTPS with the screen locked.
+The login installer does not load these jobs.
 
 ## Prepare a restricted trial
 

@@ -3,11 +3,14 @@
 The operator must supply a trusted receipt and signing identity from outside
 the app. This verifier never installs a job or authorizes a worker to start.
 """
+import ctypes
+import hashlib
 import os
 from pathlib import Path
 import plistlib
 import re
 import stat
+import sys
 
 import app_assets
 import app_build
@@ -50,7 +53,30 @@ def inventory(record):
     return files, links
 
 
-def _physical(app, files, links, group):
+def _installed_root(path, info, macl_sha256):
+    """Match an independently reviewed, post-launch directory attribute."""
+    if sys.platform != "darwin" or type(macl_sha256) is not str or not re.fullmatch("[0-9a-f]{64}", macl_sha256):
+        raise ValueError("invalid installed app metadata pin")
+    lib = ctypes.CDLL(None)
+    integer, size = ctypes.c_int, ctypes.c_size_t
+    lib.flistxattr.argtypes = (integer, ctypes.c_void_p, size, integer)
+    lib.fgetxattr.argtypes = (integer, ctypes.c_char_p, ctypes.c_void_p, size, ctypes.c_uint32, integer)
+    lib.flistxattr.restype = lib.fgetxattr.restype = ctypes.c_ssize_t
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        names = ctypes.create_string_buffer(128)
+        data = ctypes.create_string_buffer(72)
+        n = lib.flistxattr(fd, names, len(names), 0x0020)  # XATTR_SHOWCOMPRESSION
+        if (not os.path.samestat(info, os.fstat(fd)) or n <= 0
+                or sorted(names.raw[:n].split(b"\0")) != [b"", b"com.apple.macl", b"com.apple.provenance"]
+                or lib.fgetxattr(fd, b"com.apple.macl", data, len(data), 0, 0) != len(data)
+                or hashlib.sha256(data.raw).hexdigest() != macl_sha256):
+            raise ValueError("installed app metadata changed")
+    finally:
+        os.close(fd)
+
+
+def _physical(app, files, links, group, *, root_macl_sha256=None):
     """Require a closed tree, immutable to the service, below root-controlled ancestors."""
     if app.suffix != ".app" or app.resolve(strict=True) != app or not group:
         raise ValueError("unsafe protected app path or group")
@@ -76,17 +102,20 @@ def _physical(app, files, links, group):
                 raise ValueError("unexpected app link")
         elif info.st_mode != stat.S_IFREG | (0o550 if str(node) == MAIN else 0o440):
             raise ValueError("unexpected protected file or mode")
-        app_assets._check_xattrs(path)
+        if path == app and root_macl_sha256 is not None:
+            _installed_root(path, info, root_macl_sha256)
+        else:
+            app_assets._check_xattrs(path)
     asset_copy._no_acl([*app.parents, *(app / node for node in nodes)])
 
 
-def verify(app, record, identity, team):
+def verify(app, record, identity, team, *, root_macl_sha256=None):
     """Check the pinned bytes, signing requirements and sealed assets before a restricted trial."""
     app_worker.unprivileged()
     if not re.fullmatch("[A-F0-9]{40}", identity or "") or not re.fullmatch("[A-Z0-9]{10}", team or ""):
         raise ValueError("expected a pinned signing certificate and team")
     files, links = inventory(record)
-    _physical(app, files, links, os.getegid())
+    _physical(app, files, links, os.getegid(), root_macl_sha256=root_macl_sha256)
     for name, digest in sorted(files.items()):
         if asset_copy.digest(app, name) != digest:
             raise ValueError("protected app differs from the signed receipt")
@@ -100,4 +129,4 @@ def verify(app, record, identity, team):
     app_bundle.check_paths(app / MAIN, True)
     app_bundle.verify_signature(app, identity, team, app=True)
     app_assets.verify_seal(app, record["sha256"], record["links"])
-    _physical(app, files, links, os.getegid())
+    _physical(app, files, links, os.getegid(), root_macl_sha256=root_macl_sha256)

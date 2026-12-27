@@ -1,14 +1,27 @@
 {
-  "app_candidate_sha256": "d77505b88eae1af59ae4005080b9d2d4f8271c21df70f3d027a0938181e51fa6",
+  "app_candidate_sha256": "ba322dbbef691cd150bf06d2916898091946324202c7b3845a4deab1719678bf",
   "schema": "deep-mountain/controller/v1",
   "sources_sha256": {
-    "scripts/check-controller.py": "a9baa427a6a6f972df03d8330781f182cf49f26ed893e9ea6d253703b16eba99",
+    "scripts/check-controller.py": "76508b04b161a5cfcbb6c85870dcddb9232a3adcd6a745acb074d5484e7d7268",
     "serve/controller_credential.py": "be2ccd21efbea61837a0f9021d23f6ed8f9cd240bb83243d8389726dbfa2c967",
-    "serve/controller_health.py": "22353353febac86d0abad79f6bd91d5cbfff43abdd83586edd49a987cd6d727f",
-    "serve/controller_launch.py": "4e005f6a8fe296b0b48d4289281484a36401b08e3f939bc4380d81e3f05e41f4",
-    "serve/controller_peer.py": "69ad3a1c37eeb4a60287b2c4c0a656af0e6872c9a9f95e4a7d4ff6e847d2c212",
-    "serve/controller_protocol.py": "02222be2d1ad1c47570f1494caf2cac64a59088ce8c05c002900f4f23f62a212",
-    "serve/controller_session.py": "4f3487bd3e28a3aaedbcf4b50b3ad7e93c2f03edefa351780c53c2d661f03a8c",
-    "serve/controller_worker.py": "bcabc14705dce7f51fd9be1a69b7f2e09a5b78705dea997d2c62a02da950d19c"
+    "serve/controller_foreground.py": "73f25c04e135642240e19ee514b8b3f66a24f533f2cc82dfe4d9e28969eaea75",
+    "serve/controller_guard.py": "d2700f5411b2d29150e2bca8892e62efdff8086979f5ad533c7cfffc1840d0d4",
+    "serve/controller_health.py": "b6eb0aca12e38392d0dc26dccb29d52c6c9a625a196eabf6bc7ea2fc1d3049c0",
+    "serve/controller_launch.py": "9d34ae2659c713248b155e26af52ec76bd12a5326c72211a816b5bd83306b3d5",
+    "serve/controller_link.py": "5ca82ef4f05bc05d80b6af419df7ea9b1e33e2a18cfcac594e84249b9090e4ff",
+    "serve/controller_listener.py": "0ccb8cb39a3637ba239d3145ee0c19585f7035493ab140672ae2bf9d2ba8630f",
+    "serve/controller_login.py": "6945b379c49cb1916eaf5e7c1305011c8b86eea1f95f9961b82ac5e1139a04aa",
+    "serve/controller_observe.c": "72925e85c6c8c4ba2bbb1c8dd530f27a23d57cf5dcfc303a0d19a69e46511e70",
+    "serve/controller_observe.py": "0799f5107293d4dede9affb939bf4da18d25f8a7b8ab5192c472e7b9b7fc94f4",
+    "serve/controller_peer.py": "36c222fbe7f1cd3deb396d75ea2f85a5442937158426e683490c4d5816b8d09f",
+    "serve/controller_protocol.py": "ea836c4ba0ef03342cb16316ced8720bd91431a5adf9e31f9c40a23c8d8a759f",
+    "serve/controller_roles.py": "8e74c831525162d1888884375d1a3bf6402d9bf15658a5199edd69c1f140b369",
+    "serve/controller_route.py": "f81cd3d30d7bb272a217371bdab3c84114dfc9ff9532624c7c3b63c601ce6464",
+    "serve/controller_session.py": "53cac5b0d7d8025e03628ccb51ebafd8f04cd89335f9ce7f0cf005ab99aa69f8",
+    "serve/controller_startup.py": "54e269e0e7955491d449ba8381cf700b9ce650627bd4e022bc31a28c2d663b3b",
+    "serve/controller_stream.py": "8811c0e135c52a26bd68c0d92cd6285c6c873631f59d3301eb3173b8070491d5",
+    "serve/controller_supervisor.py": "d5226a4d8424581156d64f0e1ca414f6047792313af543996d924fd19d99cc27",
+    "serve/controller_transition.py": "21a437aedbc67e5c26872514558d2cf4bd148f43477b9d6abb6b5afdca6c91ac",
+    "serve/controller_worker.py": "13f4553388f5e4255d606ef837fb16c44f7ac481cfe6fa6716086a34f2857e9b"
   }
 }

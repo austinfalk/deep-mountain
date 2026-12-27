@@ -23,6 +23,7 @@ import app_lease
 import app_reservation
 import controller_credential as credential
 import controller_peer
+import controller_stream
 import service
 
 
@@ -85,12 +86,21 @@ def _idle(sock):
     require(not select.select([sock], [], [], 0)[0])
 
 
-def _read(sock, size, end):
+def _bytes(sock, size, end, spawn_lock):
+    # Only the credential handoff and the dedicated listener channel
+    # accept descriptors. Even withdrawal and EOF must reject rights.
+    try:
+        with controller_stream.receive(sock, size, end, spawn_lock) as (data, _):
+            return data
+    except controller_stream.Refused:
+        raise Refused("unexpected control data") from None
+
+
+def _read(sock, size, end, spawn_lock):
     """No partial frame, pipelined message, late success or reconnect."""
     data = bytearray()
     while len(data) < size:
-        sock.settimeout(_remaining(end))
-        piece = sock.recv(size + 1 - len(data))
+        piece = _bytes(sock, size + 1 - len(data), end, spawn_lock)
         require(piece)
         data.extend(piece)
     require(len(data) == size)
@@ -186,7 +196,7 @@ def issue(sock, attempt, confirm_reader, token, armed, stop, *, spawn_lock, star
         deadline = start + startup
         grant = attempt.grant
         hello = grant.hello()
-        require(_read(sock, len(hello), min(deadline, start + 10)) == hello)
+        require(_read(sock, len(hello), min(deadline, start + 10), spawn_lock) == hello)
         verify(None)
         require(callable(confirm_reader) and not stop.is_set())
         _send(sock, b"C", deadline)
@@ -208,7 +218,7 @@ def issue(sock, attempt, confirm_reader, token, armed, stop, *, spawn_lock, star
             # The engine can take a long time to reach its first challenge.
             while not select.select([sock], [], [], min(0.25, _remaining(deadline)))[0]:
                 require(not stop.is_set())
-            first = _read(sock, 1 + _WAITING.size, min(deadline, time.monotonic() + app_lease.REPLY_WINDOW))
+            first = _read(sock, 1 + _WAITING.size, min(deadline, time.monotonic() + app_lease.REPLY_WINDOW), spawn_lock)
             require(first[:1] == b"?")
             pid, reader, device, inode = _WAITING.unpack(first[1:])
             require(1 < pid < 2**31 and pid not in (grant.issuer.pid, grant.holder.pid))
@@ -237,7 +247,7 @@ def issue(sock, attempt, confirm_reader, token, armed, stop, *, spawn_lock, star
                 continue
             received = time.monotonic()
             end = min(deadline, received + app_lease.REPLY_WINDOW)
-            request = _read(sock, 17, end)
+            request = _read(sock, 17, end, spawn_lock)
             require(request[:1] == (expected.pop(0) if expected else b"N"))
             verify(pid)
             require(not stop.is_set())
@@ -262,7 +272,8 @@ def issue(sock, attempt, confirm_reader, token, armed, stop, *, spawn_lock, star
 
 class Admission:
     """Holder side of one attempt. Only the lease thread renews a running worker."""
-    def __init__(self, sock, grant, verify, deadline):
+    def __init__(self, sock, grant, verify, deadline, *, spawn_lock=None):
+        self._spawn_lock = threading.Lock() if spawn_lock is None else spawn_lock
         self._sock = sock
         self._verify = verify
         self.grant = grant
@@ -281,12 +292,12 @@ class Admission:
         _idle(self._sock)
         _send(self._sock, self.grant.hello(), self.deadline)
         end = min(self.deadline, time.monotonic() + 10)
-        require(_read(self._sock, 1, end) == b"C")
+        require(_read(self._sock, 1, end, self._spawn_lock) == b"C")
         with credential.pending(directory) as ticket:
             self._verify(None)
             self._sock.settimeout(_remaining(end))
             ticket.send_writer(self._sock)
-            require(_read(self._sock, 1, end) == b"E")
+            require(_read(self._sock, 1, end, self._spawn_lock) == b"E")
             self._verify(None)
             ticket.empty()
             self._reader = (ticket.reader, *ticket.identity)
@@ -299,7 +310,7 @@ class Admission:
         _idle(self._sock)
         require(self._reader is not None)
         _send(self._sock, b"?" + _WAITING.pack(pid, *self._reader), end)
-        require(_read(self._sock, 1, end) == b"D")
+        require(_read(self._sock, 1, end, self._spawn_lock) == b"D")
         self._verify(pid)
 
     def confirm(self, *, opened=False):
@@ -310,7 +321,7 @@ class Admission:
             _idle(self._sock)
             reply = (b"O" if opened else b"N") + secrets.token_bytes(16)
             _send(self._sock, reply, end)
-            require(_read(self._sock, len(reply), end) == reply)
+            require(_read(self._sock, len(reply), end, self._spawn_lock) == reply)
             self._verify(self._worker)
             _remaining(end)
             if opened:
@@ -329,6 +340,7 @@ class Admission:
         with self._lock:
             if not select.select([self._sock], [], [], 0)[0]:
                 return False
-            self._sock.settimeout(1)
-            require(self._sock.recv(2) == b"W" and self._sock.recv(1) == b"")
+            end = time.monotonic() + 1
+            require(_bytes(self._sock, 2, end, self._spawn_lock) == b"W")
+            require(_bytes(self._sock, 1, end, self._spawn_lock) == b"")
             return True

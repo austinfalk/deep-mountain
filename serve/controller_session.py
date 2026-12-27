@@ -215,7 +215,7 @@ def login(channel, decisions, grant, plan, confirm_reader, source, review, *, sp
 
 
 def hold(channel, decisions, grant, review, *, inspector, gate, listener, settings, app, plan, home, directory,
-         opened, startup=1500):
+         opened, startup=1500, spawn_lock=None):
     """Run one worker in the restricted account until the verified issuer withdraws.
 
     The caller holds the live gate and listener across calls. A return
@@ -227,7 +227,7 @@ def hold(channel, decisions, grant, review, *, inspector, gate, listener, settin
         with controller_worker.worker(channel, Attempt(grant, review), inspector=inspector,
                                       gate=gate, listener=listener, settings=settings,
                                       app=app, plan=plan, home=home, directory=directory,
-                                      startup=startup) as (child, check, withdrawn):
+                                      startup=startup, spawn_lock=spawn_lock) as (child, check, withdrawn):
             require(opened(child.pid) is None)
             while not withdrawn(1):
                 check()

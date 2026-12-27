@@ -5,8 +5,9 @@ The signed app preloaded **Qwen4 Spellbreaker**. It also served regular
 Qwen4 and both Inkling 2 Mini variants. This default reflects the
 operator's choice. The login service kept regular Qwen4.
 
-The results support local trials. Permanent startup, the live credential
-and adoption through the remote endpoint remain unverified.
+These measurements cover the local trials. The later
+[live handoff](../serve/controller.md#live-handoff) used the existing
+credential and verified HTTPS while the screen was locked.
 
 - **Startup.** The [protected trial](#isolation-and-recovery) worked
   in the service account's existing background domain. The system
@@ -453,10 +454,13 @@ record also interrupted earlier comparisons.
   and generated clients stayed the same. No live installer ran.
 - The supervised study recorded the input manifest with SHA-256
   `0127c60cd9e53ce4c08e7083f095df7cb3f1ad779ad91557fa941e8edc389e2b`.
-  The [current manifest](app-candidate.json) has SHA-256
+  The standalone readiness update produced SHA-256
   `d77505b88eae1af59ae4005080b9d2d4f8271c21df70f3d027a0938181e51fa6`.
-  Only the digest of `serve/app_trial.py` changed between them. The
-  standalone readiness wait is separate from the supervised results.
+  Only `serve/app_trial.py` changed in that update.
+  The [current manifest](app-candidate.json) has SHA-256
+  `ba322dbbef691cd150bf06d2916898091946324202c7b3845a4deab1719678bf`.
+  Only `serve/app_protected.py` changed since the readiness update.
+  It checks pinned metadata on a retained installation after first launch.
   The engine, seven patches, recipes, four packs, worker and settings
   remained unchanged.
 - The serving Mac ran macOS 27.3. The engine came from a fresh build with
@@ -466,7 +470,6 @@ record also interrupted earlier comparisons.
 - The [signed worker](../serve/app-sandbox.md) used a local Apple
   Development identity with Hardened Runtime and App Sandbox. Its native
   process and sandbox inspection calls need checking after OS changes.
-- Each accepted window restored the original jobs and the previous
-  dedicated HTTPS mapping. The app never received the production key
-  or served remote users. Cold boot, permanent supervision, a production
-  credential handoff and client adoption still require a separate cutover.
+- Each measurement window restored the original jobs and the previous
+  dedicated HTTPS mapping. The trials used disposable credentials and
+  local clients. They did not measure performance over the remote route.
