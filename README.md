@@ -1,77 +1,55 @@
 # Deep Mountain
 
-Deep Mountain runs an OpenAI-compatible chat server on an Apple silicon Mac.
-One [mlx-serve](https://github.com/ddalcu/mlx-serve) process handles text
-and images for the Qwen4 35B A3B and Inkling 2 Mini models you select.
-Clients use an API key locally or over HTTPS on a private Tailscale network.
+Run **Qwen4 35B A3B Spellbreaker** on an Apple silicon Mac. One
+[mlx-serve](https://github.com/ddalcu/mlx-serve) process serves an
+OpenAI-compatible API. The model runs inside Apple App Sandbox.
 
-## Choose how to run it
+## Start here
 
-| Deployment | Login service | Signed App Sandbox worker |
-|---|---|---|
-| Starts with | Regular Qwen4 (`qwen4-35b-a3b`) | Qwen4 Spellbreaker (`qwen4-35b-a3b-spellbreaker`) |
-| Runs as | The signed-in user | A separate service account in the [after-login deployment](serve/controller.md) |
-| Isolation | A profile for the deprecated `sandbox-exec` tool restricts outbound connections | Apple App Sandbox confines the worker. A controller supplies the listening socket. |
-| What you get here | [Installer and verification tools](serve/README.md) | [Local build and trial tools](serve/app-sandbox.md) and [controller source](serve/controller.md). You supply the protected installation. |
+Use a Mac with **64 GiB of unified memory**, macOS 26.2 or later, APFS,
+Xcode with the Metal compiler, a valid Apple Development signing identity,
+Git, Python 3.9 or later and CMake. See [Mac setup](serve/README.md)
+for tool checks, disk use and signing.
 
-**`sh serve/install.sh` installs the login service.** Selecting Spellbreaker
-as an extra keeps the same launcher.
-
-For a [signed trial](serve/app-sandbox.md#build-from-the-unified-checkout),
-you can build the app locally with just Qwen4 Spellbreaker. The
-[after-login controller](serve/controller.md) requires **all four packs**,
-the regular and Spellbreaker variants of both Qwen4 and Inkling. The
-recipes prepare the regular packs. You supply the Spellbreaker packs
-and a signing identity. The repository ships no weights or signed app.
-
-Already have a server? [Connect a client](serve/clients.md) and select an
-ID from `/v1/models`. The model your client requests can differ from the
-one the server loads first.
-
-## Inspect the catalog offline
-
-Run these commands from the checkout root with Python 3.9 or later.
-They need no API key, model downloads or running server.
+Run this from the checkout root as your normal user.
 
 ```sh
-python3 scripts/check-recipe.py --registry
-python3 serve/service.py models --home "$HOME"
+./deep-mountain start
 ```
 
-The first command prints `ok` after checking the [recipes](recipes.json),
-weight manifests and patches. The second lists the [catalog](serve/serve.json)
-and the packs it finds for your account. A **pack** is the directory of
-files the engine loads. Expect `missing` on a fresh Mac. `present` means
-the directory contains `config.json`. Verify the weights with the pack's
-manifest before use.
+The first start builds the pinned engine, prepares **one model**, signs
+the app and checks its local API. The [base download](recipes/qwen4-35b-a3b/config/model-pack.sha256)
+alone is 56.7 GiB. Setup uses regular Qwen4 data to build Spellbreaker.
+Only Spellbreaker stays in the app.
 
-## Set up a Mac
+When you see `Ready`, try a question in another terminal in the checkout.
 
-The [installer](serve/install.sh) requires macOS 26.2 or later and Homebrew.
-The [recipes](recipes/) target a 64 GB M1 Max. The [login service](serve/service.py)
-checks installed memory against each selected recipe's requirement.
+```sh
+./deep-mountain ask "What is 3 + 3? Reply with one digit."
+```
 
-1. Follow [Set up the Mac](serve/README.md#steps-on-a-new-mac). Review any
-   local `config.env` first. Setup scripts execute it as shell code.
-2. At the pack step, [prepare regular Qwen4](recipes/qwen4-35b-a3b/README.md#prepare-the-pack).
-   The login service always includes it. [Inkling](recipes/inkling-2-mini/README.md)
-   and the [other variants](serve/README.md#choose-models) are optional.
-3. Finish the [host and service checks](serve/README.md#verification) before
-   [connecting clients](serve/clients.md). Each client controls which tools
-   the model can use.
+Expect `6`. Press **Ctrl-C** in the server terminal to stop. The next
+`start` verifies and reuses the signed app. Each run gets a new local port
+and key. [Connect a client](serve/clients.md) without copying the key.
 
-## Work on Deep Mountain
+## Choose models
 
-- [Trace a model ID to its recipe, change a build and check your work](CONTRIBUTING.md).
-- [Compare model settings](bench/README.md) or read the [signed worker measurements](docs/app-candidate.md).
-  A benchmark window can interrupt the login service.
-- [Review the handoff and restart results](serve/controller.md#live-handoff)
-  or [reproduce an earlier release](docs/releases.md).
+`./deep-mountain plan` shows the fresh selection offline. To include
+other models, [choose them on the first start](serve/README.md#choose-models).
+The same worker can serve up to four IDs.
 
-## Moving from separate model repositories
+| Model | ID |
+|---|---|
+| Qwen4 Spellbreaker · default | `qwen4-35b-a3b-spellbreaker` |
+| Qwen4 | `qwen4-35b-a3b` |
+| Inkling 2 Mini | `inkling-2-mini` |
+| Inkling 2 Mini Spellbreaker | `inkling-2-mini-spellbreaker` |
 
-The recipes now live in this checkout. Keep your previous installation
-available for rollback and [transfer the machine settings](docs/releases.md#moving-from-separate-model-repositories)
-before running the installer.
+## Go further
+
+- [How the signed worker runs](serve/app-sandbox.md) covers the sandbox, credentials and trust boundaries.
+- [Automatic startup after login](serve/controller.md) requires a separately protected installation. The local command runs in the foreground and leaves network settings alone.
+- [Contributing](CONTRIBUTING.md) covers recipes, [benchmarking](bench/README.md) and [release checks](docs/releases.md).
+- [Measurements](docs/app-candidate.md) describe the tested worker and its limits. The new setup command still needs a full build and launch on a clean Mac.
 
 [Report a security issue privately](SECURITY.md) · [MIT license](LICENSE)

@@ -148,7 +148,7 @@ def probe(grant, pid, observer, *, timeout=2):
 def _verify(grant, plan, check, token, timeout):
     end, current, request = _requests(grant, check, timeout, token)
     models, first, context = plan["models"], plan["default"], plan["ctx"]
-    _require(type(models) is dict and len(models) == 4 and first in models
+    _require(type(models) is dict and first in models
              and all(service.ID.fullmatch(name) for name in models) and type(context) is int and context > 0)
     ids = set(models)
     current()
@@ -179,7 +179,7 @@ def _verify(grant, plan, check, token, timeout):
 
 
 def verify(grant, plan, check, token, *, timeout=READY_TIMEOUT):
-    """Require the four planned routes and the loaded default within one budget.
+    """Require exactly the planned routes and the loaded default within one budget.
 
     The caller supplies bounded local callbacks. check(grant, sock) verifies
     the live worker and reservation independently, returning None or raising.

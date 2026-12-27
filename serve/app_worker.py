@@ -137,7 +137,7 @@ def trial(listener, inspector, command, home, output, authorize, *, gate=None, t
                 fds += (gate,)
             child = subprocess.Popen(args, cwd=home, env={"HOME": str(home), "TMPDIR": str(home) + "/",
                                      "PATH": "/usr/bin:/bin"}, pass_fds=fds, stdin=subprocess.DEVNULL,
-                                     stdout=output, stderr=subprocess.STDOUT)
+                                     stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
 
             def verify():
                 _require(authorize() is None, "trial revoked")

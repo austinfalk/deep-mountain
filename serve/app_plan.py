@@ -1,4 +1,4 @@
-"""Render the local App Sandbox trial without reading a key or invoking a login launcher."""
+"""Render and verify the signed app without reading a key or invoking a login launcher."""
 import json
 import os
 from pathlib import Path
@@ -15,11 +15,8 @@ import service
 def plan(models=()):
     """Use only checked local recipes and the same command-line and setting rules as the service."""
     catalog = json.loads(service.SERVE_JSON.read_bytes())
-    registry = json.loads(service.REGISTRY.read_bytes())
     checker = service.recipe_check()
-    errors = service.check_serve(catalog, registry) + checker.check_registry(registry)
-    if errors or registry.get("schema") != checker.LOCAL or catalog["env"] != "per-model":
-        raise ValueError("expected the local catalog with per-model settings")
+    registry = app_assets.local_registry(catalog, checker)
     ids = app_assets.selected_ids(catalog, models)
     default = ids[0]
     specs = {i: catalog["models"][i] for i in ids}
@@ -48,15 +45,24 @@ def settings(app, config):
     return service.served_settings(config, {"served": assets(app) / "served"})
 
 
-def receipt(app, identity, team, reviewed, models=()):
-    """Bind code, resource seal and selected packs to a private record before a trial."""
+def receipt(app, identity, team, reviewed, models=(), *, home=None):
+    """Check a new app against the source packs before discarding the build workspace."""
+    inventory, files, links = app_assets.selection(home or Path.home(), reviewed, models)
+    config = plan(models)
+    if inventory["settings"] != {i: m["settings"] for i, m in config["models"].items()}:
+        raise ValueError("settings differ from the reviewed selection")
+    return inspect(app, identity, team, files, links, models)
+
+
+def inspect(app, identity, team, files, links, models):
+    """Reproduce the receipt using the app and catalog alone. No source weights are needed."""
     if (os.geteuid() == 0 or app.suffix != ".app" or app.resolve(strict=True) != app or
             not re.fullmatch("[A-F0-9]{40}", identity or "") or not re.fullmatch("[A-Z0-9]{10}", team or "")):
         raise ValueError("expected physical local app, signing identity and non-root caller")
     config = plan(models)
-    inventory, files, links = app_assets.selection(Path.home(), reviewed, models)
-    if inventory["settings"] != {i: m["settings"] for i, m in config["models"].items()}:
-        raise ValueError("settings differ from the reviewed selection")
+    catalog = json.loads(service.SERVE_JSON.read_bytes())["models"]
+    if app_assets.pack_digests(files, links) != {i: catalog[i]["app_sha256"] for i in config["models"]}:
+        raise ValueError("signed packs differ from the selected catalog")
     contents = app / "Contents"
     expected = {app: {"Contents"}, contents: {"Frameworks", "Info.plist", "MacOS", "Resources", "_CodeSignature"},
                 contents / "Frameworks": {*app_bundle.LIBS, "mlx.metallib"},

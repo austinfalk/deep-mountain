@@ -1,8 +1,7 @@
 # Contributing to Deep Mountain
 
-Run service and repository commands at the checkout root. Prepare weights,
-build the engine and run benchmarks inside the relevant directory under
-[recipes/](recipes/). Use a feature branch and open a pull request.
+Run service and repository commands at the checkout root. Run manual pack preparation
+and benchmarks in the appropriate directory under [recipes/](recipes/). Use a feature branch and open a pull request.
 
 ## Trace a model ID
 
@@ -11,14 +10,17 @@ Suppose a client asks for `qwen4-35b-a3b-spellbreaker`. Find the ID in
 [Qwen4 recipe](recipes/qwen4-35b-a3b/recipe.json) as regular Qwen4.
 Its `pack` points to a different directory of weights.
 
-Which pack runs depends on how you start the engine.
+The [setup command](serve/app_setup.py) starts with `app_default` and adds
+only the requested IDs. [Preparation](serve/prepare_models.py) groups them
+by recipe. Both Qwen4 variants use the same base download. Only the edited
+copy receives [Spellbreaker tensors](serve/spellbreaker.py). The resulting
+[pack digest](serve/app_assets.py) includes its data files and relative links.
 
-| Starting point | What selects the model |
-|---|---|
-| [Login installer](serve/service.py) | Always includes `default`. An explicit list replaces the saved extras. |
-| [Signed trial](serve/app_assets.py) | Requires `app_default` and a digest for each selected pack. Omitting the selection includes the full catalog. |
-| [After-login controller](serve/controller_health.py) | Requires all four model IDs and the app default loaded first. |
-| [Qwen4 benchmark control](recipes/qwen4-35b-a3b/bench/configs/control.json) | Uses the binary and regular Qwen4 pack in [bench/settings.json](recipes/qwen4-35b-a3b/bench/settings.json). |
+The [signed launch plan](serve/app_plan.py), inspection receipt and
+[controller readiness checks](serve/controller_health.py) must agree on
+the selected IDs, loaded default and context. The
+[Qwen4 benchmark control](recipes/qwen4-35b-a3b/bench/configs/control.json)
+uses the regular Qwen4 pack and its own executable.
 
 A control result for regular Qwen4 cannot establish Spellbreaker's speed
 or accuracy. Check the pack, executable and effective flags before you
@@ -77,13 +79,9 @@ The second prints the results directory. Once you have the required assets,
 [check the resolved steps and manifest](bench/README.md#before-a-window-the-manifest)
 for both the control and the candidate.
 
-**Schedule downtime before starting a benchmark window.** It can stop the
-login service. If cleanup retains the GPU lock, follow the
+**Stop the local worker before scheduling a benchmark window.**
+The two share an exclusive lock. If cleanup retains the GPU lock, follow the
 [recovery procedure](bench/README.md#a-window) before retrying.
-
-The [default-model comparison](docs/default-model.md) and the
-[Linux evaluation plan](docs/omarchy.md) are separate studies. Neither
-determines which model the service starts.
 
 ## Submit a change
 

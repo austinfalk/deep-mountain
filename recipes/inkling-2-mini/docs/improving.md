@@ -77,7 +77,7 @@ source manifests before changing the weight pins.
 The shared [release procedure](../../../docs/releases.md)
 covers recording recipe digests, qualifying the combined service,
 installing and verifying it. For an authorized pack replacement, follow the
-[downtime and rollback precautions](../README.md#build-the-inkling-pack)
+[pack replacement precautions](../README.md#build-the-inkling-pack)
 before running the converter.
 
 Inkling's [changelog](../CHANGELOG.md) ends with tags `r0` through `r5`

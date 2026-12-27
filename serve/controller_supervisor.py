@@ -163,7 +163,7 @@ class _Attempt:
             self.phase = Phase.PROBING
         elif code == b"A":
             # The trusted issuer sends A only after controller_session.login
-            # has completed its authenticated checks on the four-model plan.
+            # has completed its authenticated checks on the selected models.
             require(self.phase is Phase.PROBING and self.connected)
             self.phase = Phase.LOCAL
         elif code == b"W":

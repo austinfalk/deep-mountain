@@ -16,9 +16,9 @@ ROOT = candidate.service.ROOT
 
 
 class Candidate(unittest.TestCase):
-    def local_records(self):
+    def local_records(self, models=()):
         current = candidate.snapshot()
-        plan = candidate.app_plan.plan()
+        plan = candidate.app_plan.plan(models)
         build = {name: "b" * 64 for name in candidate.layout.BUILD_FILES}
         code = {"Contents/Info.plist": "c" * 64, "Contents/_CodeSignature/CodeResources": "d" * 64,
                 candidate.app_protected.MAIN: "f" * 64}
@@ -67,6 +67,30 @@ class Candidate(unittest.TestCase):
                 with patch.dict(obj, {key: "e" * 64}):
                     self.assertNotEqual(candidate.binding(current, build, receipt), digest.strip())
 
+    def test_binding_requires_the_exact_requested_selection(self):
+        default, extra = "qwen4-35b-a3b-spellbreaker", "inkling-2-mini"
+        for models in ((default,), (default, extra)):
+            current, build, receipt = self.local_records(models)
+            with self.subTest(models=models), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(candidate, "snapshot", return_value=current):
+                manifest, before, after = [Path(tmp) / n for n in ("candidate", "build", "app")]
+                manifest.write_text(candidate.render(current))
+                before.write_text(json.dumps(build))
+                after.write_text(json.dumps(receipt))
+                args = (str(manifest), "--bind", str(before), str(after))
+                flags = [arg for name in models for arg in ("--model", name)]
+                expected = hashlib.sha256(candidate.render([current, build, receipt]).encode()).hexdigest()
+                self.assertEqual(self.run_cli(*args, *flags), (0, expected + "\n", ""))
+                self.assertEqual(self.run_cli(*args)[:2], (1, ""))
+                for wrong in ((default,), (default, extra), (default, "qwen4-35b-a3b"), (extra,), (default, default)):
+                    if wrong != models:
+                        with self.assertRaises(ValueError):
+                            candidate.binding(current, build, receipt, wrong)
+                for name in models:
+                    with patch.dict(receipt["sha256"], {"models/" + name + "/config.json": "0" * 64}):
+                        with self.assertRaises(ValueError):
+                            candidate.binding(current, build, receipt, models)
+
     def test_proposed_pack_digests_use_the_reviewed_inventory_and_hide_private_paths(self):
         current, _, receipt = self.local_records()
         inventory = dict(models=list(current["models"]), links=receipt["links"])
@@ -109,9 +133,9 @@ class Candidate(unittest.TestCase):
                 candidate.check_clients(login, catalog)
 
     def test_measurements_name_the_reviewed_inputs(self):
-        digest = hashlib.sha256((ROOT / "docs/app-candidate.json").read_bytes()).hexdigest()
+        digest = hashlib.sha256((ROOT / "docs/app-candidate-2026-12-26.json").read_bytes()).hexdigest()
         report = (ROOT / "docs/app-candidate.md").read_text()
-        self.assertIn("](app-candidate.json)", report)
+        self.assertIn("](app-candidate-2026-12-26.json)", report)
         self.assertEqual(report.count(f"`{digest}`"), 1,
                          "Review the measurements before linking them to changed candidate inputs")
 

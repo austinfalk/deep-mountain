@@ -19,12 +19,13 @@ import service
 
 
 SOURCES = (
-    "bench/build.sh", "bench/lib.sh", "schema/recipe.v1.json", "scripts/check-app-candidate.py",
+    "deep-mountain", "bench/build.sh", "bench/lib.sh", "schema/recipe.v1.json", "scripts/check-app-candidate.py",
     "scripts/check-recipe.py",
     "serve/app_assets.py", "serve/app_background.py", "serve/app_build.py", "serve/app_bundle.py", "serve/app_identity.c",
     "serve/app_lease.py", "serve/app_plan.py", "serve/app_protected.py", "serve/app_reservation.py",
     "serve/app_trial.py", "serve/app_worker.py", "serve/asset_copy.py", "serve/layout.py",
-    "serve/ownership.py", "serve/service.py",
+    "serve/app_setup.py", "serve/install.sh", "serve/model_source.py", "serve/prepare_models.py", "serve/spellbreaker.py",
+    "serve/spellbreaker.c", "serve/ownership.py", "serve/service.py",
 )
 
 
@@ -67,14 +68,14 @@ def check_clients(plan, catalog):
 
 
 def snapshot():
-    """Use the trial's full catalog. plan checks every recipe, manifest and base engine pin."""
+    """Check every available recipe and pack pin independently of a local selection."""
     plan = app_plan.plan()
     serve = service.SERVE_JSON.read_bytes()
     registry = service.REGISTRY.read_bytes()
     catalog = json.loads(serve)["models"]
     pins = json.loads(registry)["recipes"]
-    if len(catalog) != 4 or {m["recipe"] for m in catalog.values()} != pins.keys():
-        raise ValueError("expected the four-route candidate")
+    if {m["recipe"] for m in catalog.values()} != pins.keys():
+        raise ValueError("catalog differs from the registered recipes")
     # Use the worker's numeric and bare-flag allowlist. No file or key is opened.
     service.file_spec(plan, Path("/Assets"), Path("/dev/fd/3"), os.getuid(), 19876, None)
     check_clients(plan, catalog)
@@ -136,18 +137,20 @@ def reviewed_digests(manifest):
     return app_assets.pack_digests(files, inventory["links"])
 
 
-def binding(candidate, build, receipt):
+def binding(candidate, build, receipt, models=()):
     """Correlate operator-reviewed records. Only a fresh inspection can establish what was signed."""
     if (not isinstance(build, dict) or set(build) != set(layout.BUILD_FILES) or
             any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in build.values())):
         raise ValueError("invalid build inventory")
-    plan = app_plan.plan()
+    plan = app_plan.plan(models)
     if (set(receipt) != {"schema", "inputs", "plan", "code", "sha256", "links"} or
             render(receipt["plan"]) != render(plan) or list(receipt["plan"]["models"]) != list(plan["models"])):
         raise ValueError("unexpected launch plan")
     app_protected.inventory(receipt)
     pins = app_assets.pack_digests(receipt["sha256"], receipt["links"])
-    if pins != {k: v["app_sha256"] for k, v in candidate["models"].items()}:
+    expected = {name: row["app_sha256"] for name, row in candidate["models"].items()
+                if not models or name in plan["models"]}
+    if pins != expected:
         raise ValueError("unexpected signed assets")
     for name in ("LICENSE", "LICENSE-APACHE-2.0", "NOTICE", "lib/mlx.metallib"):
         if receipt["code"]["Contents/Resources/" + Path(name).name] != build[name]:
@@ -166,7 +169,11 @@ def main(argv=None):
     mode.add_argument("manifest", type=Path, nargs="?", help="candidate JSON to verify")
     cli.add_argument("--bind", nargs=2, type=Path, metavar=("BUILD", "RECEIPT"),
                      help="print a private digest binding the full local build and inspection records")
+    cli.add_argument("--model", action="append", metavar="ID",
+                     help="repeat for every signed model including the default (with --bind, default full catalog)")
     args = cli.parse_args(argv)
+    if args.model and not args.bind:
+        cli.error("--model requires --bind")
     if not args.manifest and args.bind:
         cli.error("--bind requires an existing candidate manifest")
     try:
@@ -183,7 +190,8 @@ def main(argv=None):
         raw = args.manifest.read_bytes()
         if raw == expected.encode():
             if args.bind:
-                print(binding(current, *(read_private(path) for path in args.bind)))
+                build, receipt = map(read_private, args.bind)
+                print(binding(current, build, receipt, args.model or ()))
             return 0
         old = json.loads(raw)
         fields = [k for k in current if not isinstance(old, dict) or k not in old or render(current[k]) != render(old[k])]

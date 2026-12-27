@@ -1,0 +1,8 @@
+#!/bin/sh
+# Use the checkout's modules, independent of the caller's Python environment.
+set -eu
+if [ "$(/usr/bin/id -u)" = 0 ]; then
+    echo "Run Deep Mountain as your normal user, without sudo." >&2
+    exit 1
+fi
+exec python3 -IB "$(dirname "$0")/serve/app_setup.py" "$@"

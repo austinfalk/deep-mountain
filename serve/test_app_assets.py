@@ -18,6 +18,52 @@ import layout
 import service
 
 
+class PackInputs(unittest.TestCase):
+    def test_stage_only_the_app_default_without_a_login_install(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve()
+        root = home / ".mlx-serve"
+        catalog = json.loads(service.SERVE_JSON.read_bytes())
+        model = catalog["app_default"]
+        spec = catalog["models"][model]
+        name = spec["recipe"]
+        pin = json.loads(service.REGISTRY.read_bytes())["recipes"][name]
+        _, manifests = layout.recipe_inputs(None, name, pin)
+        pack = Path("models") / spec["pack"]
+        (root / pack).mkdir(parents=True)
+        files = {}
+        for filename in manifests["pack"]:
+            (root / pack / filename).write_bytes(b"fixture")
+            files[str(pack / filename)] = hashlib.sha256(b"fixture").hexdigest()
+        links = {f"served/{model}": f"../{pack}"}
+        spec["app_sha256"] = app_assets.pack_digests(files, links)[model]
+        (home / "catalog.json").write_text(json.dumps(catalog))
+        with patch.object(service, "SERVE_JSON", home / "catalog.json"):
+            with self.assertRaises(FileNotFoundError):
+                layout.inventory(home, [model])
+            review = app_assets.pack_manifest(home, [model])
+            self.assertEqual(review["settings"], {model: {}})
+            self.assertEqual(review["recipe_pins"], {name: pin})
+            with self.assertRaises(ValueError):
+                app_assets.selection(home, review, ())
+            changed = {**files, str(pack / "config.json"): hashlib.sha256(b"changed").hexdigest()}
+            with self.assertRaisesRegex(ValueError, "pack digest"):
+                app_assets.selection(home, {**review, "sha256": changed}, [model])
+            dest = home / "Assets"
+            try:
+                clone = app_assets._clonefile if sys.platform == "darwin" else shutil.copyfile
+                with patch.object(app_assets, "_clonefile", clone):
+                    self.assertEqual(app_assets.stage(home, review, [model], dest), (files, links))
+                self.assertEqual((dest / "served" / model / "config.json").read_bytes(), b"fixture")
+            finally:
+                for folder, _, _ in os.walk(dest):
+                    os.chmod(folder, 0o700)
+            (root / pack / "config.json").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "pack digest"):
+                app_assets.pack_manifest(home, [model])
+
+
 class Assets(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

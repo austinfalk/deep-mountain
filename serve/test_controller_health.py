@@ -188,6 +188,22 @@ class Admission(unittest.TestCase):
         self.token.assert_not_called()
 
     @patch.object(health.time, "sleep", return_value=None)
+    def test_readiness_requires_exactly_the_selected_routes(self, _):
+        for names in (("four",), ("four", "two")):
+            plan = dict(PLAN, models={name: {} for name in names})
+
+            def selected(req, status, body):
+                if req[2]:
+                    body["data"] = [row for row in body["data"] if row["id"] in names]
+                return status, body
+
+            with self.subTest(names=names), endpoint(selected) as (grant, seen):
+                self.assertIsNone(health.verify(grant, plan, self.check, self.token))
+                self.assertEqual([req[1] for _, req in seen if req[2]], ["bearer", "alternate"])
+            with endpoint() as (grant, _):
+                self.refused(grant, plan)
+
+    @patch.object(health.time, "sleep", return_value=None)
     def test_each_catalog_must_match(self, _):
         for header in ("bearer", "alternate"):
             for change in (lambda rows: rows.pop(), lambda rows: rows.reverse(),
@@ -311,7 +327,7 @@ class Admission(unittest.TestCase):
                 self.refused(grant)
             for timeout in (True, -1, 0, float("inf"), float("nan")):
                 self.refused(approved, timeout=timeout)
-            for plan in ({}, dict(PLAN, default="absent"), dict(PLAN, models={"four": {}}), dict(PLAN, ctx=True)):
+            for plan in ({}, dict(PLAN, default="absent"), dict(PLAN, models={}), dict(PLAN, ctx=True)):
                 self.refused(approved, plan)
             connect.assert_not_called()
             self.token.assert_not_called()
