@@ -362,7 +362,10 @@ class Flow(unittest.TestCase):
             key.write_bytes(b"fixture-value\n")
             key.chmod(0o600)
             info = key.stat()
-            source = session.LoginKey((info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, 0o600))
+            if sys.platform != "darwin":
+                self.stack.enter_context(patch.object(session.controller_volume, "volume_uuid", return_value="a" * 32))
+            volume = session.controller_volume.volume_uuid(key, info)
+            source = session.LoginKey((volume, info.st_ino, info.st_mtime_ns, info.st_size, 0o600))
             with patch.object(app_reservation, "PORT", service.PORT), \
                     patch.object(service, "PORT", self.port):
                 self._exercise_pair(fail_health=False, source=source)

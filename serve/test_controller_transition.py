@@ -83,7 +83,7 @@ class Site:
         if any((self.jobs / role).read_text() != mode for role in roles):
             raise transition.Refused
         key = self.key.stat()
-        meta = (*stamp(self.key), key.st_mtime_ns, key.st_size, key.st_mode & 0o777)
+        meta = ("c" * 32, key.st_ino, key.st_mtime_ns, key.st_size, key.st_mode & 0o777)
         return transition.State(stamp(self.admin), stamp(self.window) if self.window.exists() else (),
                                 meta, self.inputs, mode, roles, self.route.read_text())
 
@@ -427,7 +427,7 @@ class Transfer(unittest.TestCase):
         original = Site(self).baseline.original
         for invalid in (dict(window=None), dict(admin=(True, 1)), dict(window=original.admin),
                         dict(roles=set(transition.LOGIN)), dict(mode=None), dict(route=None),
-                        dict(key=(*original.key[:-1], 0o644)), dict(inputs="")):
+                        dict(key=(1, *original.key[1:])), dict(key=(*original.key[:-1], 0o644)), dict(inputs="")):
             with self.assertRaises(transition.Refused):
                 replace(original, **invalid)
         for invalid in (replace(original, window=()), replace(original, roles=transition.SIGNED),

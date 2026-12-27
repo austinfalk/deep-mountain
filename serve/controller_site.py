@@ -32,6 +32,7 @@ import controller_peer
 from controller_protocol import _read, require
 import controller_startup as startup
 import controller_supervisor
+import controller_volume
 import ownership
 import service
 
@@ -183,7 +184,8 @@ class AppMetadata:
         st = self.app.lstat()
         require(self.app.resolve(strict=True) == self.app
                 and (st.st_uid, st.st_gid, st.st_mode) == (0, self.uid, stat.S_IFDIR | 0o550))
-        return [self.seal, st.st_dev, st.st_ino, *app_protected.root_attributes(self.app, st)]
+        return [self.seal, controller_volume.volume_uuid(self.app, st), st.st_ino,
+                *app_protected.root_attributes(self.app, st)]
 
     def check_files(self):
         asset_copy._no_acl([self.app, self.pin] + ([self.guard] if self.guard else []))

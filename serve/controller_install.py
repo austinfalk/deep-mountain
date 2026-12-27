@@ -24,6 +24,7 @@ from controller_protocol import require
 from controller_session import LoginKey
 import controller_site as site
 from controller_stage import copy_bundle, mkdir, put
+import controller_volume
 import ownership
 import service
 
@@ -130,7 +131,7 @@ def key_metadata():
             out.flush()
             os.fsync(out.fileno())
     st = path.lstat()
-    meta = [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, 0o600]
+    meta = [controller_volume.volume_uuid(path, st), st.st_ino, st.st_mtime_ns, st.st_size, 0o600]
     require(st.st_size == 65 and re.fullmatch("[0-9a-f]{64}", LoginKey(meta).read()))
     return meta
 
