@@ -41,6 +41,7 @@ LIB = ROOT / "identity.dylib"
 BASE = app_reservation.GATE.parent
 CONTROL = BASE.with_name(ownership.DIRECTORY)
 SERVICE = "_deepmountain"
+HIDDEN_ATTRIBUTE = "dsAttrTypeNative:IsHidden"
 HOME = BASE.with_name("deep-mountain-service")
 CONTAINER = HOME / "Library/Containers" / app_bundle.APP_ID
 ROLES = ("supervisor", "holder", "issuer")
@@ -117,7 +118,7 @@ def account(uid):
 
 def groups(uid, expected=None):
     """Require the private primary group and independently check every membership."""
-    for attribute, value in (("Password", "*"), ("IsHidden", "1")):
+    for attribute, value in (("Password", "*"), (HIDDEN_ATTRIBUTE, "1")):
         require(text("/usr/bin/dscl", ".", "-read", "/Users/" + SERVICE, attribute)
                 == attribute + ": " + value)
     group = grp.getgrnam(SERVICE)
