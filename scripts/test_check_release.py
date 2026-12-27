@@ -9,6 +9,7 @@ to release, so main may be ahead of it. Nothing here reads ~/.deep-mountain or t
 import copy, importlib.util, io, json, subprocess, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("check_release", HERE / "check-release.py")
@@ -99,6 +100,22 @@ class Offline(unittest.TestCase):
 
     def test_a_whole_manifest_passes(self):
         self.assertEqual(self.fails(), [])
+
+    def test_signed_cut_checks_the_controller_but_history_can_diverge(self):
+        name = "v26.12.13"
+        signed = dict(schema="deep-mountain/signed-release/v1", name=name, date="2026-12-13",
+                      controller_sha256=crel.sha256_of(crel.ROOT / "docs/controller.json"),
+                      qualification=manifest()["qualification"])
+        self.write(signed)
+        self.assertEqual(crel.check_cut(name, self.dir), [])
+        with patch.object(crel.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "check")):
+            self.assertTrue(crel.check_cut(name, self.dir))
+        self.write(dict(signed, controller_sha256=H64))
+        self.assertEqual(crel.check(self.dir), [])
+        self.assertTrue(crel.check_cut(name, self.dir))
+        with patch.object(crel, "RELEASES", self.dir), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(crel.main(["--installed", str(self.dir / "missing")]), 1)
+        self.assertIn("signed", output.getvalue())
 
     def test_the_schema_and_the_blocks_it_needs(self):
         self.assertFails(lambda r: r.update(schema="deep-mountain/release/v2"), "schema must be")
@@ -480,6 +497,11 @@ class Installed(unittest.TestCase):
     def test_the_cli_takes_the_record_to_compare(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        # Exercise the login-record CLI against its own release format.
+        releases = patch.object(crel, "RELEASES", Path(tmp.name))
+        releases.start()
+        self.addCleanup(releases.stop)
+        (Path(tmp.name) / f"{NAME}.json").write_text(json.dumps(manifest()))
         f = Path(tmp.name) / "launch.json"
         f.write_text(json.dumps(record(tracked())))
         out = io.StringIO()

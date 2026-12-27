@@ -67,6 +67,17 @@ def patches(rel, parent):
     return bundle
 
 
+def signed_patches(app):
+    """The app checker verifies that all recipes share one engine."""
+    model = app["models"][app["default"]]["recipe"]
+    recipe, _ = release.CR.local_inputs(model, app["recipes"][model])
+    ordered = [*recipe["engine"]["patches"], app["engine"]["additional_patch"]]
+    bundle = [(p["path"], (release.ROOT / p["path"]).read_bytes()) for p in ordered]
+    if hashlib.sha256(b"".join(data for _, data in bundle)).hexdigest() != app["engine"]["patches_sha256"]:
+        raise ValueError("signed app patch digest differs")
+    return bundle
+
+
 def replay(engine, commit, bundle):
     """Read the engine's object store but write the index and any new objects under a temporary directory."""
     if not re.fullmatch("[0-9a-f]{40}", commit):
@@ -97,10 +108,15 @@ def main(argv=None):
     if rel is None or release.check():
         parser.error("check the local release manifests with check-release.py first")
     try:
-        bundle = patches(rel, args.recipes)
-        for commit in dict.fromkeys([rel["engine"]["commit"]] + ([args.onto] if args.onto is not None else [])):
+        if rel["schema"] == release.SIGNED:
+            inputs = release.signed_app(rel)
+            bundle = signed_patches(inputs)
+        else:
+            inputs = rel
+            bundle = patches(rel, args.recipes)
+        for commit in dict.fromkeys([inputs["engine"]["commit"]] + ([args.onto] if args.onto is not None else [])):
             replay(args.engine, commit, bundle)
-            print(f"ok    {rel['name']}: {len(rel['recipes'])} pinned recipes, {len(bundle)} patches apply at {commit}")
+            print(f"ok    {rel['name']}: {len(inputs['recipes'])} pinned recipes, {len(bundle)} patches apply at {commit}")
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"FAIL  {e}")
         return 1

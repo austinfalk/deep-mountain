@@ -1,23 +1,9 @@
 #!/usr/bin/env python3
-"""Check the release manifests in releases/: each one's own shape on every commit, and the one being cut against the
-tree it records. A manifest is a frozen snapshot, which is why it restates serve.json and recipes.json instead of
-pointing at them.
+"""Check release records offline. Only --cut requires the checkout to match the newest release.
 
-  python3 scripts/check-release.py                       every releases/*.json, offline
-  python3 scripts/check-release.py --cut NAME            releases/NAME.json against this checkout's serve.json and
-                                                         recipes.json, which is the check at release time
-  python3 scripts/check-release.py --installed [FILE]    the newest release against the installed launch record
-                                                         (default: ~/.deep-mountain/serve/launch.json)
-
-The offline run is what check.sh and CI run; it reads nothing outside the repo. It checks each manifest on its own
-and refuses a recipes.json that reads HEAD, and it holds no manifest to serve.json: main may be ahead of the newest
-release, because the user decides when to release, after the change is qualified. Whether main is the newest release
-or past it comes back as an info line, which never fails the run. The strictness is at the two moments it means
-something. --cut NAME holds releases/NAME.json to this checkout's serve.json and recipes.json while a release is
-cut. --installed answers whether a release reproduces what this machine serves, as ok/FAIL lines, and exits with the
-number of failures. The patterns a release shares with the service (the build, the packs, the env modes, the flags
-serve/ owns) are imported from serve/service.py, so the two cannot drift. Exits 1 with a FAIL line for each problem.
-Standard library only.
+Signed source releases pin the controller manifest, which pins the app and its inputs.
+Historical login releases record a launch plan and a binary hash. Only that format
+can be compared with a login service's launch.json using --installed.
 """
 import argparse, datetime, hashlib, importlib.util, json, re, subprocess, sys
 from pathlib import Path
@@ -39,6 +25,8 @@ CR = module(ROOT / "scripts" / "check-recipe.py", "check_recipe")
 
 SCHEMA = "deep-mountain/release/v1"
 BLOCKS = ("schema", "name", "date", "serve", "launch", "engine", "recipes", "qualification")
+SIGNED = "deep-mountain/signed-release/v1"
+SIGNED_BLOCKS = ("schema", "name", "date", "controller_sha256", "qualification")
 DIMENSIONS = ("speed", "numerics", "gates", "soak", "sandbox")
 # What a qualified dimension can say. `fail` is not among them: a release records no failing dimension.
 VERDICTS = ("pass", "gain", "neutral", "trade")
@@ -247,10 +235,12 @@ def check_one(rel, stem, dirpath):
     the file, so nothing here repeats it."""
     if not isinstance(rel, dict):
         return ["a release manifest is a JSON object"]
-    errs = ([f"unknown field {k}" for k in sorted(set(rel) - set(BLOCKS))]
-            + [f"lacks {k}" for k in BLOCKS if k not in rel])
-    if rel.get("schema") != SCHEMA:
-        errs.append(f"schema must be {SCHEMA}")
+    signed = rel.get("schema") == SIGNED
+    blocks = SIGNED_BLOCKS if signed else BLOCKS
+    errs = ([f"unknown field {k}" for k in sorted(set(rel) - set(blocks))]
+            + [f"lacks {k}" for k in blocks if k not in rel])
+    if rel.get("schema") not in (SCHEMA, SIGNED):
+        errs.append(f"schema must be {SCHEMA} or {SIGNED}")
     key = version(rel.get("name"))
     if key is None:
         errs.append(f"name {rel.get('name')!r} is no release name: vYY.MM.DD of the release date, with .N from 1 "
@@ -262,10 +252,13 @@ def check_one(rel, stem, dirpath):
     notes = Path(dirpath) / f"{stem}.md"
     if not notes.is_file() or not notes.read_bytes().strip():
         errs.append(f"releases/{stem}.md holds the notes this release publishes, and is missing or empty")
-    errs += check_serve(rel.get("serve"), rel.get("recipes"))
-    errs += check_launch(rel.get("launch"), rel.get("serve"))
-    errs += check_engine(rel.get("engine"))
-    errs += check_recipes(rel.get("recipes"))
+    if signed:
+        errs += hexes("controller_sha256", rel.get("controller_sha256"), 64, "sha256")
+    else:
+        errs += check_serve(rel.get("serve"), rel.get("recipes"))
+        errs += check_launch(rel.get("launch"), rel.get("serve"))
+        errs += check_engine(rel.get("engine"))
+        errs += check_recipes(rel.get("recipes"))
     errs += check_qualification(rel.get("qualification"))
     for s in CR.strings(rel):
         if CR.PERSONAL.search(s):
@@ -293,10 +286,35 @@ def check_pins(registry):
 
 
 # --- a release against the tree it records -----------------------------------------------------------------------
+def signed_app(rel):
+    """Check the entire signed source chain before using its app inputs."""
+    def pinned(path, digest):
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError(f"redirected release input {path.name}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"{path.name} differs from the signed release")
+        return data
+
+    controller = ROOT / "docs/controller.json"
+    checker = "scripts/check-controller.py"
+    try:
+        pins = json.loads(pinned(controller, rel.get("controller_sha256")))
+        pinned(ROOT / checker, pins["sources_sha256"][checker])
+        subprocess.run([sys.executable, "-IB", ROOT / checker, controller], check=True, capture_output=True)
+        return json.loads(pinned(ROOT / "docs/app-candidate.json", pins["app_candidate_sha256"]))
+    except (KeyError, TypeError, RuntimeError, subprocess.CalledProcessError) as exc:
+        raise ValueError("controller or signed app inputs differ from their manifests") from exc
+
+
 def check_tree(rel, serve, registry):
-    """Messages for one release manifest against serve.json and recipes.json. A release records the tree it was cut
-    from, so this is the rule at cut time (--cut) and not on every commit: between releases main may be ahead of
-    the newest manifest, and the offline run reports these as one info line instead."""
+    """Report differences between a release and its source inputs. Only --cut makes drift fatal."""
+    if rel.get("schema") == SIGNED:
+        try:
+            signed_app(rel)
+        except (OSError, ValueError) as exc:
+            return [str(exc)]
+        return []
     errs, s = [], rel.get("serve")
     serve = serve if isinstance(serve, dict) else {}
     pins = (registry if isinstance(registry, dict) else {}).get("recipes")
@@ -409,15 +427,15 @@ def ahead_line(rel, serve=None, registry=None):
         return f"info serve.json or recipes.json cannot be read ({type(e).__name__}), so main was not compared"
     drift = check_tree(rel, serve, registry)
     if not drift:
+        if rel.get("schema") == SIGNED:
+            return f"info main is releases/{rel['name']}.json: the signed server inputs match"
         return f"info main is releases/{rel['name']}.json: serve.json and recipes.json are what it records"
     return (f"info main differs from releases/{rel['name']}.json in {len(drift)} place(s), which python3 "
             f"scripts/check-release.py --cut {rel['name']} names")
 
 
 def check_cut(name, dirpath=RELEASES, serve=None, registry=None):
-    """FAIL lines for cutting releases/NAME.json: everything the offline run checks, and that manifest against
-    serve.json and recipes.json (this checkout's unless given). The release being cut is the newest manifest: a
-    release records the tree it is cut from, so this is where that strictness is, rather than on every commit."""
+    """Check every record, then require the newest one to match its source inputs."""
     fails = check(dirpath, registry)
     try:
         serve, registry = tree_now(serve, registry)
@@ -437,7 +455,7 @@ def check_cut(name, dirpath=RELEASES, serve=None, registry=None):
                         "cut is the newest one, because it is what records the tree as it is"]
     drift = [f"FAIL {name}.json: {m}" for m in check_tree(last, serve, registry)]
     if drift:
-        drift.append(f"FAIL {name}.json: serve.json or recipes.json moved past releases/{name}.json: amend that "
+        drift.append(f"FAIL {name}.json: the checkout moved past releases/{name}.json: amend that "
                      "manifest while its release is unpublished, or add the next one (docs/releases.md)")
     return fails + drift
 
@@ -572,18 +590,16 @@ def engine_lines(rel, read, cache):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--cut", metavar="NAME", help="also hold releases/NAME.json to this checkout's serve.json and "
-                                                   "recipes.json, which is the check at release time")
+    mode.add_argument("--cut", metavar="NAME", help="require the newest release to match the checkout")
     mode.add_argument("--installed", nargs="?", metavar="FILE", const=str(SVC.paths(Path.home())["launch"]),
-                      help="compare the newest release with a rendered launch.json (default: the installed one)")
+                      help="compare a login-service release with its launch.json")
     a = p.parse_args(argv)
     if a.cut is not None:
         fails = check_cut(a.cut)
         for f in fails:
             print(f)
         if not fails:
-            print(f"ok   {a.cut}: every manifest checks out, and releases/{a.cut}.json records serve.json and "
-                  "recipes.json as this checkout holds them")
+            print(f"ok   {a.cut}: every manifest checks out and the release inputs match this checkout")
         return 1 if fails else 0
     if a.installed is None:
         last = newest(RELEASES)
@@ -599,6 +615,10 @@ def main(argv=None):
     rel = newest(RELEASES)
     if rel is None:
         print(f"FAIL  {RELEASES}: no release manifest to compare")
+        return 1
+    if rel.get("schema") == SIGNED:
+        print("FAIL  A login record cannot verify a signed source release. "
+              "Use --cut for source verification and ./deep-mountain status for automatic startup.")
         return 1
     try:
         record = json.loads(Path(a.installed).read_text(encoding="utf-8"))
