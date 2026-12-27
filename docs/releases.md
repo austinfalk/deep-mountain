@@ -1,134 +1,63 @@
-# Releases
+# Release checks
 
-Each [login-service release](../releases/) has a tag, a JSON manifest
-and Markdown notes. Main can advance between releases. Use the tag and
-matching layout when reproducing one. Signed source candidates have
-their own inputs and trial results below.
+The signed server is built locally from source. The [app manifest](app-candidate.json)
+pins the catalog, recipes, engine, seven patches, entitlements, build
+and preparation code. The [controller manifest](controller.json) pins
+the startup code and the app manifest. Both describe the full set of
+available models. Each local build binds only its selected packs.
 
-## Checking the signed candidate
+## Check the checkout
 
-The [trial results](app-candidate.md) record which account ran each
-test, the measured limits and the digest of the reviewed inputs.
-This is a source candidate for local evaluation. It has no production
-deployment manifest or distributed app.
-
-The [App Sandbox trial](../serve/app-sandbox.md) adds one service patch
-after the six shared recipe patches. The [candidate inputs](app-candidate.json)
-record the ordered digest of all seven, the unified recipe pins, catalog,
-default, per-model settings, flags and expected entitlement. They also
-pin the build scripts, packaging and worker control code, including
-the native listener inspector. The checker renders client settings in
-memory with a placeholder address. It verifies Pi and OpenCode route
-order, auxiliary agent choices, endpoint and key references, plus the
-OpenAI-compatible model and base URL. It installs no client files.
-Check these inputs at the reviewed revision before building.
+From the root of a trusted revision, run
 
 ```sh
+python3 scripts/check-recipe.py --registry
 python3 scripts/check-app-candidate.py docs/app-candidate.json
+python3 scripts/check-controller.py docs/controller.json
 ```
 
-For a new candidate, use `--print` to write a separate proposed JSON file.
-Review the differences before updating the recorded inputs. Preserve
-earlier measurements with their original digest. Repeat affected checks
-before associating measurements with new inputs. Retain the
-build inventory, signed receipt and [local binding](../serve/app-sandbox.md#sign-and-verify)
-privately. The source check confirms the expected pack digests. Assembly
-and inspection compare the reviewed inventory to those digests. Neither
-the source check nor a digest of the local records can inspect a live
-worker or establish the origin of a repacked variant.
+The source checks run offline. They cannot verify a local signature,
+download availability, model quality or an installed service. To verify a
+local build, use [the setup command](../serve/README.md) and check a
+response from the intended model. For unattended service, verify the
+[protected installation](../serve/controller.md#installation-contract)
+and test the restart behavior separately.
 
-The existing release manifests cover the login service. The signed worker
-has a different executable, permissions and startup procedure. Keep its
-evidence separate and qualify it under its intended account and launcher
-before promoting it.
+When changing pinned source, use the corresponding checker's `--print`
+to produce a proposal in a separate file. Review the app inputs first.
+After accepting the new app manifest, set `APP` in
+[the controller checker](../scripts/check-controller.py) to its SHA-256
+and review the regenerated controller manifest. Preserve the exact
+inputs behind [published measurements](app-candidate.md).
 
-## Installing a release
+## Pack verification
 
-Use this procedure only for a login-service tag with a matching JSON
-manifest in `releases/`. The App Sandbox source candidate contains
-`recipes/` too. Its `install.sh` still installs the login service and
-uses the original launcher. For a signed trial follow the
-[App Sandbox guide](../serve/app-sandbox.md) instead.
+On 26 December 2026, the [Spellbreaker builder](../serve/spellbreaker.py)
+applied the [pinned edits](../serve/spellbreaker.c) to independent APFS
+clones of both regular packs. It read the public tensors by byte range
+and verified their SHA-256 digests. The [pack verifier](../serve/app_assets.py)
+then hashed the finished files and links. Both results matched the
+corresponding `app_sha256` in [the catalog](../serve/serve.json).
 
-For a custom selection use the [machine guide](../serve/README.md#choose-models)
-and `verify.sh`. The following procedure reproduces every route in a
-release that includes its recipes. The strict `--installed` check reports
-omitted routes as differences.
+| Pack | Edited tensors | BF16 input bytes | Verified files |
+|---|---:|---:|---:|
+| Qwen4 Spellbreaker | 100 | 2,055,208,960 | 25 |
+| Inkling 2 Mini Spellbreaker | 96 | 905,969,664 | 15 including the drafter |
 
-1. Check out the chosen Deep Mountain tag in a dedicated checkout. Confirm
-   it contains the `recipes/` directory. Keep the serving Mac's reviewed
-   `config.env` at the checkout root, outside version control.
-2. [Prepare every configured pack and the build](../serve/README.md#prepare-the-packs).
-   Use the recipe directories in that same checkout. Keep the previous
-   build, weights, settings and checkout available for rollback.
-3. Follow the installation and host checks at the tagged revision.
-   From the root, use `sh serve/install.sh --all` for a full deployment.
-   Run `sh serve/verify.sh --inference` as the serving user, then complete
-   the [administrator checklist](../serve/README.md#administrator-checklist).
-4. From the tagged Deep Mountain directory run
-   `python3 scripts/check-release.py --installed`. Inspect every skipped
-   comparison. Refresh [client settings](../serve/clients.md) and test
-   the default and other configured routes.
-
-For rollback, restore the previous tag, matching recipes, build, packs and
-machine settings. Repeat installation, verification and client checks.
-
-### Earlier releases with separate model repositories
-
-The [v26.12.12](../releases/v26.12.12.json) and
-[v26.12.20](../releases/v26.12.20.json) manifests record external Git
-commits. Preserve these pins and the tagged instructions. Use a dedicated
-model checkout with its `deep-mountain/` submodule initialized. Fetch the
-Deep Mountain tags and check out the selected tag inside the submodule.
-Keep `config.env` in the old model checkout. A later `git submodule update`
-can restore that checkout's original pin.
-
-Review the tools at the tag before running them. Older installers can
-ignore options and install the entire catalog. The tagged installer
-can fetch recipe commits into a local cache, and the tagged verifier
-may require administrator access. Retain the old repositories and caches
-if you need to reproduce those versions.
-
-## What a release does not pin
-
-The manifest freezes the service configuration, recipe identities and launch
-digests, engine commit, ordered patch digest, executable hash, flags and
-qualification evidence references. The release tag fixes the installer,
-sandbox, health check and LaunchAgent templates.
-
-- **Variant construction.** Each recipe describes one pack. Additional
-  packs using that recipe may require separate preparation. A recorded
-  route alone cannot reproduce those weights.
-- **Installed weight contents.** Pack stamps use paths, sizes and times.
-  Use the recipe's manifests for content verification.
-- **The whole build environment.** The executable hash excludes adjacent
-  libraries, Metal assets and the toolchain. Preserve the qualified build.
-- **Availability.** Preserve the upstream engine and model sources. Earlier
-  releases also need their external recipe commits. Evidence references
-  point to local measurements. Keep the original records.
-- **Machine caches.** For an [isolated cache trial](../serve/cache-trial.md),
-  qualify the shader cache and completion files together at the exact
-  executable and model paths under test. After an upgrade, rollback or
-  cache loss, start a fresh pair. Keep these disposable files out of
-  release manifests. Restoring completion files alone can skip warm-up.
+Byte counts come from the tensor shapes in the pinned shards. These
+checks used existing base files. A clean download, Inkling conversion,
+app signing and first launch together still need a fresh Mac run.
 
 ## Checking an upstream change before building
-
-From the Deep Mountain root, with a local engine checkout, run
 
 ```sh
 python3 scripts/check-upstream.py ENGINE_DIR --onto FULL_COMMIT
 ```
 
-The script checks the newest release against the matching local recipes
-and [shared patches](../patches/). If that manifest uses historical Git pins,
-`--recipes DIR` selects the parent of the old model checkouts. It always
-checks the newest manifest. To check another release, use a checkout
-where that manifest is newest. The script checks engine and launch digests, hashes patches
-individually and in concatenated order, then replays them in a temporary
-index at the pin and proposed commit.
-Omit `--onto` for the pin alone. Inspect the first failing patch before
-porting. A successful replay still needs a build and qualification.
+The script uses the newest [release manifest](../releases/) and a local
+engine checkout. It checks the recipe pins and replays the shared patches
+in a temporary index. Check the additional [service patch](../serve/patches/reserved-fds.patch)
+and build the signed worker separately.
 
 ## What must pass before a release
 
@@ -143,7 +72,7 @@ test alone cannot establish speed or fidelity.
 | `numerics` | KL movement within the calibrated band and perplexity no worse than the band's shift |
 | `gates` | Full configured context, needles and follow-ups, graded answers, tools, memory and GPU checks |
 | `soak` | Representative client traffic with no failed request, GPU fault or crash |
-| `sandbox` | Service works under the installed profile, outbound connections are denied as configured and the API key is enforced |
+| `sandbox` | Verify the signed entitlement, live network restrictions, inherited listener and API key enforcement |
 
 Describe the actual panel, sample counts and limits in the notes. A
 release study and the [standard benchmark verdict](../bench/README.md#the-method)
@@ -151,32 +80,16 @@ can use different evidence. Preserve that distinction.
 
 ## Cutting one
 
-1. Verify each local recipe path and the SHA-256 digests for the recipe
-   and its manifests in [recipes.json](../recipes.json) with
-   `python3 scripts/check-recipe.py --registry`. Check
-   [serve.json](../serve/serve.json). The patch digest covers the
-   concatenated patch bytes in recipe order.
-2. After approval, install and verify the intended Deep Mountain revision
-   from the checkout root. Confirm `launch.json` reflects the recorded
-   recipe inputs. Qualify the combination above.
-3. In Deep Mountain, write `releases/NAME.json` and `releases/NAME.md`.
-   Use `vYY.MM.DD` and append `.1`, `.2` and so on for additional releases
-   on the same day. Engine tags have their own numbering. Use
-   `deep-mountain/release/v1`. Copy each recipe's `path`, `sha256` and
-   `manifests` from the registry and its `launch_sha256` from the verified
-   recipe. Omit the installation record's `pinned` field.
-4. Run the checks below on the proposed release tree. The cut must be the
-   newest manifest. Resolve differences and investigate skipped evidence.
-5. Open a pull request. The owner decides when to release, tags the
-   approved commit and publishes the notes. The same tag identifies the
-   server tools, shared patches and both recipe directories.
-
-| Command from Deep Mountain | Scope |
-|---|---|
-| `sh scripts/check.sh origin/main` | Repository checks including manifest consistency and recipe pins. Drift from the latest release is informational. |
-| `python3 scripts/check-release.py --cut NAME` | Compares the newest manifest with this checkout's service configuration and pins. |
-| `python3 scripts/check-release.py --installed` | Compares the newest manifest with the installed plan and executable on the serving Mac. |
-
-An offline check cannot establish that external sources remain available.
-Investigate skipped comparisons and review the administrator checks
-before relying on the result.
+1. Run `sh scripts/check.sh origin/main` on the proposed revision. The
+   [release checker](../scripts/check-release.py) also verifies the
+   historical manifests in `releases/`. Their evidence describes their
+   own launcher, settings and model selection.
+2. Review the exact commit, source manifests, intended selection and test
+   evidence. For a source prerelease, state what remains unverified.
+   Keep the local app, weights, signing identifiers, credentials and
+   machine-specific configuration out of the release.
+3. Prepare release notes with the tested revision, account type,
+   measurements and known limitations. Use `vYY.MM.DD` with a numeric
+   suffix for another release on the same day.
+4. Submit the changes through a pull request. Verify the merged contents
+   and checks. Obtain explicit approval before tagging or publishing.

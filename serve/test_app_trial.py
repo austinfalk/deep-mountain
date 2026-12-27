@@ -314,7 +314,7 @@ class Readiness(Fixture):
 
         self.client.getresponse.side_effect = [reply(value) for value in responses]
 
-    def rehearse(self, catalog_only=False, *, idle=None, cycle=None):
+    def rehearse(self, catalog_only=False, *, idle=None, cycle=None, serve=None):
         listener = Mock()
         listener.getsockname.return_value = (trial.service.HOST, 52345)
         session = (Mock(), "fixture", self.check)
@@ -330,7 +330,18 @@ class Readiness(Fixture):
                 patch.object(trial.app_worker, "reservation", return_value=nullcontext(listener)), \
                 patch.object(trial.app_worker, "trial", return_value=nullcontext(session)), \
                 patch.object(trial, "time", clock):
-            trial.run(self.app, self.plan, catalog_only)
+            trial.run(self.app, self.plan, catalog_only, serve=serve)
+
+    def test_foreground_only_publishes_after_authenticated_readiness_without_generation(self):
+        serve = Mock()
+        self.replies({"status": "ok"}, *self.smoke_prefix()[:4], 200)
+        with self.assertRaises(Refused):
+            self.rehearse(serve=serve)
+        serve.assert_not_called()
+        self.replies({"status": "ok"}, *self.smoke_prefix())
+        self.rehearse(serve=serve)
+        serve.assert_called_once_with(52345, "fixture", self.check)
+        self.assertNotIn(("POST", "/v1/chat/completions", "Bearer fixture"), [r[1:4] for r in self.requests])
 
     def test_no_credential_before_connected_worker_check(self):
         def reject():

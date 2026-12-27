@@ -13,6 +13,7 @@ import asset_copy
 import service
 
 ROOT = service.ROOT
+CONVERTER = "tests/convert_inkling2.py"
 # SHA-256 of the canonical engine object, including commit, ordered patches and dependencies.
 BASE_SHA256 = "f9e0d33fbef249b59b62b5da9b47c8f80258a2427df322cef983b71ff22d0b75"
 PATCH = {
@@ -39,12 +40,17 @@ def candidate(directory):
     return engine
 
 
-def build(engine, output, log=None):
+def build(engine, output, log=None, *, converter=None):
+    """Optionally export the pinned Inkling converter and return its path and digest."""
     managed = Path.home() / ".mlx-serve"
     if (os.path.lexists(output) or output.is_relative_to(managed) or
             output.parent.resolve(strict=True) != output.parent or
             (managed.exists() and any(p.samefile(managed) for p in output.parents))):
         raise ValueError("use a new output under a physical directory outside the service tree")
+
+    if converter is not None and (converter.parent != output.parent or converter in (output, log)
+                                  or os.path.lexists(converter)):
+        raise ValueError("use a new converter file beside the build")
 
     # The named dev build resets a shared checkout. Give the pinned builder its own
     # settings instead, keeping HOME intact so it still takes the machine's GPU lock.
@@ -61,14 +67,23 @@ def build(engine, output, log=None):
         recipe = {"engine": engine, "bench": {"series": "sandbox", "settings": "settings.json"}}
         (work / "settings.json").write_text(json.dumps(settings))
         (work / "recipe.json").write_text(json.dumps(recipe))
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env["DEEP_MOUNTAIN_REPO"] = str(work)
+        env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "LC_ALL": "C",
+               "DEEP_MOUNTAIN_REPO": str(work)}
         try:
             subprocess.run(["sh", ROOT / "bench/build.sh"], cwd=work, env=env, check=True)
         finally:
             if log and (work / (version + ".log")).exists():
                 asset_copy._stream(work, version + ".log", record)
+        if converter is not None:
+            # Read the exact committed blob, independent of checkout filters and build outputs.
+            data = subprocess.check_output(
+                ["git", "--no-replace-objects", "-C", work / "src", "cat-file", "blob",
+                 f"{engine['commit']}:{CONVERTER}"], env=env)
+            with os.fdopen(os.open(converter, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as script:
+                script.write(data)
         asset_copy._publish(staged, output)
+        if converter is not None:
+            return converter, hashlib.sha256(data).hexdigest()
 
 
 def main():

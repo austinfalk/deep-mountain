@@ -168,7 +168,7 @@ def catalog(port, check, token, plan, catalog_only):
     require(request(port, check, "/health", 200) == {"status": "ok"}, "worker unavailable")
 
 
-def probe(port, check, token, plan, catalog_only):
+def probe(port, check, token, plan, catalog_only, *, generate=True):
     for invalid in (None, "wrong"):
         request(port, check, "/v1/models", 401, invalid)
     catalog(port, check, token, plan, catalog_only)
@@ -183,6 +183,8 @@ def probe(port, check, token, plan, catalog_only):
             "temperature": 0, "max_tokens": 16, "reasoning_effort": "none"}
     for invalid in (None, "wrong"):
         request(port, check, "/v1/chat/completions", 401, invalid, body)
+    if not generate:
+        return
     response = request(port, check, "/v1/chat/completions", 200, token, body)
     answer, = response["choices"]
     require(response["model"] == plan["default"] and answer["finish_reason"] == "stop"
@@ -230,7 +232,7 @@ def catalog_recovery(listener, inspector, plan, start, authorize):
         catalog(port, check, token, plan, True)
 
 
-def run(app, plan, catalog_only):
+def run(app, plan, catalog_only, *, serve=None):
     with window() as owns, tempfile.TemporaryDirectory() as work:
         lib = Path(work) / "identity.dylib"
         subprocess.run(["/usr/bin/clang", "-Wall", "-Wextra", "-Werror", "-O2", "-dynamiclib",
@@ -258,6 +260,9 @@ def run(app, plan, catalog_only):
                 _, token, check = session
                 port = listener.getsockname()[1]
                 wait_for_startup(port, check)
+                if serve is not None:
+                    probe(port, check, token, plan, False, generate=False)
+                    return serve(port, token, check)
                 opened = time.monotonic()
                 probe(port, check, token, plan, False)
                 # Verify a second authenticated response beyond the first grant.

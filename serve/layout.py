@@ -101,11 +101,28 @@ def _metadata(home, path):
     return value
 
 
+def _collect(root, files, rel, names, *, ignore=()):
+    base = directory(root, rel)
+    entries = {f.name for f in base.iterdir()}
+    expected = set(names) | set(ignore)
+    for extra in entries - expected:
+        marker = (base / extra).lstat()
+        if not (re.fullmatch(r"\.verified-[0-9a-f]{40}", extra) and
+                stat.S_ISREG(marker.st_mode) and marker.st_size == 0):
+            raise ValueError(f"unexpected entry in {rel}")
+    if expected - entries:
+        raise ValueError(f"missing asset in {rel}: {sorted(expected - entries)}")
+    for name in names:
+        key = str(rel / name)
+        info = (base / name).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_size:
+            raise ValueError(f"expected nonempty single-link file: {key}")
+        files[key] = info.st_size
+
+
 def inventory(home, selected=()):
     p = service.paths(home)
     root = p["models"].parent
-    if root.resolve(strict=True) != root:
-        raise ValueError("use a physical asset root")
     plan = _metadata(home, p["launch"])
     catalog = json.loads(service.SERVE_JSON.read_text())
     registry = json.loads(service.REGISTRY.read_text())
@@ -118,31 +135,30 @@ def inventory(home, selected=()):
     ids = list(selected or plan["models"])
     if len(set(ids)) != len(ids) or not set(ids) <= plan["models"].keys():
         raise ValueError("select each installed model at most once")
-    files, pins, links, settings, recipes = {}, {}, {}, {}, {}
-
-    def collect(rel, names, *, ignore=()):
-        base = directory(root, rel)
-        entries = {f.name for f in base.iterdir()}
-        expected = set(names) | set(ignore)
-        for extra in entries - expected:
-            marker = (base / extra).lstat()
-            if not (re.fullmatch(r"\.verified-[0-9a-f]{40}", extra) and
-                    stat.S_ISREG(marker.st_mode) and marker.st_size == 0):
-                raise ValueError(f"unexpected entry in {rel}")
-        if expected - entries:
-            raise ValueError(f"missing asset in {rel}: {sorted(expected - entries)}")
-        for name in names:
-            key = str(rel / name)
-            info = (base / name).lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_size:
-                raise ValueError(f"expected nonempty single-link file: {key}")
-            files[key] = info.st_size
-
+    data = pack_inventory(home, ids, catalog, registry)
     b = Path("builds") / build
-    collect(b, [f for f in BUILD_FILES if "/" not in f], ignore=["lib"])
-    collect(b / "lib", [Path(f).name for f in BUILD_FILES if f.startswith("lib/")])
+    _collect(root, data["sizes"], b, [f for f in BUILD_FILES if "/" not in f], ignore=["lib"])
+    _collect(root, data["sizes"], b / "lib", [Path(f).name for f in BUILD_FILES if f.startswith("lib/")])
     directory(root, Path("served"))
     current = _metadata(home, p["settings"])
+    for model, limits in data["settings"].items():
+        source = p["models"] / catalog["models"][model]["pack"]
+        installed = plan["models"][model]
+        served = p["served"] / model
+        if installed["pack"] != str(source) or not served.is_symlink() or served.resolve(strict=True) != source:
+            raise ValueError(f"wrong installed pack link for {model}")
+        if plan["env_mode"] != "per-model" or installed["settings"] != limits or current.get(str(served)) != limits:
+            raise ValueError(f"unexpected per-model settings for {model}")
+    return {"schema": "deep-mountain/assets/v1", "build": build, **data}
+
+
+def pack_inventory(home, ids, catalog, registry):
+    """Inspect the selected packs and drafters. Derive served links and limits from the recipes."""
+    p = service.paths(home)
+    root = p["models"].parent
+    if root.resolve(strict=True) != root:
+        raise ValueError("use a physical asset root")
+    files, pins, links, settings, recipes = {}, {}, {}, {}, {}
     for model in ids:
         spec = catalog["models"][model]
         name = spec["recipe"]
@@ -150,24 +166,19 @@ def inventory(home, selected=()):
         if not service.ID.fullmatch(model) or not service.ID.fullmatch(name) or not service.PACK.fullmatch(spec["pack"]):
             raise ValueError("invalid model, recipe or pack name")
         source = root / pack
-        installed = plan["models"][model]
-        served = p["served"] / model
-        if installed["pack"] != str(source) or not served.is_symlink() or served.resolve(strict=True) != source:
-            raise ValueError(f"wrong installed pack link for {model}")
         if name not in recipes:
             entry = registry["recipes"][name]
             recipes[name] = recipe_inputs(p["recipes"], name, entry.get("commit", entry))
         recipe, manifests = recipes[name]
         _, limits, errors = service.env_per_model({name: recipe})
-        if (errors or plan["env_mode"] != "per-model" or installed["settings"] != limits[name]
-                or current.get(str(served)) != limits[name]):
+        if errors:
             raise ValueError(f"unexpected per-model settings for {model}")
         settings[model] = limits[name]
         links[f"served/{model}"] = os.path.relpath(pack, "served")
         names = set(manifests["pack"])
         if "convert" in recipe["weights"]["pack"]:
             names.update(CONVERTED)
-        collect(pack, names, ignore=["drafter"] if "draft" in manifests else [])
+        _collect(root, files, pack, names, ignore=["drafter"] if "draft" in manifests else [])
         # Variants share the recipe's layout but can have different local tensor contents.
         if model == name:
             pin_files(pins, pack, manifests["pack"])
@@ -177,10 +188,10 @@ def inventory(home, selected=()):
             link = source / "drafter"
             if not link.is_symlink() or link.resolve(strict=True) != target:
                 raise ValueError(f"unexpected drafter for {model}")
-            collect(draft, manifests["draft"])
+            _collect(root, files, draft, manifests["draft"])
             pin_files(pins, draft, manifests["draft"])
             links[str(pack / "drafter")] = os.path.relpath(draft, pack)
-    return {"schema": "deep-mountain/assets/v1", "build": build, "models": ids, "sizes": files, "links": links,
+    return {"models": ids, "sizes": files, "links": links,
             "settings": settings, "recipe_sha256": pins,
             **({"recipe_pins": {n: registry["recipes"][n] for n in recipes}}
                if registry.get("schema") == service.recipe_check().LOCAL else

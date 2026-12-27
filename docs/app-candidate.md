@@ -33,7 +33,7 @@ network entitlement. A client still controls its own tools.
 The test client supplied synthetic tool results without carrying out
 any action requested by the model.
 
-The [trial guide](../serve/app-sandbox.md) covers the local procedure.
+The [worker guide](../serve/app-sandbox.md) explains the sandbox and listener.
 For the live tests, a private supervisor held the maintenance lock,
 checked resources at renewal and restored the previous service. It
 called the worker, catalog recovery and smoke probes directly. We tested
@@ -457,7 +457,7 @@ record also interrupted earlier comparisons.
   The standalone readiness update produced SHA-256
   `d77505b88eae1af59ae4005080b9d2d4f8271c21df70f3d027a0938181e51fa6`.
   Only `serve/app_trial.py` changed in that update.
-  The [current manifest](app-candidate.json) has SHA-256
+  The [manifest for the measured build](app-candidate-2026-12-26.json) has SHA-256
   `ba322dbbef691cd150bf06d2916898091946324202c7b3845a4deab1719678bf`.
   Only `serve/app_protected.py` changed since the readiness update.
   It checks pinned metadata on a retained installation after first launch.

@@ -1,24 +1,7 @@
 #!/bin/sh
-# Install the machine's software, then the model server: one mlx-serve
-# LaunchAgent that serves the default and selected extras, behind the API key, on
-# the tailnet. Run as your normal user, since Homebrew refuses root and
-# mlx-serve runs in your login session, where macOS gives it the GPU. From the
-# Deep Mountain root:
-#
-#     sh serve/install.sh
-#
-# The first run, before the Mac is on the tailnet, installs the software and
-# stops. Run it again after sudo sh serve/tailscale.sh to start
-# the server. Safe to re-run: the server restarts only when what it runs
-# changed. An administrator publishes the local server separately.
+# Fresh installations use the same signed build as the root command.
 set +x
 set -eu
-usage="usage: sh serve/install.sh [--list-models | --choose | --models ID,... | --default-only | --all]"
-case "$#:${1:-}" in
-	0:|1:--list-models|1:--choose|1:--default-only|1:--all|2:--models) ;;
-	1:--help|1:-h) printf '%s\n' "$usage"; exit 0 ;;
-	*) printf '%s\n' "$usage" >&2; exit 2 ;;
-esac
 # Refuse elevation before using PATH or loading the checkout.
 install_uid=$(/usr/bin/id -u) || exit 1
 if [ "$install_uid" = 0 ]; then
@@ -27,6 +10,18 @@ if [ "$install_uid" = 0 ]; then
 fi
 readonly install_uid
 SERVE=$(cd "$(dirname "$0")" && pwd)
+if [ ! -f "$HOME/.deep-mountain/serve/launch.json" ]; then
+	/usr/bin/python3 -I "$SERVE/ownership.py" >/dev/null || exit 1
+	exec "$SERVE/../deep-mountain" build "$@"
+fi
+
+# Maintenance of an existing login job only.
+usage="usage: sh serve/install.sh [--list-models | --choose | --models ID,... | --default-only | --all]"
+case "$#:${1:-}" in
+	0:|1:--list-models|1:--choose|1:--default-only|1:--all|2:--models) ;;
+	1:--help|1:-h) printf '%s\n' "$usage"; exit 0 ;;
+	*) printf '%s\n' "$usage" >&2; exit 2 ;;
+esac
 DM_LOGIN_MUTATION=yes
 if [ "${1:-}" = --list-models ]; then DM_LOGIN_MUTATION=no; fi
 # shellcheck source=serve/lib.sh

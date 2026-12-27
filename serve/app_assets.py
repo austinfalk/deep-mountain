@@ -13,6 +13,8 @@ import asset_copy
 import layout
 import service
 
+PACK_SCHEMA = "deep-mountain/app-packs/v1"
+
 
 def _clonefile(source, target):
     # CLONE_NOFOLLOW_ANY rejects linked parents. CLONE_NOFOLLOW clones a
@@ -103,26 +105,64 @@ def pack_digests(files, links):
     return digests
 
 
-def selection(home, reviewed, models):
+def local_registry(catalog, checker):
+    """Require the same pinned local recipes for packaging and launch."""
+    registry = json.loads(service.REGISTRY.read_bytes())
+    errors = service.check_serve(catalog, registry) + checker.check_registry(registry)
+    if errors or registry.get("schema") != checker.LOCAL or catalog["env"] != "per-model":
+        raise ValueError("expected the local catalog with per-model settings")
+    return registry
+
+
+def _pack_inventory(home, models, catalog):
+    if not models:
+        raise ValueError("select the app packs explicitly")
+    registry = local_registry(catalog, service.recipe_check())
+    ids = selected_ids(catalog, models)
+    return {"schema": PACK_SCHEMA, **layout.pack_inventory(home, ids, catalog, registry)}
+
+
+def _check_packs(catalog, inventory, files):
+    expected = {name: catalog["models"][name].get("app_sha256") for name in inventory["models"]}
+    if pack_digests(files, inventory["links"]) != expected:
+        raise ValueError("signed pack digest differs from the catalog")
+
+
+def pack_manifest(home, models):
+    """Hash only the explicitly selected packs, without reading any login installation."""
+    catalog = json.loads(service.SERVE_JSON.read_bytes())
+    inventory = _pack_inventory(home, models, catalog)
+    reviewed = layout.manifest(home / ".mlx-serve", inventory)
+    _check_packs(catalog, inventory, reviewed["sha256"])
+    return reviewed
+
+
+def _installed_selection(home, reviewed, models, catalog):
     """Require an exact installed inventory. Narrow a full review only by explicit ID."""
-    if not isinstance(reviewed, dict):
-        raise ValueError("expected a reviewed asset manifest")
     subset = models and reviewed.get("models") == list(models)
     inventory = layout.inventory(home, models if subset else ())
     sums = layout.reviewed_hashes(inventory, reviewed)
-    catalog = json.loads(service.SERVE_JSON.read_bytes())["models"]
     if not models:
-        if set(inventory["models"]) != set(catalog):
+        if set(inventory["models"]) != set(catalog["models"]):
             raise ValueError("full packaging requires every catalog model")
     elif not subset:
         inventory = layout.inventory(home, models)
         for field in ("sizes", "links", "recipe_sha256"):
             if not inventory[field].items() <= reviewed[field].items():
                 raise ValueError("trial assets differ from the reviewed inventory")
-    files = {k: sums[k] for k in inventory["sizes"] if k.startswith(("models/", "drafters/"))}
-    expected = {name: catalog[name].get("app_sha256") for name in inventory["models"]}
-    if pack_digests(files, inventory["links"]) != expected:
-        raise ValueError("signed pack digest differs from the catalog")
+    return inventory, {k: sums[k] for k in inventory["sizes"] if k.startswith(("models/", "drafters/"))}
+
+
+def selection(home, reviewed, models):
+    if not isinstance(reviewed, dict):
+        raise ValueError("expected a reviewed asset manifest")
+    catalog = json.loads(service.SERVE_JSON.read_bytes())
+    if reviewed.get("schema") == PACK_SCHEMA:
+        inventory = _pack_inventory(home, models, catalog)
+        files = layout.reviewed_hashes(inventory, reviewed)
+    else:
+        inventory, files = _installed_selection(home, reviewed, models, catalog)
+    _check_packs(catalog, inventory, files)
     return inventory, files, inventory["links"]
 
 

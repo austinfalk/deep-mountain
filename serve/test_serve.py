@@ -9,6 +9,8 @@ shutdown. Standard library only:
 import hashlib, os, plistlib, re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
+import service
+
 SERVE = Path(__file__).resolve().parent
 CONFIG = SERVE / "config"
 
@@ -91,7 +93,10 @@ class Templates(unittest.TestCase):
 
     def test_each_template_a_script_names_is_there_and_each_template_is_named(self):
         tailscaled = lib("L_TAILSCALED")["L_TAILSCALED"]
-        named = set()
+        # The Python renderer installs this template directly.
+        self.assertEqual(service.SANDBOX_SRC.parent, CONFIG)
+        self.assertTrue(service.SANDBOX_SRC.is_file())
+        named = {service.SANDBOX_SRC.name}
         for f in sorted(SERVE.glob("*.sh")):
             for ref in re.findall(r'\$SERVE/config/([^"\s]+)', f.read_text()):
                 ref = ref.replace("$L_TAILSCALED", tailscaled)
