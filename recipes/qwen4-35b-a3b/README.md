@@ -17,6 +17,11 @@ cd recipes/qwen4-35b-a3b
 ```
 
 Run the pack commands below from this directory as the serving user.
+For the login service, the destination is `Qwen4-35B-A3B-8bit`. Use the
+three-argument download in this guide. A bare `sh scripts/fetch.sh`
+downloads source weights. The [local converter](scripts/convert.sh)
+writes a separate comparison pack with a `-local` suffix.
+
 The download and manifest below cover regular Qwen4, the login service's
 default. The [signed app](../../serve/app-sandbox.md) defaults to
 `qwen4-35b-a3b-spellbreaker`. To use that model, prepare and verify
@@ -68,8 +73,15 @@ rebuild a local conversion made with an older script.
 )
 ```
 
-Return to the Mac setup guide to install and verify the service. For
-benchmarking, prepare the [source and corpus](bench/README.md) separately.
+Return to the checkout root with `cd ../..` and run
+`sh serve/install.sh --list-models`. Look for `qwen4-35b-a3b` marked
+`present`. This checks the folder location. A fresh download checks each
+file against the manifest. A repeat can reuse a verification stamp and
+matching file sizes. For an existing pack, follow the [manifest's checksum
+instructions](config/model-pack.sha256) to verify its contents again.
+Continue with [server startup](../../serve/README.md#steps-on-a-new-mac).
+
+For benchmarking, prepare the [source and corpus](bench/README.md) separately.
 The build script reuses a matching binary even when the Qwen4 engine
 source tree is missing.
 

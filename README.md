@@ -1,87 +1,77 @@
 # Deep Mountain
 
-Run a private, OpenAI-compatible model server on Apple Silicon. One
-[mlx-serve](https://github.com/ddalcu/mlx-serve) process serves the models
-configured for the Mac. Clients connect locally or over Tailscale with an
-API key. The tested machine is a 64 GB M1 Max.
+Deep Mountain runs an OpenAI-compatible chat server on an Apple silicon Mac.
+One [mlx-serve](https://github.com/ddalcu/mlx-serve) process handles text
+and images for the Qwen4 35B A3B and Inkling 2 Mini models you select.
+Clients use an API key locally or over HTTPS on a private Tailscale network.
 
-## Get started
+## Choose how to run it
 
-1. Clone Deep Mountain once. The [Qwen4](recipes/qwen4-35b-a3b/README.md)
-   and [Inkling](recipes/inkling-2-mini/README.md) recipes are ordinary
-   folders in this checkout. As the serving user, review any local
-   `config.env` first. Run `sh serve/install.sh --list-models` at the
-   repository root to see available models without installing anything.
-2. Follow [Set up the Mac](serve/README.md#steps-on-a-new-mac). Prepare the
-   regular Qwen4 pack and [choose optional models](serve/README.md#choose-models).
-   Weights and the engine build live outside Git.
-3. [Connect a client](serve/clients.md). Use the default model or choose
-   an ID from the authenticated `/v1/models` response.
+| Deployment | Login service | Signed App Sandbox worker |
+|---|---|---|
+| Starts with | Regular Qwen4 (`qwen4-35b-a3b`) | Qwen4 Spellbreaker (`qwen4-35b-a3b-spellbreaker`) |
+| Runs as | The signed-in user | A separate service account in the [after-login deployment](serve/controller.md) |
+| Isolation | A profile for the deprecated `sandbox-exec` tool restricts outbound connections | Apple App Sandbox confines the worker. A controller supplies the listening socket. |
+| What you get here | [Installer and verification tools](serve/README.md) | [Local build and trial tools](serve/app-sandbox.md) and [controller source](serve/controller.md). You supply the protected installation. |
 
-The login installer starts regular Qwen4 by default. The signed
-[App Sandbox](serve/app-sandbox.md) deployment starts **Qwen4 Spellbreaker**.
-It needs the Spellbreaker pack and a separately installed
-[after-login controller](serve/controller.md). See the
-[deployment results](serve/controller.md#live-handoff) for startup and
-recovery, and the [signed candidate measurements](docs/app-candidate.md)
-for quality and speed. Each client controls the permissions of its own tools.
+**`sh serve/install.sh` installs the login service.** Selecting Spellbreaker
+as an extra keeps the same launcher.
+
+For a [signed trial](serve/app-sandbox.md#build-from-the-unified-checkout),
+you can build the app locally with just Qwen4 Spellbreaker. The
+[after-login controller](serve/controller.md) requires **all four packs**,
+the regular and Spellbreaker variants of both Qwen4 and Inkling. The
+recipes prepare the regular packs. You supply the Spellbreaker packs
+and a signing identity. The repository ships no weights or signed app.
+
+Already have a server? [Connect a client](serve/clients.md) and select an
+ID from `/v1/models`. The model your client requests can differ from the
+one the server loads first.
+
+## Inspect the catalog offline
+
+Run these commands from the checkout root with Python 3.9 or later.
+They need no API key, model downloads or running server.
+
+```sh
+python3 scripts/check-recipe.py --registry
+python3 serve/service.py models --home "$HOME"
+```
+
+The first command prints `ok` after checking the [recipes](recipes.json),
+weight manifests and patches. The second lists the [catalog](serve/serve.json)
+and the packs it finds for your account. A **pack** is the directory of
+files the engine loads. Expect `missing` on a fresh Mac. `present` means
+the directory contains `config.json`. Verify the weights with the pack's
+manifest before use.
+
+## Set up a Mac
+
+The [installer](serve/install.sh) requires macOS 26.2 or later and Homebrew.
+The [recipes](recipes/) target a 64 GB M1 Max. The [login service](serve/service.py)
+checks installed memory against each selected recipe's requirement.
+
+1. Follow [Set up the Mac](serve/README.md#steps-on-a-new-mac). Review any
+   local `config.env` first. Setup scripts execute it as shell code.
+2. At the pack step, [prepare regular Qwen4](recipes/qwen4-35b-a3b/README.md#prepare-the-pack).
+   The login service always includes it. [Inkling](recipes/inkling-2-mini/README.md)
+   and the [other variants](serve/README.md#choose-models) are optional.
+3. Finish the [host and service checks](serve/README.md#verification) before
+   [connecting clients](serve/clients.md). Each client controls which tools
+   the model can use.
+
+## Work on Deep Mountain
+
+- [Trace a model ID to its recipe, change a build and check your work](CONTRIBUTING.md).
+- [Compare model settings](bench/README.md) or read the [signed worker measurements](docs/app-candidate.md).
+  A benchmark window can interrupt the login service.
+- [Review the handoff and restart results](serve/controller.md#live-handoff)
+  or [reproduce an earlier release](docs/releases.md).
 
 ## Moving from separate model repositories
 
-Keep the previous checkouts for rollback. Finish any active benchmark
-windows and review queued jobs before switching tools. Compare the local
-`config.env` files and carry the settings for the serving Mac into one
-ignored `config.env` at the Deep Mountain root. It contains shell code,
-so inspect it before running any setup command. Never commit it.
+The recipes now live in this checkout. Keep your previous installation
+available for rollback and [transfer the machine settings](docs/releases.md#moving-from-separate-model-repositories)
+before running the installer.
 
-Run service commands at the root. For pack preparation and benchmarks,
-enter the relevant `recipes/` folder and follow its README. Keep existing
-packs, builds, client files, keys and results in place. A checkout alone
-does not update installed jobs. Review [the service guide](serve/README.md)
-before rerunning the installer.
-
-Use the original checkout for preflight verification. Its installed
-`launch.json` records Git commits. The new verifier and asset inventory
-require local content digests, so expect a mismatch until a reviewed
-`sh serve/install.sh` at the new root records the selection. Then run
-`sh serve/verify.sh --inference`. To roll back, rerun the previous installer
-with its original configuration and model selection, then verify there.
-To reproduce a tagged release, use
-[the instructions for its layout](docs/releases.md).
-
-### Import history
-
-The starting snapshots came from `inkling-2-mini-m1-max` at
-`db1a209e088468ae0b757bc11a35dc1ef05739bb` and `qwen4-35b-a3b-m1-max`
-at `cf39c5005863395e2dc57698bee7494a36218ad8`. Their identical engine
-patches live in [patches](patches/). The [Inkling](recipes/inkling-2-mini/bench/frozen/index.json)
-and [Qwen4](recipes/qwen4-35b-a3b/bench/frozen/index.json) benchmark indexes
-preserve inputs from earlier commits in their respective repositories.
-Each entry names the source revision and path with a `.txt` suffix and
-records the SHA-256 of the original bytes. Treat these as data. Release
-manifests retain the revisions they qualified.
-
-## Where to make a change
-
-| Task | Source |
-|---|---|
-| Find a recipe and its content digests | [recipes.json](recipes.json) |
-| Set the default, available model IDs, pack folders and shared launch flags | [serve/serve.json](serve/serve.json) and [service guide](serve/README.md#the-server) |
-| Prepare weights or change a model's launch | The model's folder under [recipes/](recipes/) and its `recipe.json` ([schema](schema/recipe.v1.json)) |
-| Change the shared engine patches | [patches/](patches/) and the ordered patch lists in both recipes |
-| Compare speed, fidelity, context and reliability | [Benchmark guide](bench/README.md) |
-| Reproduce a tested combination or prepare a release | [Releases](releases/) and [release procedure](docs/releases.md) |
-
-In the [service configuration](serve/serve.json), `default` controls login
-startup and `app_default` controls the signed app. The
-[default-model comparison](docs/default-model.md) tracks a separate
-performance study. The [Linux evaluation plan](docs/omarchy.md) is future work.
-
-## Contributing
-
-Run `sh scripts/check.sh origin/main` at the root before each commit.
-Follow the [pull request template](.github/pull_request_template.md)
-and include tradeoffs. Keep credentials, machine identifiers and raw results
-out of the repository. [Report security issues privately](SECURITY.md).
-
-[MIT license](LICENSE)
+[Report a security issue privately](SECURITY.md) · [MIT license](LICENSE)

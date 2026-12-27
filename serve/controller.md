@@ -1,14 +1,38 @@
 # Start the signed worker after login
 
-The [login installer](README.md#steps-on-a-new-mac) still starts regular
-Qwen4. The [signed app](app-sandbox.md) loads Qwen4 Spellbreaker first.
-The controller requires an authorized desktop session. The worker can
-serve while the screen is locked. Signing out ends authorization.
+The signed worker loads **Qwen4 Spellbreaker** under Apple App Sandbox.
+The system supervisor reserves the local port. After a verified desktop
+login, it starts two user jobs. The holder runs the worker under a separate
+account. The issuer supplies the API key and renews authorization while
+the serving user stays signed in. Locking the screen preserves the session.
+Signing out ends authorization.
 
-**This checkout cannot install or start the three jobs.** It supplies
-their definitions, controller logic and verification tools. The operator
-must supply protected programs for this Mac and verify recovery before
-switching traffic. Never run a writable checkout as root.
+This checkout supplies the [job definitions](controller_launch.py),
+[startup logic](controller_startup.py) and verification tools. **You must
+supply the protected installation and the programs that run these jobs.**
+The [login installer](README.md#steps-on-a-new-mac) starts regular Qwen4
+under a different launcher. Never run a writable checkout as root.
+
+The [readiness check](controller_health.py) requires all four model IDs
+in the [catalog](serve.json) and Qwen4 Spellbreaker loaded first. A
+[private trial](app-sandbox.md#build-from-the-unified-checkout) can use a
+smaller selection. A successful one-model trial cannot qualify that build
+for automatic startup.
+
+## What to expect on restart
+
+| What you observe | What it means |
+|---|---|
+| The local port is reserved | The supervisor can hold it before a user signs in. A connection alone cannot start inference. |
+| FileVault is unlocked and the desktop session exists | The supervisor must also verify the service account's Background domain, the installation and the previous shutdown. |
+| The worker answers locally | The issuer still has to verify credentials and the loaded default. The supervisor checks readiness independently before publishing HTTPS. |
+| The screen locks after startup | The signed-in session can continue serving. [The restart check](#planned-restart) covered one clean restart and login. |
+| A start was interrupted | Keep clients paused. An [active marker](#routing-and-recovery) can block startup across reboots until an administrator verifies retirement. |
+
+For a private build, start with the [App Sandbox trial](app-sandbox.md).
+For a running installation, follow [planned restart](#planned-restart)
+before rebooting or [routing and recovery](#routing-and-recovery) to
+return to the login service.
 
 ## Check a release without starting it
 
@@ -19,6 +43,7 @@ identity, inspection receipt and digests on the serving Mac.
 python3 scripts/check-controller.py docs/controller.json
 ```
 
+On success the command exits silently with status 0.
 The [manifest](../docs/controller.json) records the controller modules,
 native observer and checker. The checker also verifies the exact
 [app candidate](../docs/app-candidate.json) and its inputs. After verifying
@@ -139,7 +164,7 @@ route is absent, the worker is gone and the gate is free. Never retry a
 partially completed change on the strength of a command's exit status.
 
 [Background Serve settings persist across restarts](https://tailscale.com/docs/reference/tailscale-cli/serve#effects-of-rebooting-and-restarting).
-The proposed replacement uses one [foreground session](controller_foreground.py)
+The controller uses one [foreground session](controller_foreground.py)
 on a dedicated node. The site must verify and drain its own watcher against
 the reviewed [local API](https://github.com/tailscale/tailscale/blob/v1.106.7/ipn/localapi/serve.go).
 Start from an empty configuration. Local readiness alone leaves HTTPS off.

@@ -1,6 +1,8 @@
 # Run a signed App Sandbox trial
 
-Use this procedure to run a private macOS app on the serving Mac.
+Use this procedure to build, sign and test a worker on a private listener.
+For automatic startup after a desktop login, see the
+[three-job controller](controller.md). It needs a separate protected installation.
 The build and trial tools leave system jobs, Tailscale and the login
 service's API key alone. An operator must drain any live installation
 before testing and verify it again during recovery. Keep that checkout
@@ -49,6 +51,8 @@ regular Qwen4. To test just the app's default
 pack, append `--model qwen4-35b-a3b-spellbreaker` to the **inventory of
 installed assets**, signing, inspection and trial commands. Repeat
 `--model` in the same order for each extra route. Include the default.
+Subset builds are for local trials. The [after-login controller](controller.md)
+requires all four packs.
 
 Stop at the first error. Use the same shell for the following steps.
 

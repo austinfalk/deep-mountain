@@ -1,9 +1,29 @@
 # Connect a client
 
-[Install and verify the server](README.md#steps-on-a-new-mac) first.
-For a remote client, join the tailnet with an approved device and check
-`tailscale status`. Use the HTTPS endpoint printed by the installer.
-For a [local client](#on-the-server-itself), use the existing key.
+Before sending a key, have the operator verify the [login service](README.md#verification)
+or the [signed deployment](controller.md#routing-and-recovery). Obtain the
+verified endpoint and the key over a trusted channel. For a remote
+connection, join the tailnet on an approved device and check
+`tailscale status`. On [the server itself](#on-the-server-itself), use
+the local endpoint and the existing key.
+
+1. [Store the key](#the-key) separately from the client settings.
+2. [List the models](#discover-the-models) and choose an ID the server
+   actually offers.
+3. [Configure your client](#generated-settings) with the base URL ending
+   in `/v1`. [Check a session](#check-a-session) in a scratch directory.
+
+## Default model
+
+The [login installer](README.md#choose-models) generates client settings
+for `qwen4-35b-a3b`. The [signed worker](controller.md) loads
+`qwen4-35b-a3b-spellbreaker` first. Starting it leaves existing client
+settings in place.
+
+If a client still asks for regular Qwen4, it can load that model even
+when Spellbreaker was ready. To use Spellbreaker, confirm its ID appears
+in `/v1/models` and select it explicitly. Check model choices for
+background tasks such as summaries, too.
 
 ## The key
 
@@ -26,35 +46,6 @@ server's SSH destination. This replaces the local key after a successful copy.
   mv "$tmp" "$dir/api-key"
 )
 ```
-
-## Default model
-
-Settings generated for the login service select `qwen4-35b-a3b` by default.
-The [signed trial](app-sandbox.md) preloads `qwen4-35b-a3b-spellbreaker`
-and leaves those files alone. A client's explicit model ID takes precedence.
-Review file, shell and network permissions in each client before enabling
-automatic actions. Server sandboxing leaves those permissions unchanged.
-
-## Before acting on a response
-
-Keep tools disabled when the task only needs an answer. For a tool call,
-check the completed stream, allowed tool name, arguments and target
-against the client's own permissions. Stop on a truncated stream, token
-limit or unexpected output. Require a fresh decision before retrying
-an action that may already have run.
-
-Validate the whole value when a field needs an exact format. In the
-[two-client test](../docs/app-candidate.md#two-clients-and-exact-references),
-some answers included extra text around a correct reference. For a
-six-digit field, require exactly six ASCII digits. Extracting digits from
-arbitrary text can turn an invalid answer into an unintended action.
-
-A cached request can still wait behind a
-[long prompt](../docs/app-candidate.md#a-short-question-during-a-long-request).
-If a client times out before the first text arrives, check whether the
-original request is still running before submitting it again. When
-latency matters, finish the short exchange before sending a large
-document to the same server.
 
 ## Discover the models
 
@@ -92,8 +83,9 @@ PY
 ## Generated settings
 
 `install.sh` writes these files under `~/.deep-mountain/serve/clients/`
-on the server. They contain no key. Transfer them over an approved channel
-and merge the relevant entries into your settings. **Copying over existing
+on the server. They contain a private endpoint and key references. Treat
+these files as private. Transfer them over an approved channel and merge
+the relevant entries into your settings. **Copying over existing
 files replaces unrelated providers, agent settings and permissions.**
 Refresh the entries when the endpoint, model list or default changes.
 
@@ -133,11 +125,32 @@ base URL to `http://127.0.0.1:8000/v1`. Keep authentication enabled.
 To keep both endpoints, name the local provider `local` and update its
 model references, default provider and any enabled-model filters accordingly.
 
+## Before acting on a response
+
+Keep tools disabled when the task only needs an answer. For a tool call,
+check the completed stream, allowed tool name, arguments and target
+against the client's own permissions. Stop on a truncated stream, token
+limit or unexpected output. Require a fresh decision before retrying
+an action that may already have run.
+
+Validate the whole value when a field needs an exact format. In the
+[two-client test](../docs/app-candidate.md#two-clients-and-exact-references),
+some answers included extra text around a correct reference. For a
+six-digit field, require exactly six ASCII digits. Extracting digits from
+arbitrary text can turn an invalid answer into an unintended action.
+
+A cached request can still wait behind a
+[long prompt](../docs/app-candidate.md#a-short-question-during-a-long-request).
+If a client times out before the first text arrives, check whether the
+original request is still running before submitting it again. When
+latency matters, finish the short exchange before sending a large
+document to the same server.
+
 ## Check a session
 
 Validate your installed client version with a short conversation and a tool
-call. File generation alone cannot verify a live session. For pi, use a
-scratch directory and a fresh conversation.
+call. Start with text only. Review the [tool permissions](#before-acting-on-a-response)
+before the file-read test. For pi, use a scratch directory and a fresh conversation.
 
 ```sh
 (

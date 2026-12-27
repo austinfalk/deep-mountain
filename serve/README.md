@@ -1,21 +1,27 @@
 # Set up the Mac
 
-This guide installs one login LaunchAgent for the models selected in
-[serve.json](serve.json). If the [after-login controller](controller.md)
-owns the listener, follow its retirement and rollback instructions
-before switching back to the login service.
-Run service commands from the **Deep Mountain root**. Both
-[recipe directories](../recipes/) share the same installer, engine
-patches and [machine settings](#settings). When moving from separate
-model repositories, [review the previous settings](../README.md#moving-from-separate-model-repositories)
-before running setup. Missing overrides can change sleep and battery
-settings when you run `harden.sh`.
+This guide installs the **login service**. Two LaunchAgents run the model
+server and its health monitor while the serving user is signed in. The
+server starts with regular Qwen4. A separate Tailscale daemon handles
+remote access. An administrator publishes the HTTPS route.
 
-Before changing the Mac, [check pack availability](#prepare-the-packs).
-Only the default is mandatory. [Choose extra models](#choose-models)
-when their packs are ready.
+For Qwen4 Spellbreaker under Apple App Sandbox, see the
+[signed app trial](app-sandbox.md) and [after-login controller](controller.md).
+If that controller owns the listener, follow its [rollback procedure](controller.md#routing-and-recovery)
+before you use the login installer.
+
+- **New installation** · [Prepare the Mac](#steps-on-a-new-mac), including
+  the [engine and weights](#prepare-the-packs).
+- **Existing installation** · [Change the model selection](#choose-models),
+  [verify the service](#verification) or [troubleshoot a failure](#troubleshoot-the-login-service).
+- **Older model repositories** · [Transfer the machine settings](../docs/releases.md#moving-from-separate-model-repositories)
+  before running setup. Missing overrides can change sleep and battery settings.
 
 ## Steps on a new Mac
+
+Run service commands from the checkout root. Review the checkout and any
+local [`config.env`](#settings) before running a script. The scripts execute
+that file as shell code, including when you use `sudo`.
 
 Start with Git, Python 3 and [Homebrew](https://brew.sh/) available.
 For a local engine build, verify `xcrun -sdk macosx metal --version`.
@@ -40,7 +46,10 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
    `sh serve/install.sh`. It checks the Mac (Apple Silicon,
    macOS 26.2 or later), installs Homebrew's `tailscale`, `cmake` and
    `webp`, and warns if the Tailscale app is installed, which you should
-   quit and remove. Before the Mac is on the tailnet it stops there.
+   quit and remove. The installer also asks Time Machine to exclude the
+   model and build directory (`~/.mlx-serve`). Without a tailnet name it
+   stops before model selection. **On a Mac already on the tailnet, it
+   can proceed to step 5 on the first run.**
 3. **Join the tailnet** with `sudo sh serve/tailscale.sh`. It runs
    a root-owned copy of `tailscaled` as a system daemon, so the tailnet is up
    at boot. It leaves existing operator permissions alone. The first time,
@@ -51,8 +60,7 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
    serving user. Return to the Deep Mountain root.
 5. **Start the server** with `sh serve/install.sh` in your
    login session. Press Enter for the default on a fresh install or select
-   extras by number. On a Mac already connected to the tailnet, the first
-   install command can reach this step immediately. Wait for the local
+   [extras by number](#choose-models). Wait for the local
    model listing to return 401 without a key and 200 with it. The installer
    prepares client files but leaves Tailscale routes alone.
 6. [Prepare access and harden](#harden) with
@@ -62,12 +70,154 @@ If the Metal compiler is missing, install the Xcode Metal toolchain with
    administrator. Skip publication if the route is already correct.
 8. **Verify** as the serving user in the Mac's login session. Run
    `sh serve/verify.sh` for routine checks. For a new install,
-   also [test inference and verify the host](#verification) before
-   [connecting clients](clients.md).
+   also [test inference and verify the host](#verification). Once these
+   checks pass, [test access from an approved client](#check-client-access).
 
 After upgrading Tailscale, rerun `sudo sh serve/tailscale.sh`
 to refresh the daemon. Expect a brief disconnect. Recheck the daemon's
 firewall entry and verify HTTPS from a client after the replacement.
+
+## Prepare the packs
+
+List the catalog as the serving user from the Deep Mountain root.
+
+```sh
+sh serve/install.sh --list-models
+```
+
+The list shows the required default, optional model IDs, selected extras
+(`[x]`) and pack folders. `present` checks only for `config.json`. Verify
+each pack against its own manifest. The login service defaults to
+`qwen4-35b-a3b`. The [signed worker](app-sandbox.md) defaults to
+`qwen4-35b-a3b-spellbreaker`. For a private trial, prepare the variant
+separately and include it in the installed selection. The
+[after-login controller](controller.md) requires all four packs.
+See [release limitations](../docs/releases.md#what-a-release-does-not-pin).
+
+Before building, check that `src` in the recipe's `bench/settings.json`
+points to a dedicated build tree. **Preserve local work before running
+`sh ../../bench/build.sh`.** A rebuild forces a checkout and cleans
+untracked files there.
+
+- **Required for login** · In the [Qwen4 recipe directory](../recipes/qwen4-35b-a3b/README.md#prepare-the-pack),
+  follow the three-argument download and move the verified pack into
+  `Qwen4-35B-A3B-8bit` as shown there. A bare `sh scripts/fetch.sh`
+  downloads source weights.
+- **Optional** · In the [Inkling recipe directory](../recipes/inkling-2-mini/README.md#build-the-inkling-pack),
+  check the source tree and converter before fetching weights. The
+  converter needs its own checkout even if Qwen4 already uses the shared
+  engine binary.
+
+### If the builder reuses an existing binary
+
+The builder can skip the source checkout when the installed binary matches.
+For a conversion, run these commands in the recipe directory. They prepare
+a missing source tree and check the revision without changing an existing tree.
+
+```sh
+(
+  set -e
+  src=$(python3 -c 'import json, os; print(os.path.expanduser(json.load(open("bench/settings.json"))["src"]))')
+  upstream=$(python3 -c 'import json; print(json.load(open("recipe.json"))["engine"]["git"])')
+  pin=$(python3 -c 'import json; print(json.load(open("recipe.json"))["engine"]["commit"])')
+  if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+    git clone --no-checkout "$upstream" "$src"
+    git -C "$src" checkout --detach "$pin"
+  fi
+  test "$(git -C "$src" rev-parse HEAD)" = "$pin" || exit 1
+  echo "Source revision matches the recipe"
+)
+```
+
+If the revision differs, inspect the existing tree and preserve it before
+preparing a fresh one. A build can leave applied recipe patches. Check the
+converter path in the model guide. Finish each pack's own verification,
+then return to the Deep Mountain root and repeat the inventory.
+
+## Choose models
+
+After joining the tailnet, run from the Deep Mountain root as the serving user.
+
+```sh
+sh serve/install.sh --choose
+```
+
+Enter comma-separated numbers for the extras you want to keep. The default
+is always included. Press Enter to keep the marked choices, `none` to clear
+the extras or `all` to select the current catalog. Use IDs for scripts
+because menu numbers can change.
+
+| Option | Effect |
+|---|---|
+| No option | A fresh interactive install offers the menu. A fresh unattended install uses only the default. Later runs keep the last rendered selection. |
+| `--list-models` | Show available models and local pack status without installing anything |
+| `--choose` | Show the menu again |
+| `--models ID1,ID2` | Replace the extras with these model IDs |
+| `--default-only` | Serve just the default |
+| `--all` | Select all entries currently in the catalog |
+
+The installer saves the selection in `launch.json` on this Mac, including
+when upgrading from the earlier full installation. New catalog entries
+stay off until selected. A changed default is always included.
+
+If the menu shows **No longer listed**, pressing Enter retries the retired
+IDs and fails. Enter the numbers you want to keep, `none` or `all`.
+A missing selected pack stops the plan before changing served links or
+restarting the service. Prepare the pack or run `--choose` again.
+
+Changing the selection can restart the server. Removing an extra removes
+its served link and generated client entry. The weights stay on disk.
+Rerun verification and [refresh client settings](clients.md). The exact
+[release comparison](../docs/releases.md) expects the entire release.
+
+## Harden
+
+Turn on FileVault first (`sudo fdesetup enable`) and store the recovery key
+off the Mac. Plan for local unlock after a restart before relying on
+Screen Sharing. The server runs in the serving user's login session. If
+you need Screen Sharing, open its details in System Settings > General >
+Sharing. Choose **Only these users**. Add and verify your account before
+removing broader groups. Turn off **Anyone may request permission to
+control screen** and **VNC viewers may control screen with password**. If
+you use Screen Sharing over the local network, reconnect over
+`<machine>.<tailnet>.ts.net` first, because the pf rules drop it.
+
+`harden.sh` limits Screen Sharing (port 5900) and Kerberos (port 88) to the
+tailnet with pf rules that load at boot. If Remote Login is on, SSH accepts
+keys only, from the tailnet only, and the script stops first if
+`~/.ssh/authorized_keys` holds no key. It keeps the Mac awake on mains power.
+
+**Laptops.** A closed lid sleeps the Mac, which stops serving. To serve with
+the lid shut, set `LLM_DISABLE_SLEEP=yes` and run `harden.sh` again. A
+watchdog then shuts the Mac down at 15% battery
+(`LLM_BATTERY_SHUTDOWN_PCT`). This mode was tested on mains power only.
+
+On a dedicated Mac that doesn't receive AirPlay streams, turn off AirPlay
+Receiver in System Settings > General > AirDrop & Continuity.
+
+### macOS application firewall
+
+The [application firewall](https://support.apple.com/guide/mac-help/change-firewall-settings-on-mac-mh11783/mac)
+is separate from the pf rules above. Neither `harden.sh` nor `verify.sh`
+manages its app list. Arrange local access before changing it.
+
+1. In System Settings > Network > Firewall, turn on the firewall. In
+   **Options**, leave **Block all incoming connections** off when using
+   sharing services. Review the allowed apps.
+2. For the daemon installed by `tailscale.sh`, allow incoming connections
+   to `/usr/local/bin/tailscaled`. Use **+** and **⇧⌘G** to enter the path.
+   Keep `mlx-serve` on loopback. It needs no LAN firewall exception.
+3. Test a new management connection while you still have local access.
+   Wait for [service verification](#verification) before sending an API key.
+
+On macOS 27.3 with Tailscale 1.106.7, enabling the firewall left local
+health checks working while HTTPS timed out before TLS. Adding the daemon
+to the allow list restored HTTPS. If a client still times out, check
+`tailscale serve status`, the daemon's firewall entry and the client's
+[tailnet grants](https://tailscale.com/docs/reference/syntax/grants).
+Use [policy tests](https://tailscale.com/docs/reference/syntax/policy-file#tests)
+to check each intended address family and keep administration ports
+closed to inference-only clients.
 
 ## Publish the endpoint
 
@@ -86,8 +236,8 @@ persists across restarts.
 When changing ports, account for the old route. Only after confirming it
 belongs exclusively to this server, remove it with
 `tailscale serve --https=OLD_PORT off`, substituting its port number.
-Verification requires exactly one URL for this backend. Recheck access
-from an approved client before relying on the new URL.
+Verification requires exactly one URL for this backend. After any change,
+[verify the route and service](#verification) before reconnecting clients.
 
 Earlier versions granted Tailscale operator access to the serving login.
 Review that grant separately on upgrades. Removing it alone cannot restrict
@@ -95,6 +245,100 @@ a macOS administrator. [Tailscale 1.106.7](https://github.com/tailscale/tailscal
 also grants administrators write access to the standalone daemon.
 Enforcing separate permissions requires a non-admin serving account
 without operator access. These steps do not migrate the running account.
+
+### Before logout or maintenance
+
+The background HTTPS route can outlive the login service. While the
+server is down, another local process could bind its port and receive
+requests intended for the server. Pause clients and automatic retries.
+If you cannot keep control of the listener, have an administrator
+withdraw the dedicated route before stopping the service. Check the
+listener and route again before resuming traffic.
+
+## Verification
+
+Run these commands from the Deep Mountain root. Use a trusted checkout and
+review its local `config.env`, which is shell code. The verifier refuses
+root before loading the shared library or configuration. The installation
+and hardening steps above still have their own privilege requirements.
+
+- `sh serve/verify.sh` checks the installed plan and recipe
+  pins, running jobs, sandbox, listener, tailnet route, authentication and
+  model listing. It also checks the Tailscale daemon, FileVault status and
+  the battery watchdog when configured. It probes outbound access with
+  network requests. It sends no model prompts.
+- `sh serve/verify.sh --inference` runs the same checks
+  first. If they pass, it asks each selected model a follow-up question
+  and checks per-model buffer limits when switching. This can load
+  weights and affect other requests. The default model runs last.
+
+Use a dedicated HTTPS endpoint for this server. Before reading the key,
+the verifier requires a single tailnet-only root proxy to the local server,
+checks the listener and confirms the running job matches the installed plan.
+An extra path on that endpoint stops verification. Check
+`tailscale serve status` and review the routes before making changes.
+
+A zero exit status covers the requested checks only. Review any inconclusive
+network probes. Neither command verifies the host firewall or SSH policy.
+
+### Administrator checklist
+
+After setup, after network or security changes, and during release
+qualification, verify the host separately. Keep a local recovery path.
+Run the following read-only system commands directly in a trusted terminal.
+
+```sh
+/usr/bin/sudo /sbin/pfctl -s info
+/usr/bin/sudo /sbin/pfctl -a com.apple/250.llm-server -sr
+/usr/bin/sudo /usr/sbin/lsof -nP -iTCP:22,88,5900 -sTCP:LISTEN
+```
+
+1. Check that pf is enabled. Compare the loaded anchor with
+   [the rules](config/pf-screensharing.conf). For TCP and UDP ports 88
+   and 5900, the tailnet exceptions must precede the blocks.
+2. For each listening sharing port, check that a LAN connection fails
+   and a new connection from an authorized tailnet client succeeds.
+   Check the [application firewall](#macos-application-firewall) separately.
+3. Confirm Remote Login is off and port 22 has no listener if SSH is
+   unused. If SSH is enabled, use the command below with the login name
+   and source address substituted. Repeat for a LAN client and for each
+   tailnet address family. Confirm password and keyboard-interactive
+   authentication are disabled. Compare `denyusers` with the
+   [SSH policy](config/sshd-tailnet-only.conf). The LAN client must be
+   denied and the intended tailnet clients must be eligible for key login.
+
+```sh
+/usr/bin/sudo /usr/sbin/sshd -T -C 'user=LOGIN,host=verify,addr=SOURCE'
+```
+
+Treat missing output or a failed command as an unresolved check. An empty
+listener list can be expected when all three services are off. Confirm
+their state in System Settings.
+
+### Check client access
+
+After the server and host checks pass, [list the models](clients.md#discover-the-models)
+from an approved client. Expect HTTP 200 with the selected IDs when
+authenticated and HTTP 401 without a key. If the request times out,
+check the [application firewall](#macos-application-firewall). If the
+catalog differs, confirm the route and the installed selection before
+sending prompts.
+
+## Troubleshoot the login service
+
+Keep clients paused if you cannot verify who owns the listener. As the
+serving user, run `python3 serve/service.py paths --home "$HOME"` to locate
+the plan and logs. Keep the output private.
+
+| Symptom | Next check |
+|---|---|
+| Setup stops after installing packages | Check the tailnet connection. Without a tailnet name, the installer saves no model choice. Repeat your selection after joining. |
+| A pack is missing | Compare the exact folder in [the catalog](serve.json) with the recipe's output. [Prepare the pack](#prepare-the-packs) before retrying. |
+| Login ownership is unclear | Check for a registered system job or an interrupted handoff. Follow [login ownership](#login-ownership) even if the job has no running process. |
+| A new launch fails | Check the serving user's desktop session, `mlx-serve.log` and ownership of port 8000. Correct the cause before rerunning the installer. |
+| Verification rejects the route | Review [the dedicated proxy](#publish-the-endpoint) before sending a key. The installer leaves publication to an administrator. |
+| The GPU context stays lost | Check `mlx-serve-health.log` and the [recovery marker](#recovery). A failed restart request also counts as an attempt. |
+| A benchmark left `window.lock` behind | Follow [benchmark recovery](../bench/README.md#a-window). Leave the lock in place until you know which jobs and listeners remain. |
 
 ## Login ownership
 
@@ -129,32 +373,206 @@ Publish a hold before changing owners and use atomic replacement with a
 fresh generation when returning to login mode. The private system gate
 stays private.
 
-## Verification
+## The server
 
-Run these commands from the Deep Mountain root. Use a trusted checkout and
-review its local `config.env`, which is shell code. The verifier refuses
-root before loading the shared library or configuration. The installation
-and hardening steps above still have their own privilege requirements.
+[service.py](service.py) reads each selected recipe from this checkout.
+[recipes.json](../recipes.json) records the local paths and content digests.
+Selected models share an engine and patch set. Adding a model requires a compatible
+recipe, a distinct pack and an entry in `models`. The current client format
+expects text, optional images and a reasoning map that includes `high`.
+Map each supported level to the effort the model accepts. Include `off`
+only if the model supports disabling reasoning.
 
-- `sh serve/verify.sh` checks the installed plan and recipe
-  pins, running jobs, sandbox, listener, tailnet route, authentication and
-  model listing. It also checks the Tailscale daemon, FileVault status and
-  the battery watchdog when configured. It sends no model prompts.
-- `sh serve/verify.sh --inference` runs the same checks
-  first. If they pass, it asks each selected model a follow-up question
-  and checks per-model buffer limits when switching. This can load
-  weights and affect other requests. The default model runs last.
+| Field | Effect |
+|---|---|
+| `build` | Engine folder under `~/.mlx-serve/builds` |
+| `env` | `none` ignores launch variables. `process` rejects conflicting values. `per-model` writes individual command-buffer limits and requires engine support. |
+| `args` | Server-wide overrides. Resolve flags here when recipes differ or only some specify a flag. |
+| `default` | Login model loaded at startup, listed first and selected by generated clients |
+| `app_default` | First model for the signed App Sandbox build, required when preparing its plan |
+| `models` → `app_sha256` | Digest of a model's served link and reviewed pack and drafter contents for the signed app |
+| `models` | Each client ID maps to a recipe, pack folder, display name, input types and thinking levels. |
 
-Use a dedicated HTTPS endpoint for this server. Before reading the key,
-the verifier requires a single tailnet-only root proxy to the local server,
-checks the listener and confirms the running job matches the installed plan.
-An extra path on that endpoint stops verification. Check
-`tailscale serve status` and review the routes before making changes.
+The served directory contains links to the selected packs. An entry for
+each link in `model-settings.json` prevents it from inheriting settings
+from the underlying pack. A model can appear in `/v1/models` while unloaded.
+Switching may involve loading weights. Check memory, latency and switching
+before expanding the configuration.
 
-A zero exit status covers the requested checks only. Review any inconclusive
-network probes. Neither command verifies the host firewall or SSH policy.
+The LaunchAgent reads the key at startup and requires it even on loopback.
+Tailscale Serve forwards to `127.0.0.1:8000`. The
+[sandbox profile](config/mlx-serve.sb) denies outbound connections except
+loopback. File writes, process execution and Mach IPC remain possible.
+The serving account can replace the profile. Verification checks the
+installed files, running plan and kernel egress policy.
 
-### File credentials for a separate system job
+The login job and the earlier restricted system trial both depend on
+`sandbox-exec`. Apple
+[deprecated this command](https://developer.apple.com/forums/thread/661939).
+The separate [signed trial](app-sandbox.md) uses
+[App Sandbox](https://developer.apple.com/documentation/security/app-sandbox).
+Changing the default or installing a login job does not enable it.
+
+A failed plan leaves the running service alone. Rerunning `install.sh`
+updates the record and restarts the server if the running command, key,
+packs, settings or installed launch files require it. After a configuration
+change, rerun installation and verification from the same checkout.
+
+### Recovery
+
+A crash ends mlx-serve, and launchd starts it again, at most
+once every 30 s. A lost GPU context does not end it. The server logs
+`GPU context lost`, refuses every request, and answers `/health` with 503
+`{"status":"gpu context lost"}`. `com.llmserver.mlx-serve-health` checks
+`/health` every minute. Only that exact response from the expected login
+job triggers a restart request. The monitor checks the command and sole
+listener before polling, takes `~/.mlx-serve/window.lock` for the decision
+and verifies the same process again. A held lock suppresses recovery.
+An out-of-memory error or a GPU timeout fails only its request.
+
+The monitor writes `~/.deep-mountain/serve/health-recovery` before requesting
+a restart. Even a failed request leaves that marker in place. Inspect the
+server and health logs if the service stays down. Two healthy observations
+of the same process at least a minute apart clear the marker and allow a
+future restart. A benchmark window with a retained lock requires
+[manual recovery](../bench/README.md#a-window).
+
+### Health after a model switch
+
+An inference request can finish while the engine still has background
+work pending. After switching models, including the final switch back to
+the default in `verify.sh --inference`, check readiness again before
+restoring a route or measuring latency. A loaded catalog entry alone
+does not confirm readiness.
+
+With the same verified owner and listener, HTTP 503 from `/health` with
+only `{"status":"warming"}` means wait and recheck health within a bounded
+interval. Require HTTP 200 with only `{"status":"ok"}` before proceeding.
+Do not resend the chat. A lost GPU context has a different response and
+follows the recovery procedure above. If ownership changes or the result
+is unclear, stop and investigate.
+
+## Before uninstalling
+
+Work from the Mac or arrange a fallback login first. Uninstall removes
+the battery watchdog but leaves power settings in place. On a laptop with
+sleep disabled, set `LLM_DISABLE_SLEEP=no` in the machine's `config.env`
+and rerun `sudo sh serve/harden.sh` to restore sleep first.
+
+Secure or disable Screen Sharing and Remote Login before proceeding.
+Uninstall removes the firewall restrictions and SSH configuration that
+limit access to the tailnet and require SSH keys. Sharing can remain on.
+
+Review `tailscale serve status` first. The uninstaller accepts an empty
+configuration or a single dedicated mapping to the server. It stops if it
+cannot confirm that withdrawing the route leaves no handlers. Run
+`sudo sh serve/uninstall.sh` only after reviewing the configuration.
+It lists what remains, including the API key, packs, client files and
+`launch.json`. A reinstall reuses the saved selection. Use `--choose`
+to change it.
+
+## Settings
+
+Place machine overrides in `config.env` at the Deep Mountain root.
+Use [config.env.example](../config.env.example) as a reference. Review
+this file as shell code before running administrative commands.
+
+| Setting | Default | What it sets |
+|---|---|---|
+| `LLM_USER` | current user or original caller under `sudo` | The account that runs the server and owns its key |
+| `LLM_TAG` | empty: one of your devices | A tag, such as `tag:llm-server`, to join as a tagged device |
+| `LLM_DISABLE_SLEEP` | `no` | `yes` keeps a laptop serving with the lid shut |
+| `LLM_BATTERY_SHUTDOWN_PCT` | `15` | Where the watchdog shuts a laptop down |
+| `LLM_HTTPS_PORT` | `443` | The tailnet HTTPS port of the endpoint |
+
+## What it installs
+
+| Path | Installed by | What |
+|---|---|---|
+| `/usr/local/bin/tailscaled`, `/Library/LaunchDaemons/com.tailscale.tailscaled.plist` | `tailscale.sh` | The daemon, restarted if it exits |
+| `/etc/ssh/sshd_config.d/200-llm-server.conf` | `harden.sh`, with Remote Login on | Keys only, from the tailnet only |
+| `/usr/local/etc/llm-server/pf-screensharing.conf`, `/Library/LaunchDaemons/com.llmserver.pf.plist` | `harden.sh` | The pf anchor `com.apple/250.llm-server`, loaded at boot |
+| `/usr/local/sbin/llm-battery-watchdog.sh`, `/Library/LaunchDaemons/com.llmserver.batterywatchdog.plist` | `harden.sh`, on a laptop with `LLM_DISABLE_SLEEP=yes` | The battery watchdog, every 60 s |
+| `/Library/Logs/llm-server/` | `harden.sh` | The pf job's and the watchdog's errors |
+| `~/Library/LaunchAgents/com.llmserver.mlx-serve.plist` | `install.sh` | The server, in your login session, restarted if it crashes |
+| `~/Library/LaunchAgents/com.llmserver.mlx-serve-health.plist`, `~/.deep-mountain/serve/mlx-serve-health.sh` | `install.sh`, from `health.py` | The health check, every 60 s |
+| `~/.deep-mountain/serve/ownership.py`, `health-started.plist` | `install.sh` | Login check and the last successfully loaded monitor definition |
+| `~/.deep-mountain/serve/mlx-serve.sb` | `install.sh`, from `config/mlx-serve.sb` | The sandbox profile the server runs under: no network egress but loopback, mode 644 |
+| `~/.config/llm-server/api-key` | `install.sh`, once | The API key, mode 600 |
+| `~/.mlx-serve/served/`, `~/.mlx-serve/model-settings.json` | `install.sh` | A link to each served pack, and their per-model settings |
+| `~/.deep-mountain/serve/launch.json`, `started`, `clients/` | `install.sh` | The plan it installed, the server's state at its last good start, and the client configs |
+| `~/Library/Logs/llm-server/` | launchd | The server's and the health check's logs |
+
+## Prepare an App Sandbox candidate
+
+The [signed trial guide](app-sandbox.md) covers the optional engine build,
+local signing, private catalog and inference checks, and rollback.
+It requires a unified installation with the selected packs available.
+The trial tools never install a service. Pause clients and withdraw the
+dedicated route before draining requests. Stop the monitor and then the
+live service before starting a trial worker.
+
+For a separate service account, review the
+[after-login controller](controller.md). The system job reserves
+the port while a Background job starts the worker and an Aqua job supplies
+the credential. After a [planned restart](controller.md#planned-restart)
+and FileVault login, the supervisor started both jobs automatically.
+Qwen4 Spellbreaker answered over HTTPS with the screen locked.
+The login installer does not load these jobs.
+
+## Rehearse a model copy
+
+This optional tool checks an existing per-model installation against
+its recorded recipe inputs. Run it as the serving user from the Deep
+Mountain root. It works offline and does not read the key, start the
+engine or install jobs.
+
+```sh
+python3 serve/layout.py --model inkling-2-mini
+```
+
+The inventory lists relative asset paths, logical sizes, recipe hashes,
+settings and proposed links. It checks file types and link targets without
+reading the weights. Repeat `--model` for more IDs or omit it for the full
+installed selection. A trial may select a single extra without the default.
+The current build layout and converted pack metadata are explicit allowlists.
+Review unexpected files before changing those lists.
+
+To rehearse a copy, allow space for a full independent copy. Choose an
+unused destination in a trusted private directory outside the installation.
+Hashing reads all selected files. It checks pinned regular packs and
+drafters against the recipe manifests. The remaining hashes, including the
+build, converted metadata and local variants, describe the local files.
+Check their provenance independently before trusting them.
+
+```sh
+umask 077
+scratch=$(mktemp -d) || exit 1
+scratch=$(cd "$scratch" && pwd -P) || exit 1
+python3 serve/layout.py --model inkling-2-mini --hash >"$scratch/review.json"
+```
+
+Review the manifest before proceeding. Keep it private. Use the same
+selection for the copy.
+
+```sh
+python3 serve/layout.py --model inkling-2-mini \
+  --manifest "$scratch/review.json" --stage "$scratch/release"
+```
+
+The tool verifies each digest, rebuilds relative links and writes
+`model-settings.json` keyed to the final served paths. It publishes the
+complete tree with an atomic rename that refuses an existing destination.
+A repeat verifies the existing tree, copies zero assets and stops on drift.
+After an interruption, inspect any leftover `.stage-*` directory before
+removing your own scratch files.
+
+The copy remains owned by the caller. A separate administrator step would
+be needed to install protected assets for another identity, regenerate
+settings for that location and verify ownership. Never run this checkout
+with sudo to create a protected release.
+
+## File credentials for a separate system job
 
 The optional `file-launch` command checks a credential as the unprivileged
 serving account. It emits a launch specification for review and leaves
@@ -211,177 +629,6 @@ HTTPS also requires the dedicated tailnet route. Both modes check health,
 response listing the expected models and contexts. They send no prompts
 and skip administrative checks. Record startup and verification times
 separately for comparison with the login job.
-
-### Administrator checklist
-
-After setup, after network or security changes, and during release
-qualification, verify the host separately. Keep a local recovery path.
-Run the following read-only system commands directly in a trusted terminal.
-
-```sh
-/usr/bin/sudo /sbin/pfctl -s info
-/usr/bin/sudo /sbin/pfctl -a com.apple/250.llm-server -sr
-/usr/bin/sudo /usr/sbin/lsof -nP -iTCP:22,88,5900 -sTCP:LISTEN
-```
-
-1. Check that pf is enabled. Compare the loaded anchor with
-   [the rules](config/pf-screensharing.conf). For TCP and UDP ports 88
-   and 5900, the tailnet exceptions must precede the blocks.
-2. For each listening sharing port, check that a LAN connection fails
-   and a new connection from an authorized tailnet client succeeds.
-   Check the [application firewall](#macos-application-firewall) separately.
-3. Confirm Remote Login is off and port 22 has no listener if SSH is
-   unused. If SSH is enabled, use the command below with the login name
-   and source address substituted. Repeat for a LAN client and for each
-   tailnet address family. Confirm password and keyboard-interactive
-   authentication are disabled. Compare `denyusers` with the
-   [SSH policy](config/sshd-tailnet-only.conf). The LAN client must be
-   denied and the intended tailnet clients must be eligible for key login.
-
-```sh
-/usr/bin/sudo /usr/sbin/sshd -T -C 'user=LOGIN,host=verify,addr=SOURCE'
-```
-
-Treat missing output or a failed command as an unresolved check. An empty
-listener list can be expected when all three services are off. Confirm
-their state in System Settings.
-
-## Before uninstalling
-
-Work from the Mac or arrange a fallback login first. Uninstall removes
-the battery watchdog but leaves power settings in place. On a laptop with
-sleep disabled, set `LLM_DISABLE_SLEEP=no` in the machine's `config.env`
-and rerun `sudo sh serve/harden.sh` to restore sleep first.
-
-Secure or disable Screen Sharing and Remote Login before proceeding.
-Uninstall removes the firewall restrictions and SSH configuration that
-limit access to the tailnet and require SSH keys. Sharing can remain on.
-
-Review `tailscale serve status` first. The uninstaller accepts an empty
-configuration or a single dedicated mapping to the server. It stops if it
-cannot confirm that withdrawing the route leaves no handlers. Run
-`sudo sh serve/uninstall.sh` only after reviewing the configuration.
-It lists what remains, including the API key, packs, client files and
-`launch.json`. A reinstall reuses the saved selection. Use `--choose`
-to change it.
-
-## Prepare the packs
-
-List the catalog as the serving user from the Deep Mountain root.
-
-```sh
-sh serve/install.sh --list-models
-```
-
-The list shows the required default, optional model IDs, selected extras
-(`[x]`) and pack folders. `present` checks only for `config.json`. Verify
-each pack against its own manifest. The login service defaults to
-`qwen4-35b-a3b`. The [signed trial](app-sandbox.md) defaults to
-`qwen4-35b-a3b-spellbreaker`. To run that trial, prepare the variant
-separately and include it in the installed selection.
-See [release limitations](../docs/releases.md#what-a-release-does-not-pin).
-
-1. Open the [Qwen4 guide](../recipes/qwen4-35b-a3b/README.md) or
-   [Inkling guide](../recipes/inkling-2-mini/README.md) and change into
-   that recipe's directory. Review the build directory before preparation.
-2. Before running `sh ../../bench/build.sh`, check that `src` in the recipe's
-   `bench/settings.json` points to a dedicated build tree. A rebuild forces
-   a checkout and cleans untracked files there. **Preserve local work first.**
-   Then run the preparation commands in the recipe guide.
-3. A matching installed binary lets the builder skip the source checkout.
-   If conversion requires engine sources, verify their revision and the
-   converter before fetching weights. The following commands run inside
-   the recipe directory. They prepare a missing tree and check the revision
-   without changing an existing tree.
-
-```sh
-(
-  set -e
-  src=$(python3 -c 'import json, os; print(os.path.expanduser(json.load(open("bench/settings.json"))["src"]))')
-  upstream=$(python3 -c 'import json; print(json.load(open("recipe.json"))["engine"]["git"])')
-  pin=$(python3 -c 'import json; print(json.load(open("recipe.json"))["engine"]["commit"])')
-  if [ ! -e "$src" ] && [ ! -L "$src" ]; then
-    git clone --no-checkout "$upstream" "$src"
-    git -C "$src" checkout --detach "$pin"
-  fi
-  test "$(git -C "$src" rev-parse HEAD)" = "$pin" || exit 1
-  echo "Source revision matches the recipe"
-)
-```
-
-If the revision differs, inspect the existing tree and preserve it before
-preparing a fresh one. A build can leave applied recipe patches. Check the
-converter path in the model guide. Finish each pack's own verification,
-then return to the Deep Mountain root and repeat the inventory.
-
-## Rehearse a model copy
-
-This optional tool checks an existing per-model installation against
-its recorded recipe inputs. Run it as the serving user from the Deep
-Mountain root. It works offline and does not read the key, start the
-engine or install jobs.
-
-```sh
-python3 serve/layout.py --model inkling-2-mini
-```
-
-The inventory lists relative asset paths, logical sizes, recipe hashes,
-settings and proposed links. It checks file types and link targets without
-reading the weights. Repeat `--model` for more IDs or omit it for the full
-installed selection. A trial may select a single extra without the default.
-The current build layout and converted pack metadata are explicit allowlists.
-Review unexpected files before changing those lists.
-
-To rehearse a copy, allow space for a full independent copy. Choose an
-unused destination in a trusted private directory outside the installation.
-Hashing reads all selected files. It checks pinned regular packs and
-drafters against the recipe manifests. The remaining hashes, including the
-build, converted metadata and local variants, describe the local files.
-Check their provenance independently before trusting them.
-
-```sh
-umask 077
-scratch=$(mktemp -d) || exit 1
-scratch=$(cd "$scratch" && pwd -P) || exit 1
-python3 serve/layout.py --model inkling-2-mini --hash >"$scratch/review.json"
-```
-
-Review the manifest before proceeding. Keep it private. Use the same
-selection for the copy.
-
-```sh
-python3 serve/layout.py --model inkling-2-mini \
-  --manifest "$scratch/review.json" --stage "$scratch/release"
-```
-
-The tool verifies each digest, rebuilds relative links and writes
-`model-settings.json` keyed to the final served paths. It publishes the
-complete tree with an atomic rename that refuses an existing destination.
-A repeat verifies the existing tree, copies zero assets and stops on drift.
-After an interruption, inspect any leftover `.stage-*` directory before
-removing your own scratch files.
-
-The copy remains owned by the caller. A separate administrator step would
-be needed to install protected assets for another identity, regenerate
-settings for that location and verify ownership. Never run this checkout
-with sudo to create a protected release.
-
-## Prepare an App Sandbox candidate
-
-The [signed trial guide](app-sandbox.md) covers the optional engine build,
-local signing, private catalog and inference checks, and rollback.
-It requires a unified installation with the selected packs available.
-The trial tools never install a service. Pause clients and withdraw the
-dedicated route before draining requests. Stop the monitor and then the
-live service before starting a trial worker.
-
-For a separate service account, review the
-[after-login controller](controller.md). The system job reserves
-the port while a Background job starts the worker and an Aqua job supplies
-the credential. After a [planned restart](controller.md#planned-restart)
-and FileVault login, the supervisor started both jobs automatically.
-Qwen4 Spellbreaker answered over HTTPS with the screen locked.
-The login installer does not load these jobs.
 
 ## Prepare a restricted trial
 
@@ -522,203 +769,6 @@ Restart the monitor. Restore only the saved mapping after local checks
 pass. Repeat [verification](#verification) and check the monitor's next
 run. If listener ownership or authentication is uncertain, keep the route
 closed and recover locally.
-
-## Choose models
-
-After joining the tailnet, run from the Deep Mountain root as the serving user.
-
-```sh
-sh serve/install.sh --choose
-```
-
-Enter comma-separated numbers for the extras you want to keep. The default
-is always included. Press Enter to keep the marked choices, `none` to clear
-the extras or `all` to select the current catalog. Use IDs for scripts
-because menu numbers can change.
-
-| Option | Effect |
-|---|---|
-| No option | A fresh interactive install offers the menu. A fresh unattended install uses only the default. Later runs keep the last rendered selection. |
-| `--list-models` | Show available models and local pack status without installing anything |
-| `--choose` | Show the menu again |
-| `--models ID1,ID2` | Replace the extras with these model IDs |
-| `--default-only` | Serve just the default |
-| `--all` | Select all entries currently in the catalog |
-
-The installer saves the selection in `launch.json` on this Mac, including
-when upgrading from the earlier full installation. New catalog entries
-stay off until selected. A changed default is always included.
-
-If the menu shows **No longer listed**, pressing Enter retries the retired
-IDs and fails. Enter the numbers you want to keep, `none` or `all`.
-A missing selected pack stops the plan before changing served links or
-restarting the service. Prepare the pack or run `--choose` again.
-
-Changing the selection can restart the server. Removing an extra removes
-its served link and generated client entry. The weights stay on disk.
-Rerun verification and [refresh client settings](clients.md). The exact
-[release comparison](../docs/releases.md) expects the entire release.
-
-## The server
-
-[service.py](service.py) reads each selected recipe from this checkout.
-[recipes.json](../recipes.json) records the local paths and content digests.
-Selected models share an engine and patch set. Adding a model requires a compatible
-recipe, a distinct pack and an entry in `models`. The current client format
-expects text, optional images and a reasoning map that includes `high`.
-Map each supported level to the effort the model accepts. Include `off`
-only if the model supports disabling reasoning.
-
-| Field | Effect |
-|---|---|
-| `build` | Engine folder under `~/.mlx-serve/builds` |
-| `env` | `none` ignores launch variables. `process` rejects conflicting values. `per-model` writes individual command-buffer limits and requires engine support. |
-| `args` | Server-wide overrides. Resolve flags here when recipes differ or only some specify a flag. |
-| `default` | Login model loaded at startup, listed first and selected by generated clients |
-| `app_default` | First model for the signed App Sandbox build, required when preparing its plan |
-| `models` → `app_sha256` | Digest of a model's served link and reviewed pack and drafter contents for the signed app |
-| `models` | Each client ID maps to a recipe, pack folder, display name, input types and thinking levels. |
-
-The served directory contains links to the selected packs. An entry for
-each link in `model-settings.json` prevents it from inheriting settings
-from the underlying pack. A model can appear in `/v1/models` while unloaded.
-Switching may involve loading weights. Check memory, latency and switching
-before expanding the configuration.
-
-The LaunchAgent reads the key at startup and requires it even on loopback.
-Tailscale Serve forwards to `127.0.0.1:8000`. The
-[sandbox profile](config/mlx-serve.sb) denies outbound connections except
-loopback. File writes, process execution and Mach IPC remain possible.
-The serving account can replace the profile. Verification checks the
-installed files, running plan and kernel egress policy.
-
-The login job and the earlier restricted system trial both depend on
-`sandbox-exec`. Apple
-[deprecated this command](https://developer.apple.com/forums/thread/661939).
-The separate [signed trial](app-sandbox.md) uses
-[App Sandbox](https://developer.apple.com/documentation/security/app-sandbox).
-Changing the default or installing a login job does not enable it.
-
-A failed plan leaves the running service alone. Rerunning `install.sh`
-updates the record and restarts the server if the running command, key,
-packs, settings or installed launch files require it. After a configuration
-change, rerun installation and verification from the same checkout.
-
-### Recovery
-
-A crash ends mlx-serve, and launchd starts it again, at most
-once every 30 s. A lost GPU context does not end it. The server logs
-`GPU context lost`, refuses every request, and answers `/health` with 503
-`{"status":"gpu context lost"}`. `com.llmserver.mlx-serve-health` checks
-`/health` every minute. Only that exact response from the expected login
-job triggers a restart request. The monitor checks the command and sole
-listener before polling, takes `~/.mlx-serve/window.lock` for the decision
-and verifies the same process again. A held lock suppresses recovery.
-An out-of-memory error or a GPU timeout fails only its request.
-
-The monitor writes `~/.deep-mountain/serve/health-recovery` before requesting
-a restart. Even a failed request leaves that marker in place. Inspect the
-server and health logs if the service stays down. Two healthy observations
-of the same process at least a minute apart clear the marker and allow a
-future restart. A benchmark window with a retained lock requires
-[manual recovery](../bench/README.md#a-window).
-
-### Health after a model switch
-
-An inference request can finish while the engine still has background
-work pending. After switching models, including the final switch back to
-the default in `verify.sh --inference`, check readiness again before
-restoring a route or measuring latency. A loaded catalog entry alone
-does not confirm readiness.
-
-With the same verified owner and listener, HTTP 503 from `/health` with
-only `{"status":"warming"}` means wait and recheck health within a bounded
-interval. Require HTTP 200 with only `{"status":"ok"}` before proceeding.
-Do not resend the chat. A lost GPU context has a different response and
-follows the recovery procedure above. If ownership changes or the result
-is unclear, stop and investigate.
-
-## Harden
-
-Turn on FileVault first (`sudo fdesetup enable`) and store the recovery key
-off the Mac. Plan for local unlock after a restart before relying on
-Screen Sharing. The server runs in the serving user's login session. If
-you need Screen Sharing, open its details in System Settings > General >
-Sharing. Choose **Only these users**. Add and verify your account before
-removing broader groups. Turn off **Anyone may request permission to
-control screen** and **VNC viewers may control screen with password**. If
-you use Screen Sharing over the local network, reconnect over
-`<machine>.<tailnet>.ts.net` first, because the pf rules drop it.
-
-`harden.sh` limits Screen Sharing (port 5900) and Kerberos (port 88) to the
-tailnet with pf rules that load at boot. If Remote Login is on, SSH accepts
-keys only, from the tailnet only, and the script stops first if
-`~/.ssh/authorized_keys` holds no key. It keeps the Mac awake on mains power.
-
-**Laptops.** A closed lid sleeps the Mac, which stops serving. To serve with
-the lid shut, set `LLM_DISABLE_SLEEP=yes` and run `harden.sh` again. A
-watchdog then shuts the Mac down at 15% battery
-(`LLM_BATTERY_SHUTDOWN_PCT`). This mode was tested on mains power only.
-
-On a dedicated Mac that doesn't receive AirPlay streams, turn off AirPlay
-Receiver in System Settings > General > AirDrop & Continuity.
-
-### macOS application firewall
-
-The [application firewall](https://support.apple.com/guide/mac-help/change-firewall-settings-on-mac-mh11783/mac)
-is separate from the pf rules above. Neither `harden.sh` nor `verify.sh`
-manages its app list. Arrange local access before changing it.
-
-1. In System Settings > Network > Firewall, turn on the firewall. In
-   **Options**, leave **Block all incoming connections** off when using
-   sharing services. Review the allowed apps.
-2. For the daemon installed by `tailscale.sh`, allow incoming connections
-   to `/usr/local/bin/tailscaled`. Use **+** and **⇧⌘G** to enter the path.
-   Keep `mlx-serve` on loopback. It needs no LAN firewall exception.
-3. From an approved client, [check model discovery](clients.md#discover-the-models).
-   Expect HTTP 401 without a key and 200 with the configured model IDs
-   when authenticated. Test a new management connection separately.
-
-On macOS 27.3 with Tailscale 1.106.7, enabling the firewall left local
-health checks working while HTTPS timed out before TLS. Adding the daemon
-to the allow list restored HTTPS. If a client still times out, check
-`tailscale serve status`, the daemon's firewall entry and the client's
-[tailnet grants](https://tailscale.com/docs/reference/syntax/grants).
-Use [policy tests](https://tailscale.com/docs/reference/syntax/policy-file#tests)
-to check each intended address family and keep administration ports
-closed to inference-only clients.
-
-## Settings
-
-Place machine overrides in `config.env` at the Deep Mountain root.
-Use [config.env.example](../config.env.example) as a reference. Review
-this file as shell code before running administrative commands.
-
-| Setting | Default | What it sets |
-|---|---|---|
-| `LLM_USER` | current user or original caller under `sudo` | The account that runs the server and owns its key |
-| `LLM_TAG` | empty: one of your devices | A tag, such as `tag:llm-server`, to join as a tagged device |
-| `LLM_DISABLE_SLEEP` | `no` | `yes` keeps a laptop serving with the lid shut |
-| `LLM_BATTERY_SHUTDOWN_PCT` | `15` | Where the watchdog shuts a laptop down |
-| `LLM_HTTPS_PORT` | `443` | The tailnet HTTPS port of the endpoint |
-
-## What it installs
-
-| Path | Installed by | What |
-|---|---|---|
-| `/usr/local/bin/tailscaled`, `/Library/LaunchDaemons/com.tailscale.tailscaled.plist` | `tailscale.sh` | The daemon, restarted if it exits |
-| `/etc/ssh/sshd_config.d/200-llm-server.conf` | `harden.sh`, with Remote Login on | Keys only, from the tailnet only |
-| `/usr/local/etc/llm-server/pf-screensharing.conf`, `/Library/LaunchDaemons/com.llmserver.pf.plist` | `harden.sh` | The pf anchor `com.apple/250.llm-server`, loaded at boot |
-| `/usr/local/sbin/llm-battery-watchdog.sh`, `/Library/LaunchDaemons/com.llmserver.batterywatchdog.plist` | `harden.sh`, on a laptop with `LLM_DISABLE_SLEEP=yes` | The battery watchdog, every 60 s |
-| `/Library/Logs/llm-server/` | `harden.sh` | The pf job's and the watchdog's errors |
-| `~/Library/LaunchAgents/com.llmserver.mlx-serve.plist` | `install.sh` | The server, in your login session, restarted if it crashes |
-| `~/Library/LaunchAgents/com.llmserver.mlx-serve-health.plist`, `~/.deep-mountain/serve/mlx-serve-health.sh` | `install.sh`, from `health.py` | The health check, every 60 s |
-| `~/.deep-mountain/serve/ownership.py`, `health-started.plist` | `install.sh` | Login check and the last successfully loaded monitor definition |
-| `~/.deep-mountain/serve/mlx-serve.sb` | `install.sh`, from `config/mlx-serve.sb` | The sandbox profile the server runs under: no network egress but loopback, mode 644 |
-| `~/.config/llm-server/api-key` | `install.sh`, once | The API key, mode 600 |
-| `~/.mlx-serve/served/`, `~/.mlx-serve/model-settings.json` | `install.sh` | A link to each served pack, and their per-model settings |
-| `~/.deep-mountain/serve/launch.json`, `started`, `clients/` | `install.sh` | The plan it installed, the server's state at its last good start, and the client configs |
-| `~/Library/Logs/llm-server/` | launchd | The server's and the health check's logs |
 
 ## Tests
 

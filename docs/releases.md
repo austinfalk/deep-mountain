@@ -2,8 +2,11 @@
 
 Each [login-service release](../releases/) has a tag, a JSON manifest
 and Markdown notes. Main can advance between releases. Use the tag and
-matching layout when reproducing one. Signed source candidates have
-their own inputs and trial results below.
+matching layout when reproducing one. For a signed worker, check the
+[app inputs](#checking-the-signed-candidate) and [controller](../serve/controller.md#check-a-release-without-starting-it)
+separately. The [handoff and restart results](../serve/controller.md#live-handoff)
+describe one protected installation. The release manifests below cover
+the login service.
 
 ## Checking the signed candidate
 
@@ -88,6 +91,41 @@ ignore options and install the entire catalog. The tagged installer
 can fetch recipe commits into a local cache, and the tagged verifier
 may require administrator access. Retain the old repositories and caches
 if you need to reproduce those versions.
+
+## Moving from separate model repositories
+
+Keep the previous checkouts for rollback. Finish any active benchmark
+windows and review queued jobs before switching tools. Compare the local
+`config.env` files and carry the settings for the serving Mac into one
+ignored `config.env` at the Deep Mountain root. It contains shell code,
+so inspect it before running any setup command. Never commit it.
+
+Run service commands at the root. For pack preparation and benchmarks,
+enter the relevant `recipes/` folder and follow its README. Keep existing
+packs, builds, client files, keys and results in place. A checkout alone
+does not update installed jobs. Review [the service guide](../serve/README.md)
+before rerunning the installer.
+
+Use the original checkout for preflight verification. Its installed
+`launch.json` records Git commits. The new verifier and asset inventory
+require local content digests, so expect a mismatch until a reviewed
+`sh serve/install.sh` at the new root records the selection. Then run
+`sh serve/verify.sh --inference`. To roll back, rerun the previous installer
+with its original configuration and model selection, then verify there.
+To reproduce a tagged release, use
+[the instructions for its layout](#earlier-releases-with-separate-model-repositories).
+
+### Import history
+
+The starting snapshots came from `inkling-2-mini-m1-max` at
+`db1a209e088468ae0b757bc11a35dc1ef05739bb` and `qwen4-35b-a3b-m1-max`
+at `cf39c5005863395e2dc57698bee7494a36218ad8`. Their identical engine
+patches live in [patches](../patches/). The [Inkling](../recipes/inkling-2-mini/bench/frozen/index.json)
+and [Qwen4](../recipes/qwen4-35b-a3b/bench/frozen/index.json) benchmark indexes
+preserve inputs from earlier commits in their respective repositories.
+Each entry names the source revision and path with a `.txt` suffix and
+records the SHA-256 of the original bytes. Treat these as data. Release
+manifests retain the revisions they qualified.
 
 ## What a release does not pin
 
