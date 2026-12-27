@@ -34,7 +34,7 @@ They are private. The checkout, build tools, signing user and controller
 are trusted. A digest mismatch blocks startup. The local records cannot
 protect against an attacker who controls the signing account.
 
-## One server session
+## One foreground session
 
 The controller takes the shared GPU lock. It checks for another engine
 or independent controller, initializes the app container and writes

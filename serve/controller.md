@@ -1,121 +1,148 @@
 # Automatic startup after login
 
-The [local command](README.md) runs while its terminal stays open.
-Automatic startup requires an administrator to install three protected
-launchd jobs. This repository provides their definitions, the startup
-protocol and verification code. It does **not** provision accounts,
-enroll a Mac or install the site-specific programs and network route.
+Use `./deep-mountain install` on a **fresh Mac** if you want the server
+to start after you sign in. To try a model without changing accounts or
+login jobs, use [`./deep-mountain start`](README.md) instead.
 
-Use `./deep-mountain build` to prepare the signed app for inspection.
-Choose the models at build time. A single Qwen4 Spellbreaker pack is
-sufficient for the protocol. The [recorded restart](#planned-restart)
-used all four models.
+The protected jobs have passed a planned restart on one prepared Mac.
+The new installer still needs a complete run on a clean Mac. It handles
+first installation only. It won't replace an existing service.
 
-## Who owns each decision
+## Install
 
-| Job | Responsibility |
-|---|---|
-| System supervisor | Reserve the loopback listener across user sessions, verify the login and worker, authorize one start and control HTTPS publication. |
-| Background holder | Take the GPU gate as a separate restricted account, borrow the listener and start the sandboxed worker. |
-| Aqua issuer | Verify the serving login, supply the credential to the verified worker, test authenticated readiness and renew permission. |
-
-The system can hold the port before FileVault unlock. A TCP connection
-alone cannot authorize inference. The [login coordinator](controller_login.py)
-requires a completed Aqua session and the restricted account's existing
-Background domain. Locking the screen preserves the login. Signing out
-ends authorization.
-
-## Check a release without starting it
+1. Complete the [Mac prerequisites](README.md#prerequisites). Install
+   Apple's Command Line Tools in addition to Xcode. Use a trusted
+   checkout on a local APFS volume. The serving login's home and the
+   system data directory must support APFS clones between them.
+2. Sign in to the desktop as the user who will serve models. Stop any
+   foreground server and close its clients. Reserve loopback port 8000
+   for Deep Mountain. Check that no proxy already forwards to that port.
+3. From the repository root, run this command as your normal user.
+   The installer asks for administrator approval in the terminal.
 
 ```sh
-python3 scripts/check-controller.py docs/controller.json
+./deep-mountain install
 ```
 
-This checks the [controller sources](../docs/controller.json) and
-[app inputs](../docs/app-candidate.json). The local build also writes
-`app.sha256` and `controller.sha256` with its private receipt. The first
-binds the exact selected models, build inventory and inspected app to
-the public inputs. The second binds that result to the controller.
-Neither file proves who installed the app or what is running.
+The default is Qwen4 Spellbreaker alone. On the first build, you can
+[add models](README.md#choose-models) with `--model ID` or `--all`.
+The installer can reuse a verified app built by `build` or `start` from
+the same revision. Choose [private HTTPS](#private-https) at installation
+time if you need it.
 
-## Installation contract
+Wait for `Ready`. The terminal can then close. Check the service and
+ask the default model a question from the serving login.
 
-1. Establish the login and restricted accounts, independent GPU gate,
-   private directories and enrollment under administrative control.
-   Inspect the signed app against its receipt. Protect the copy and
-   [verify the installed tree](app_protected.py) as the restricted user.
-   Pin code, permissions, signing identity and any reviewed post-launch
-   root metadata. Never run a writable checkout as root.
-2. Render and verify the [three job definitions](controller_launch.py)
-   with `supervised` and `verify_supervised`. Only the supervisor belongs
-   in LaunchDaemons. Keep the other definitions in their protected
-   release directories. Pin the site programs that call
-   [the three startup functions](controller_startup.py).
-3. Supply the native [observer](controller_observe.c) and
-   [identity checks](app_identity.c) in a protected library. Verify
-   the boot, login audit session, jobs, process identities and peers.
-   Use private channels for the [listener](controller_listener.py),
-   [supervisor links](controller_link.py) and [issuer stream](controller_session.py).
-4. The holder passes the worker an unlinked, read-only file.
-   The issuer writes the key once after the supervisor matches the
-   waiting worker's reader to the writer. The original key stays with
-   the login account. The [credential checks](controller_credential.py)
-   refuse a missing, replaced or malformed input.
-5. Require [authenticated readiness](controller_health.py) for the
-   exact model set in the approved plan, including the loaded default.
-   Verify the accepted connection and authorization before publication.
-   The [supervisor](controller_supervisor.py) independently checks the
-   worker. A warming response cannot open the route.
+```sh
+./deep-mountain status
+./deep-mountain ask "What is 3 + 3? Reply with one digit."
+```
 
-## Routing and recovery
+Expect `ready` and `6`. The [client wrapper](clients.md) also works
+after login. Locking the screen preserves the login. Signing out ends
+authorization. The system allows one startup attempt per boot.
 
-For private HTTPS, the operator supplies a verified transport to the
-local Tailscale API. Use a [foreground session](controller_foreground.py)
-on a dedicated node. Verify the complete configuration before and
-after each change. Withdraw only that session, then confirm route
-removal and drain outstanding requests.
+## Private HTTPS
 
-An [active marker](controller_guard.py) records a start before the
-supervisor lends the socket. An interrupted attempt can block startup
-across a reboot. Keep the listener reserved. Before reconciling the
-marker under exclusive administrative control, verify that the route
-is absent, the worker has exited and the gate is free. Avoid blind retries.
+By default the installer uses loopback only and leaves Tailscale alone.
+To publish a dedicated HTTPS route, use this command **in place of** the
+install command above.
 
-## Verification scope
+```sh
+./deep-mountain install --tailscale
+```
 
-The observations below used the [recorded controller inputs](../docs/controller-2026-12-26.json)
-and [signed app inputs](../docs/app-candidate-2026-12-26.json). They
-cover one protected deployment. They do not establish that a new
-installation, a different selection or an uncontrolled restart works.
+Use a dedicated, signed-in node with a root-owned `tailscaled` daemon,
+HTTPS enabled and an empty Serve configuration. The [local transport](controller_transport.py)
+checks the v1.106.7 protocol. It requires the daemon's Unix socket at
+`/private/var/run/tailscaled.socket`. The installer does not install
+Tailscale, change access rules or sign in for you.
 
-## Live handoff
+Allow only trusted clients in your tailnet policy. The supervisor pins the
+local node and publishes its HTTPS root on port 443 after authenticated
+readiness. Use `https://<machine>.<tailnet>.ts.net/v1` with the serving
+login's API key. Transfer the key through a trusted secret manager. All
+clients with that key share access to every installed model.
 
-On 26 December 2026 the installed system supervisor started both user
-jobs in an existing desktop session. The signed worker loaded Qwen4
-Spellbreaker first. The original login jobs were inactive.
-
-With the screen locked, a client on the serving Mac used the dedicated
-HTTPS route. An anonymous catalog request returned 401. With the existing
-credential the client saw all four models and received the expected
-answer from Spellbreaker. The worker and route remained active after
-the operator exited.
+The route belongs to one [foreground session](controller_foreground.py).
+Do not change Serve while the service is active. The supervisor closes
+only its own session on a clean drain.
 
 ## Planned restart
 
-Pause clients and automatic retries. Ask the verified issuer to stop.
-Confirm that the route is gone, requests have drained, the worker and
-user jobs have exited cleanly, and the supervisor has recorded retirement.
-Keep the supervisor registered. An uncleared active marker blocks service
-on the next boot.
+1. Pause client requests and automatic retries.
+2. Run `./deep-mountain drain` from the serving login. Wait for
+   `Automatic server retired.` The supervisor withdraws its HTTPS route
+   if present, allows requests to finish and confirms the worker exited.
+3. Check `./deep-mountain status` for `retired` before restarting the Mac.
+   The system job keeps the port reserved. Draining ends service for
+   this boot.
+4. Restart normally, unlock FileVault and sign in to the same desktop
+   account. Check `status` and repeat the question above before resuming
+   clients.
 
-On 26 December 2026 the operator followed this procedure, restarted the Mac,
-unlocked FileVault and signed in. The supervisor verified the desktop
-session and existing Background domain, then started both user jobs
-automatically. The loopback listener was present while the model loaded.
-HTTPS opened after readiness.
+## If startup stops
 
-With the screen locked, a client on the same Mac repeated the HTTPS check.
-The anonymous request returned 401. The authenticated catalog listed all
-four models with Qwen4 Spellbreaker first and loaded. Spellbreaker answered
-the request correctly. This check covered one clean restart. Recovery
-after a sudden power loss can still require administrative review.
+- **Waiting** — The supervisor needs the serving user's completed desktop
+  login and the restricted account's Background domain. It checks again
+  while waiting. For HTTPS it also needs the enrolled node online.
+- **Verifying** — The holder checks the signed app and weights, prepares
+  the sandbox container and starts the worker. Check `status` again.
+  A listening port alone does not mean the service is ready.
+- **Incomplete installation** — Stop before retrying. Have an administrator
+  inspect the account, group and directories below. An interrupted install
+  can leave protected state before the system job exists. Setup refuses
+  to adopt or overwrite it. Keep the original app and login key private.
+- **Failed or interrupted startup** — A crash or power loss can leave an
+  [active marker](controller_guard.py) that blocks another start, even
+  across a reboot. Keep the listener reserved. Before any administrative
+  recovery, verify the route is absent, the worker has exited and the
+  GPU gate is free. Never clear a marker or replace a key to force startup.
+
+## Installation contract
+
+The [installer](controller_install.py) checks the source manifests and
+signed app before requesting administrator approval. The administrator
+process receives a digest-checked copy of the required sources, public
+signing identifiers, the receipt and key metadata. It compiles the
+native observer in a private directory. The [protected copy](controller_stage.py)
+uses the receipt to clone and verify the selected files and recreate
+approved links. Installed jobs load from protected directories, independent
+of the checkout.
+
+| Item | Purpose |
+|---|---|
+| `_deepmountain` | Hidden non-login service account and dedicated group |
+| `/private/var/db/deep-mountain-service` | Service account home and sandbox container |
+| `/private/var/db/deep-mountain` | Protected app, holder and exclusive GPU gate |
+| `/private/var/db/deep-mountain-control` | Supervisor, issuer, release records and boot state |
+| `/Library/LaunchDaemons/com.llmserver.mlx-serve-controller.plist` | System supervisor registration |
+| `~/.deep-mountain-app/access/api-key` | Persistent credential owned by the serving login |
+
+Only the supervisor runs as root. The [three jobs](controller_launch.py)
+have separate responsibilities.
+
+- The **system supervisor** reserves the loopback listener and verifies
+  the login, jobs, app metadata, connections and worker. It owns any HTTPS
+  publication.
+- The **Background holder** takes the GPU gate and verifies the [protected
+  app](app_protected.py) before launching it as the restricted account.
+  On first initialization the supervisor records the app directory's
+  identity and exact permitted metadata. Subsequent starts reject drift.
+- The **Aqua issuer** runs as the serving login. It delivers the key
+  through a verified, unlinked file and checks [authenticated readiness](controller_health.py)
+  for the exact model selection. It renews authorization while the login
+  remains active.
+
+## Verification scope
+
+On 26 December 2026 a separately provisioned installation started in an
+existing desktop session and again after a clean drain, restart, FileVault
+unlock and login. With the screen locked, a client on that Mac saw an
+anonymous HTTPS request denied, all four models with Qwen4 Spellbreaker
+loaded first, and a correct authenticated answer.
+
+That test used the [recorded controller](../docs/controller-2026-12-26.json)
+and [signed app inputs](../docs/app-candidate-2026-12-26.json). It did not
+exercise this fresh installer, a one-model reboot or recovery after a
+power loss.

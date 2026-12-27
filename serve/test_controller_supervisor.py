@@ -129,6 +129,23 @@ class Publication(unittest.TestCase):
     def evaluate(self):
         self.attempt._route(self.issuer, self.holder, deadline())
 
+    def test_loopback_only_probes_and_drains_without_any_routing_authority(self):
+        login = replace(LOGIN, rehearsal=False)
+        grant = login.grant("d" * 32)
+        self.site.local_ready.return_value = self.site.draining.return_value = None
+        self.attempt = _Attempt(self.site, login, grant, self.observer, Endpoint.local(), self.check)
+        self.local()
+        self.site.local_ready.assert_not_called()
+        self.evaluate()
+        self.evaluate()
+        self.probe.assert_called_once()
+        self.site.local_ready.assert_called_once_with(grant, 62)
+        self.site.target.assert_not_called()
+        self.attempt.inspect(b"W", 62, 0, 0, 0, 0)
+        self.site.draining.assert_called_once_with(62)
+        with self.assertRaises(Refused):
+            self.attempt.endpoint.check(False, active=True)
+
     def test_local_health_does_not_publish_and_withdrawal_is_terminal(self):
         self.local()
         self.evaluate()

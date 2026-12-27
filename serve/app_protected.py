@@ -53,10 +53,10 @@ def inventory(record):
     return files, links
 
 
-def _installed_root(path, info, macl_sha256):
-    """Match an independently reviewed, post-launch directory attribute."""
-    if sys.platform != "darwin" or type(macl_sha256) is not str or not re.fullmatch("[0-9a-f]{64}", macl_sha256):
-        raise ValueError("invalid installed app metadata pin")
+def root_attributes(path, info):
+    """Snapshot only the normal app-root attributes and an optional 72-byte MACL."""
+    if sys.platform != "darwin":
+        raise ValueError("expected a macOS app root")
     lib = ctypes.CDLL(None)
     integer, size = ctypes.c_int, ctypes.c_size_t
     lib.flistxattr.argtypes = (integer, ctypes.c_void_p, size, integer)
@@ -65,15 +65,36 @@ def _installed_root(path, info, macl_sha256):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         names = ctypes.create_string_buffer(128)
-        data = ctypes.create_string_buffer(72)
         n = lib.flistxattr(fd, names, len(names), 0x0020)  # XATTR_SHOWCOMPRESSION
-        if (not os.path.samestat(info, os.fstat(fd)) or n <= 0
-                or sorted(names.raw[:n].split(b"\0")) != [b"", b"com.apple.macl", b"com.apple.provenance"]
-                or lib.fgetxattr(fd, b"com.apple.macl", data, len(data), 0, 0) != len(data)
-                or hashlib.sha256(data.raw).hexdigest() != macl_sha256):
-            raise ValueError("installed app metadata changed")
+        attrs = sorted(names.raw[:n].split(b"\0"))
+        provenance, macl = b"com.apple.provenance", b"com.apple.macl"
+        if (n < 0 or attrs not in ([b""], [b"", provenance], [b"", macl, provenance])
+                or not os.path.samestat(info, os.fstat(fd))):
+            raise ValueError("unexpected app root metadata")
+
+        def digest(name):
+            if name not in attrs:
+                return None
+            data = ctypes.create_string_buffer(72 if name == macl else 128)
+            count = lib.fgetxattr(fd, name, data, len(data), 0, 0)
+            if count <= 0 or (name == macl and count != 72):
+                raise ValueError("invalid app root metadata")
+            return hashlib.sha256(data.raw[:count]).hexdigest()
+
+        result = digest(provenance), digest(macl)
+        if info.st_ctime_ns != os.fstat(fd).st_ctime_ns or not os.path.samestat(info, path.lstat()):
+            raise ValueError("app root changed during inspection")
+        return result
     finally:
         os.close(fd)
+
+
+def _installed_root(path, info, macl_sha256):
+    """Match an independently reviewed, post-launch directory attribute."""
+    if type(macl_sha256) is not str or not re.fullmatch("[0-9a-f]{64}", macl_sha256):
+        raise ValueError("invalid installed app metadata pin")
+    if root_attributes(path, info)[1] != macl_sha256:
+        raise ValueError("installed app metadata changed")
 
 
 def _physical(app, files, links, group, *, root_macl_sha256=None):

@@ -6,7 +6,7 @@ Qwen4 and both Inkling 2 Mini variants. This default reflects the
 operator's choice. The login service kept regular Qwen4.
 
 These measurements cover the local trials. The later
-[live handoff](../serve/controller.md#live-handoff) used the existing
+[live handoff](../serve/controller.md#verification-scope) used the existing
 credential and verified HTTPS while the screen was locked.
 
 - **Startup.** The [protected trial](#isolation-and-recovery) worked
@@ -41,10 +41,10 @@ the standalone `--catalog` and `--smoke` commands offline. Their complete
 live startup and teardown remain unverified. Each command needs the
 same lock as the supervisor.
 
-The protected run also used a private administrator controller. Repeating
-it requires that controller and the prepared service account. The public
-checkout installs neither. All timing and quality results below come from
-the signed-in account unless specified otherwise.
+The protected run used a private administrator controller and a prepared
+service account. It predates the [fresh installer](../serve/controller.md).
+All timing and quality results below come from the signed-in account
+unless specified otherwise.
 
 ### Readiness after a model switch
 

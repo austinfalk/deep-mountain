@@ -14,20 +14,26 @@ Switching models can take time.
 ## Use an OpenAI-compatible client
 
 Run a trusted program with `./deep-mountain client COMMAND [ARG ...]`.
-The wrapper reads the current session over a private Unix socket and
-sets three environment variables for that program.
+The wrapper sets three environment variables for that program.
 
 | Variable | Value |
 |---|---|
 | `OPENAI_BASE_URL` | This session's loopback URL including `/v1` |
-| `OPENAI_API_KEY` | A temporary bearer token |
+| `OPENAI_API_KEY` | The active server's bearer token |
 | `OPENAI_MODEL` | `qwen4-35b-a3b-spellbreaker` |
 
 Confirm your client honors the base URL and uses the intended model for
 background tasks too. It receives the key and can pass it to child
 processes. Avoid commands that dump the environment, log headers or
-forward requests to another provider. Restart the client after restarting
-the server. Each new session uses a different endpoint and credential.
+forward requests to another provider.
+
+For `start`, the wrapper gets a temporary key and port through a private
+Unix socket. Restart the client after restarting the server.
+
+For [automatic startup](controller.md), the wrapper checks the current
+boot, jobs and worker before reading the serving login's persistent key.
+The local endpoint stays on loopback port 8000. Keep that key private
+across restarts. Close clients and pause retries before draining.
 
 To list the models without installing a client library, run this in a
 second terminal.
@@ -53,10 +59,9 @@ finally:
 PY
 ```
 
-Only the selected models should appear. For a remote client, use a
-[protected deployment](controller.md) with a verified HTTPS endpoint
-and a separate operator-provided credential. Keep that credential in
-the client's secret store. Never publish or forward a local session.
+Only the selected models should appear. For a remote client, configure
+[private HTTPS](controller.md#private-https) at installation. Keep the
+credential in the client's secret store. Never forward a foreground session.
 
 ## Before acting on a response
 

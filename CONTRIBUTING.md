@@ -55,7 +55,7 @@ python3 scripts/check-recipe.py --registry
 python3 serve/service.py check
 ```
 
-For changes to the [signed app or controller](serve/controller.md#check-a-release-without-starting-it),
+For changes to the [signed app or controller](docs/releases.md#check-the-checkout),
 review the candidate inputs separately. Preserve the measurements with
 the revision they describe. A successful source check cannot verify a
 local signature or a running worker.
