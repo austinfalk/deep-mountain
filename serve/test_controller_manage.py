@@ -1,0 +1,125 @@
+"""Simulated enrollment. No launchd, process inspection or credential access."""
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import controller_launch
+import controller_manage as manage
+
+
+class Manage(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        def mock(obj, name, **kwargs):
+            return stack.enter_context(patch.object(obj, name, **kwargs))
+
+        site = manage.site
+        for name in ("getuid", "geteuid", "getgid", "getegid"):
+            mock(os, name, return_value=101)
+        tag, boot, enrollment = "app-" + "a" * 16, "b" * 32, "c" * 32
+        account = SimpleNamespace(pw_uid=123, pw_gid=123, pw_dir=str(site.HOME), pw_shell="/usr/bin/false")
+        image = "/fixture/python"
+        config = dict(tag=tag, login_uid=101, login_gid=101, service_uid=123, enrollment=enrollment,
+                      release="d" * 64, key_metadata=[], image=image, receipt={"plan": {"default": "demo"}})
+        raw = json.dumps(config).encode()
+        seal = hashlib.sha256(raw).hexdigest()
+        root = site.CONTROL / "releases" / tag
+        definitions = controller_launch.supervised(account, 101, tag, rehearsal=False)
+        self.files = {manage.DAEMON: definitions[1], root / "pinned.json": raw,
+                      site.CONTROL / "mode": f"1 hold {enrollment}\n".encode()}
+        self.files.update({root / (role + ".plist"): xml for role, xml in zip(site.ROLES, definitions[1::2])})
+        self.x = site.CONTROL / "run" / boot
+        self.files[self.x / "reserved"] = json.dumps([11, seal]).encode()
+        facts = dict(boot=boot, seal=seal, asid=42, pids=dict(supervisor=11, issuer=12, holder=13))
+        self.files[self.x / "attested"] = json.dumps(facts).encode()
+        self.files[self.x / "identities"] = b'[[11,0,0,1],[12,101,101,2],[13,123,123,3],17]'
+        self.files[self.x / "ready"] = b'[14,17]'
+        mock(site, "boot", return_value=boot)
+        mock(site, "read", side_effect=self.files.__getitem__)
+        mock(site, "account", return_value=account)
+        mock(manage, "_present", side_effect=lambda p: p in self.files)
+        mock(Path, "lstat", return_value=SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o711))
+        mock(manage.asset_copy, "_no_acl")
+        mock(manage.launch._Job, "verify")
+        mock(site, "engines", return_value={14})
+        worker = site.BASE / "releases" / tag / "DeepMountain.app" / manage.app_protected.MAIN
+        self.rows = {"11": "0 0 1 " + image, "12": "101 101 1 " + image, "13": "123 123 1 " + image,
+                     "14": "123 123 13 " + str(worker)}
+        mock(site, "text", side_effect=lambda *a: self.rows[a[3]])
+        self.issuer = "gui/101/" + manage.service.LABEL + "-issuer"
+        self.jobs = {"system/" + manage.service.LABEL + "-controller": f"path = {manage.DAEMON}\nruns = 1\npid = 11",
+                     self.issuer: f"path = {root}/issuer.plist\nruns = 1\npid = 12\nasid = 42"}
+        mock(manage.launch, "_print", side_effect=self.jobs.__getitem__)
+        self.call = mock(manage.launch, "_call")
+        self.key = mock(manage.controller_session, "LoginKey")
+        self.out = stack.enter_context(patch("builtins.print"))
+
+    def test_uncertain_installation_is_never_absent(self):
+        with patch.object(manage, "_present", side_effect=PermissionError), self.assertRaises(ValueError):
+            manage.installed()
+        self.files.clear()
+        with self.assertRaisesRegex(ValueError, "Start the local server"):
+            manage.session()
+        self.files[manage.site.HOME] = None
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            manage.status()
+        self.key.assert_not_called()
+
+    def test_session_requires_listener_and_worker_proof_before_read(self):
+        self.files[self.x / "ready"] = b'[14,18]'
+        with self.assertRaises(ValueError):
+            manage.session()
+        self.files[self.x / "ready"] = b'[14,17]'
+        self.rows["14"] = "123 123 1 /other"
+        with self.assertRaises(ValueError):
+            manage.session()
+        self.key.assert_not_called()
+
+    def test_session_and_drain_are_bound_to_one_worker(self):
+        port, token, model, live = manage.session()
+        self.assertEqual((port, model), (manage.service.PORT, "demo"))
+        self.assertIs(token, self.key.return_value.read.return_value)
+        live()
+
+        def retire(_):
+            self.files[self.x / "draining"] = self.files[self.x / "retired"] = b'14'
+            self.jobs.clear()
+
+        with patch.object(manage.time, "sleep", retire):
+            manage.drain()
+        self.call.assert_called_once_with("/bin/launchctl", "kill", "SIGUSR1", self.issuer)
+        with self.assertRaises(ValueError):
+            live()
+        manage.status()
+        self.assertIn("retired", self.out.call_args.args[0])
+
+    def test_drain_refuses_changed_issuer_or_retirement_for_another_worker(self):
+        original = self.jobs[self.issuer]
+        self.jobs[self.issuer] = original.replace("pid = 12", "pid = 42")
+        with self.assertRaises(ValueError):
+            manage.drain()
+        self.call.assert_not_called()
+        self.jobs[self.issuer] = original
+        self.files[self.x / "draining"] = b'14'
+        self.files[self.x / "retired"] = b'15'
+        with self.assertRaises(ValueError):
+            manage.status()
+
+    def test_wait_stops_on_job_failure_without_credentials(self):
+        del self.files[self.x / "ready"]
+        self.jobs[self.issuer] = "last exit code = 43"
+        with self.assertRaises(ValueError), patch.object(manage.time, "sleep", side_effect=AssertionError):
+            manage.wait_ready()
+        self.key.assert_not_called()
+        self.call.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

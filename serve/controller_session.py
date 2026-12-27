@@ -79,6 +79,10 @@ class LoginKey:
     The expected tuple is device, inode, modification time in ns, size and
     permissions. An altered or missing key stops the handoff. Do not regenerate.
     """
+    @staticmethod
+    def path():
+        return Path.home() / ".deep-mountain-app" / "access" / "api-key"
+
     def __init__(self, expected):
         require(len(expected) == 5 and all(type(v) is int for v in expected)
                 and 0 < expected[3] < 4096 and expected[4] == 0o600)
@@ -100,7 +104,11 @@ class LoginKey:
 
     def __call__(self, grant):
         require(grant.port == service.PORT and not grant.catalog_only and protocol._self() == grant.issuer)
-        path = service.paths(Path.home())["key_file"]
+        return self.read()
+
+    def read(self):
+        """Only the serving login can read the pinned file, including for its local clients."""
+        path = self.path()
         stamp = self._checked(path)
         # Bind the bytes to the reviewed inode, even if a parent directory
         # changes between path checks. Match service.private_key's grammar.

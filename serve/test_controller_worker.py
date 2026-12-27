@@ -355,16 +355,15 @@ class Flow(unittest.TestCase):
     def test_reviewed_login_file_reaches_two_workers_only_after_reader_confirmation(self):
         # Exercise the login-key path with a separate synthetic home and
         # the existing ephemeral test listener. Never bind a service port.
-        with tempfile.TemporaryDirectory() as scratch:
-            home = Path(scratch).resolve()
-            key = service.paths(home)["key_file"]
+        with tempfile.TemporaryDirectory() as scratch, patch.object(Path, "home", return_value=Path(scratch).resolve()):
+            key = session.LoginKey.path()
             key.parent.parent.mkdir(mode=0o700)
             key.parent.mkdir(mode=0o700)
             key.write_bytes(b"fixture-value\n")
             key.chmod(0o600)
             info = key.stat()
             source = session.LoginKey((info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, 0o600))
-            with patch.object(Path, "home", return_value=home), patch.object(app_reservation, "PORT", service.PORT), \
+            with patch.object(app_reservation, "PORT", service.PORT), \
                     patch.object(service, "PORT", self.port):
                 self._exercise_pair(fail_health=False, source=source)
             self.assertTrue(os.path.samestat(key.stat(), info))

@@ -41,14 +41,23 @@ class Endpoint:
     watcher ID independently of status and uses conditional writes. Closing
     a watcher must never remove a different operator's configuration.
     """
-    host: str
+    host: Optional[str]
     session: Optional[str]
-    status: Callable
+    status: Optional[Callable]
     publish: Optional[Callable] = None
     withdraw: Optional[Callable] = None
     rehearsal: Optional[bool] = None
 
+    @classmethod
+    def local(cls):
+        """No routing authority. Only the verified loopback listener is in use."""
+        return cls(None, None, None, rehearsal=False)
+
     def __post_init__(self):
+        if self.host is None:
+            require(self.session is self.status is self.publish is self.withdraw is None
+                    and self.rehearsal is False)
+            return
         require(callable(self.status) and (self.rehearsal is None or type(self.rehearsal) is bool))
         if self.session is None:
             require(self.publish is None and self.withdraw is None)
@@ -59,6 +68,9 @@ class Endpoint:
 
     def check(self, rehearsal, *, active=False):
         require(type(rehearsal) is bool and (self.rehearsal is None or self.rehearsal is rehearsal))
+        if self.host is None:
+            require(not active)
+            return
         session = self.session if active else None
         controller_route.expect(self.status(), self.host, "off" if session is None else "foreground",
                                 session, rehearsal=rehearsal)
@@ -109,6 +121,16 @@ class _Attempt:
         # Only the site can request publication after its own local and
         # monitor probes. The issuer cannot open the route by sending A.
         session = self.endpoint.session
+        if self.endpoint.host is None:
+            self._monitor(end)
+            if self.phase is Phase.LOCAL:
+                self.check()
+                issuer.verify()
+                holder.verify()
+                require(self.site.local_ready(self.grant, self.worker) is None)
+                _remaining(end)
+                self.phase = Phase.SERVING
+            return
         if session is None:
             return
         target = self.site.target(self.grant, self.worker)
@@ -138,6 +160,8 @@ class _Attempt:
         require(self.endpoint.publish(session, end, authorized) is None)
         self.endpoint.check(self.login.rehearsal, active=True)
         authorized()
+        if not self.login.rehearsal:
+            require(self.site.local_ready(self.grant, self.worker) is None)
         self.phase = Phase.SERVING
 
     def inspect(self, code, pid, port, fd, device, inode):
@@ -169,6 +193,8 @@ class _Attempt:
         elif code == b"W":
             require(self.phase in (Phase.LOCAL, Phase.SERVING, Phase.WITHDRAWN))
             self.withdraw()
+            if not self.login.rehearsal:
+                require(self.site.draining(pid) is None)
             self.phase = Phase.DRAINING
         elif port:
             self.connected = True

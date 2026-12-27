@@ -2,8 +2,9 @@
 
 Use the [root command](../deep-mountain) as your normal user. It builds
 and starts a local server. You need no existing server, model directories,
-API key, tailnet or `config.env`. Setup leaves accounts, login jobs, power,
-firewall and backup settings alone.
+API key, tailnet or `config.env`. The foreground command leaves accounts
+and login jobs alone. For a persistent server, follow the
+[automatic startup guide](controller.md).
 
 ## Prerequisites
 
@@ -48,6 +49,7 @@ Repeat `--model` for additional IDs or use `--all` for all four. The
 default is always included. Setup rejects duplicates and unknown names.
 `plan` previews a fresh selection with no downloads or Keychain access.
 `build` accepts the same selection and stops after signing and verification.
+`install` accepts the same selection for automatic startup.
 
 | Selection | Downloads for the model |
 |---|---|
@@ -73,10 +75,12 @@ worker to exit. Close clients when the session ends.
 The first build creates `~/.deep-mountain-app/current/`. It contains the
 signed app, build inventory, inspection receipt, signing identifiers and
 source bindings. Keep the whole directory private. A subsequent `start`
-uses that selection, including any extras. To change it, stop the server,
+uses that selection, including any extras. To change the foreground
+selection, stop the server,
 move `current` out of the setup directory and start with your new selection.
 Remove the old copy when you no longer need it. Editing files in a signed
-bundle invalidates verification.
+bundle invalidates verification. An automatic installation has a separate
+protected copy. Moving `current` does not update it.
 
 ## If setup stops
 
@@ -108,6 +112,6 @@ separate working files using the [Qwen4](../recipes/qwen4-35b-a3b/README.md)
 or [Inkling](../recipes/inkling-2-mini/README.md) recipe. Keep benchmark
 paths outside the signed app.
 
-For persistent service or remote access see [the controller](controller.md).
+For remote access see [private HTTPS](controller.md#private-https).
 The [sample network policy](config/tailscale-policy.hujson) permits broad
 access between a member's devices. Local setup never applies it.

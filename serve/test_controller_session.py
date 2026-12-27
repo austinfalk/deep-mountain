@@ -65,7 +65,7 @@ class Credentials(unittest.TestCase):
         # Only intercept this module's I/O, never the ACL inspector's subprocess.
         self.io = stack.enter_context(patch.object(session, "os", wraps=os, O_RDONLY=os.O_RDONLY,
                                                   O_NOFOLLOW=os.O_NOFOLLOW, O_NONBLOCK=os.O_NONBLOCK))
-        self.path = service.paths(home)["key_file"]
+        self.path = session.LoginKey.path()
         self.path.parent.parent.mkdir(mode=0o700)
         self.path.parent.mkdir(mode=0o700)
         self.path.write_bytes(b"fixture-value\n")

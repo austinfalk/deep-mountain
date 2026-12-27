@@ -32,6 +32,18 @@ Expect `6`. Press **Ctrl-C** in the server terminal to stop. The next
 `start` verifies and reuses the signed app. Each run gets a new local port
 and key. [Connect a client](serve/clients.md) without copying the key.
 
+## Start automatically after login
+
+On a fresh Mac, run `./deep-mountain install` from the serving login.
+It prepares the same signed app, asks for administrator approval and
+installs a restricted service. After `Ready` you can close the terminal.
+Use `./deep-mountain status` to check it and `./deep-mountain drain`
+before a planned restart.
+
+Read the [installation guide](serve/controller.md) first. The service
+uses loopback by default. Private HTTPS is optional. The installer
+still needs end-to-end verification on a clean Mac.
+
 ## Choose models
 
 `./deep-mountain plan` shows the fresh selection offline. To include
@@ -48,7 +60,6 @@ The same worker can serve up to four IDs.
 ## Go further
 
 - [How the signed worker runs](serve/app-sandbox.md) covers the sandbox, credentials and trust boundaries.
-- [Automatic startup after login](serve/controller.md) requires a separately protected installation. The local command runs in the foreground and leaves network settings alone.
 - [Contributing](CONTRIBUTING.md) covers recipes, [benchmarking](bench/README.md) and [release checks](docs/releases.md).
 - [Measurements](docs/app-candidate.md) describe the tested worker and its limits. The new setup command still needs a full build and launch on a clean Mac.
 

@@ -208,7 +208,7 @@ def serve(path, model, port, token, check):
                 path.unlink()
 
 
-def client(path, args):
+def foreground_session(path):
     private(path.parent)
     info = path.lstat()
 
@@ -226,6 +226,15 @@ def client(path, args):
     if (type(port) is not int or not 1024 < port <= 65535 or port == service.PORT or
             not re.fullmatch("[a-f0-9]{64}", token) or not service.ID.fullmatch(model)):
         raise ValueError("invalid server session")
+    return port, token, model, live
+
+
+def client(path, args):
+    if os.path.lexists(path):
+        port, token, model, live = foreground_session(path)
+    else:
+        import controller_manage
+        port, token, model, live = controller_manage.session()
     if args.action == "ask":
         body = {"model": args.model or model, "messages": [{"role": "user", "content": args.prompt}],
                 "reasoning_effort": "none"}
@@ -247,6 +256,7 @@ def main():
     commands = cli.add_subparsers(dest="action", required=True)
     for name, help_text in (("plan", "show the fresh selection offline"),
                             ("build", "prepare and verify a signed local app"),
+                            ("install", "install automatic startup on a fresh Mac"),
                             ("start", "build if needed and serve until Ctrl-C")):
         cmd = commands.add_parser(name, help=help_text)
         group = cmd.add_mutually_exclusive_group()
@@ -255,6 +265,10 @@ def main():
         group.add_argument("--all", action="store_true", help="include every catalog model")
         if name != "plan":
             cmd.add_argument("--identity", metavar="SHA1", help="choose among Apple Development identities")
+        if name == "install":
+            cmd.add_argument("--tailscale", action="store_true", help="use a dedicated Tailscale Serve node for HTTPS")
+    commands.add_parser("status", help="check the installed after-login service")
+    commands.add_parser("drain", help="retire the installed worker before a planned restart")
     ask = commands.add_parser("ask", help="ask the running server one question")
     ask.add_argument("--model", choices=sorted(catalog["models"]))
     ask.add_argument("prompt")
@@ -266,9 +280,10 @@ def main():
     if args.action in ("ask", "client"):
         if args.action == "client" and not args.command:
             cli.error("client requires a command")
-        if not os.path.lexists(path):
-            cli.error("start the local server first")
         return client(path, args)
+    if args.action in ("status", "drain"):
+        import controller_manage
+        return controller_manage.status() if args.action == "status" else controller_manage.drain()
     models = selection(catalog, args.model, args.all)
     check_inputs()
     if args.action == "plan":
@@ -280,7 +295,12 @@ def main():
     # A terminal closing during preparation must unwind the same locks as Ctrl-C.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGHUP, signal.default_int_handler)
+    if args.action == "install":
+        import controller_install
+        controller_install.preflight(root)
     plan = setup(root, catalog, models if args.model or args.all else None, args.identity)
+    if args.action == "install":
+        return controller_install.install(root, plan, tailscale=args.tailscale)
     if args.action == "build":
         print("Verified " + ", ".join(plan["models"]))
         return
@@ -298,5 +318,7 @@ if __name__ == "__main__":
         sys.exit(str(exc))
     except FileExistsError:
         sys.exit("Setup or service state already exists. Check for an active session before retrying.")
+    except RuntimeError:
+        sys.exit("Cannot verify the protected service. See serve/controller.md for recovery.")
     except (OSError, KeyError, IndexError, TypeError, subprocess.SubprocessError, http.client.HTTPException) as exc:
         sys.exit(f"Deep Mountain stopped ({type(exc).__name__}). See serve/README.md for prerequisites and recovery.")
