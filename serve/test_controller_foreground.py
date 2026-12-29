@@ -10,6 +10,7 @@ from unittest.mock import patch
 import app_reservation
 from controller_foreground import endpoint
 from controller_link import deadline
+from controller_supervisor import Publication
 from controller_protocol import Refused
 import controller_route
 import service
@@ -42,6 +43,7 @@ class Watch:
         if (not self.authority or host != HOST or session != (None if self.closes else self.session)
                 or not time.monotonic() < end):
             raise OSError("private diagnostics")
+        return True
 
     def get(self, end):
         self.reads.append(self.data)
@@ -168,6 +170,28 @@ class Foreground(unittest.TestCase):
                 with self.assertRaises(Refused):
                     ep.publish(SESSION, deadline(), lambda: None)
         self.assertEqual((len(watch.posts), watch.data, watch.closes), (1, BUSY, 1))
+
+    def test_outage_during_authorization_or_confirmed_write(self):
+        watch = Watch()
+        online = True
+        watch.verify = lambda *args: online
+
+        def offline():
+            nonlocal online
+            online = False
+
+        def post(body, tag, end):
+            offline()
+            return Watch.post(watch, body, tag, end)
+
+        with endpoint(HOST, watch, rehearsal=True) as ep:
+            self.assertIs(ep.publish(SESSION, deadline(), offline), Publication.DEFERRED)
+            self.assertFalse(watch.posts)
+            online = True
+            watch.post = post
+            self.assertIs(ep.publish(SESSION, deadline(), lambda: None), Publication.OFFLINE)
+            ep.withdraw(SESSION)
+            self.assertEqual((watch.closes, len(watch.posts), watch.data), (1, 1, b"{}"))
 
     def test_ambiguous_post_cannot_be_cleared_by_an_empty_sample(self):
         for fault in ("timeout", "late", "wrong-target", "wrong-status", "lost-watcher"):

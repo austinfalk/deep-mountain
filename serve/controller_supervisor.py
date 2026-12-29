@@ -24,6 +24,12 @@ from controller_protocol import _bytes, _remaining, require
 import controller_route
 
 
+class Publication(Enum):
+    DEFERRED = auto()  # Offline before the write.
+    LIVE = auto()
+    OFFLINE = auto()  # Exact write confirmed, but connectivity was lost.
+
+
 class Phase(Enum):
     STARTING = auto()
     PROBING = auto()
@@ -37,8 +43,8 @@ class Phase(Enum):
 class Endpoint:
     """A verified foreground watcher, or local-only when session is None.
 
-    status reads the entire configuration. The site compares its fresh
-    watcher ID independently of status and uses conditional writes. Closing
+    status returns the entire configuration and verified online flag.
+    The site checks the watcher ID and uses conditional writes. Closing
     a watcher must never remove a different operator's configuration.
     """
     host: Optional[str]
@@ -70,10 +76,13 @@ class Endpoint:
         require(type(rehearsal) is bool and (self.rehearsal is None or self.rehearsal is rehearsal))
         if self.host is None:
             require(not active)
-            return
+            return True
         session = self.session if active else None
-        controller_route.expect(self.status(), self.host, "off" if session is None else "foreground",
+        data, online = self.status()
+        require(type(online) is bool)
+        controller_route.expect(data, self.host, "off" if session is None else "foreground",
                                 session, rehearsal=rehearsal)
+        return online
 
 
 class _Attempt:
@@ -88,14 +97,15 @@ class _Attempt:
         self.worker = None
         self.connected = False
         self.publishing = False
+        self.reopen = False
         self.next_probe = 0
         self.warming_since = None
 
-    def _monitor(self, end):
+    def _monitor(self, end, *, fresh=False):
         # Probe before the conditional write and during service. Multiple
         # authorization checks share one five-second reply budget.
         now = time.monotonic()
-        if self.phase is Phase.SERVING and now < self.next_probe:
+        if not fresh and self.phase is Phase.SERVING and now < self.next_probe:
             return
         try:
             controller_health.probe(self.grant, self.worker, self.observer, timeout=min(2, _remaining(end)))
@@ -117,35 +127,54 @@ class _Attempt:
             self.endpoint.check(self.login.rehearsal)
             self.publishing = False
 
+    def _check_route(self):
+        online = self.endpoint.check(self.login.rehearsal, active=self.publishing)
+        if not online and self.publishing:
+            self._disconnect()
+        return online
+
+    def _disconnect(self):
+        self.withdraw()
+        # Closing the watcher removes the route but may leave an active
+        # backend connection. Never keep serving through an uncertain drain.
+        require(self.site.confirm_quiet() is None)
+        self.reopen = True
+
     def _route(self, issuer, holder, end):
-        # Only the site can request publication after its own local and
-        # monitor probes. The issuer cannot open the route by sending A.
-        session = self.endpoint.session
-        if self.endpoint.host is None:
-            self._monitor(end)
-            if self.phase is Phase.LOCAL:
-                self.check()
-                issuer.verify()
-                holder.verify()
-                require(self.site.local_ready(self.grant, self.worker) is None)
-                _remaining(end)
-                self.phase = Phase.SERVING
-            return
-        if session is None:
-            return
-        target = self.site.target(self.grant, self.worker)
-        if target is None:
-            if self.publishing:
-                self.withdraw()
-                self.phase = Phase.WITHDRAWN
-            return
-        require(type(target) is str and target == session)
+        online = self._check_route()
+        if self.reopen and online:
+            old = self.endpoint
+            self.endpoint = self.site.reconnect(end)
+            require(type(self.endpoint) is Endpoint and self.endpoint.host == old.host
+                    and self.endpoint.session and self.endpoint.session != old.session)
+            self.reopen = False
+            online = self.endpoint.check(self.login.rehearsal)
+
+        session = self.endpoint.session if online else None
+        if session is not None:
+            target = self.site.target(self.grant, self.worker)
+            if target is None:
+                if self.publishing:
+                    self.withdraw()
+                    self.phase = Phase.WITHDRAWN
+                return
+            require(type(target) is str and target == session)
         require(self.phase in (Phase.LOCAL, Phase.SERVING))
-        self._monitor(end)
-        if self.phase is Phase.SERVING:
+        self._monitor(end, fresh=session is not None and not self.publishing)
+        if self.phase is Phase.LOCAL:
+            self.check()
+            issuer.verify()
+            holder.verify()
+            if not self.login.rehearsal:
+                require(self.site.local_ready(self.grant, self.worker) is None)
+            _remaining(end)
+            self.phase = Phase.SERVING
+        if session is None or self.publishing or self.warming_since is not None:
             return
         require(self.site.publishable(self.grant, self.worker, session) is None)
-        self.endpoint.check(self.login.rehearsal)
+        if not self.endpoint.check(self.login.rehearsal):
+            return
+
         def authorized():
             self.check()
             require(self.observer.review(self.grant, self.worker) is None)
@@ -157,12 +186,15 @@ class _Attempt:
         authorized()
         self.publishing = True
         # Recheck after the adapter's conditional read, at the actual write.
-        require(self.endpoint.publish(session, end, authorized) is None)
-        self.endpoint.check(self.login.rehearsal, active=True)
-        authorized()
-        if not self.login.rehearsal:
-            require(self.site.local_ready(self.grant, self.worker) is None)
-        self.phase = Phase.SERVING
+        posted = self.endpoint.publish(session, end, authorized)
+        if posted is Publication.DEFERRED:
+            self.publishing = False
+        elif posted is Publication.OFFLINE:
+            self._disconnect()
+        else:
+            require(posted is Publication.LIVE)
+            if self._check_route():
+                authorized()
 
     def inspect(self, code, pid, port, fd, device, inode):
         # Only the independently identified login may ask. The PID and FD
@@ -207,7 +239,7 @@ class _Attempt:
         while len(finished) < 2:
             self.check()
             require(time.monotonic() < until)
-            self.endpoint.check(self.login.rehearsal, active=self.publishing)
+            self._check_route()
             peers = [p for p in (issuer, holder) if p not in finished]
             for peer in peers:
                 peer.verify()
@@ -267,9 +299,12 @@ def serve(site, login, directory, endpoint, *, listener, inspector, loan, holder
             require(type(current) is Login and current == login)
             require(inspector.generation(listener) == login.listener)
 
+        attempt = None
+
         def empty():
             witnessed()
-            endpoint.check(login.rehearsal)
+            current = endpoint if attempt is None else attempt.endpoint
+            current.check(login.rehearsal)
             require(site.idle(login) is None)
             witnessed()
 

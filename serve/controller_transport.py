@@ -143,17 +143,17 @@ class _Watch:
         # Only the read-only installation probe starts without a node binding.
         require(self.identity in (None, binding))
         self.identity = binding
-        if initial and (peer["Online"] is False or peer["InNetworkMap"] is False):
+        if initial and peer["InNetworkMap"] is False:
             raise Starting
-        require(peer["Online"] is True and peer["InNetworkMap"] is True)
+        require(type(peer["Online"]) is bool and peer["InNetworkMap"] is True)
         self.host = peer["DNSName"][:-1]
         profile = _object(self._read(_PROFILE, end)[0])
         require(type(profile["ID"]) is str and profile["ID"] and profile["NodeID"] == peer["ID"]
                 and type(profile["ControlURL"]) is str)
-        return profile["ID"], profile["ControlURL"]
+        return (profile["ID"], profile["ControlURL"]), peer["Online"]
 
     def start(self, end):
-        self.profile = self._identity(end, initial=True)
+        self.profile, _ = self._identity(end, initial=True)
         self.response, self.reader = self.stack.enter_context(self._request(_BUS, end))
         first = _notification(self.response)
         require(first["Version"] == self.version and first["State"] == 6)
@@ -181,10 +181,25 @@ class _Watch:
 
     def verify(self, host, session, end):
         require(host == self.host and session == (None if self.closed else self.session))
-        require(self._identity(end) == self.profile and not self.lost.is_set())
+        profile, online = self._identity(end)
+        require(profile == self.profile and not self.lost.is_set())
         if not self.closed:
             self._live()
         _remaining(end)
+        return online
+
+    def reopen(self, end):
+        """Use a fresh watcher only after closing this one, on the same daemon and profile."""
+        require(self.closed and self.posted and not self.lost.is_set())
+        new = _Watch(self.identity, self.pid, self.rehearsal)
+        new.peer, new.version = self.peer, self.version
+        try:
+            new.start(end)
+            require(new.profile == self.profile and new.session != self.session)
+            return new
+        except BaseException:
+            new.close()
+            raise
 
     def get(self, end):
         data, tags = self._read(_SERVE, end)
@@ -218,11 +233,12 @@ def discover():
         pid = int(controller_login._call("/usr/bin/pgrep", "-x", "tailscaled"))
         require(1 < pid < 2**31)
         probe = _Watch(None, pid, False)
-        profile = probe._identity(end)
+        profile, online = probe._identity(end)
+        require(online)
         _, data, tags = probe.get(end)
         require(data in _EMPTY and tags == (hashlib.sha256(data).hexdigest(),))
         controller_route.expect(data, probe.host, "off")
-        require(probe._identity(end) == profile)
+        require(probe._identity(end) == (profile, True))
         _remaining(end)
         return probe.identity
     except Exception:

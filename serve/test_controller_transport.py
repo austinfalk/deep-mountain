@@ -9,9 +9,11 @@ import stat
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import controller_foreground
+import controller_site
+from controller_supervisor import Publication
 from controller_link import deadline
 from controller_peer import Peer
 from controller_protocol import Refused
@@ -51,11 +53,11 @@ class Stream:
         if path == "/localapi/v0/status?peers=false":
             data = json.dumps(d.status).encode()
         elif path == "/localapi/v0/profiles/current":
-            data = b'{"ID":"p1","NodeID":"n1","ControlURL":"test"}'
+            data = json.dumps(d.profile).encode()
         elif path == "/localapi/v0/watch-ipn-bus?mask=2":
             self.bus = True
             d.disconnect = self.cancel.set
-            data = json.dumps(dict(Version=VERSION, State=6, SessionID="ab" * 8)).encode() + b"\n"
+            data = json.dumps(dict(Version=VERSION, State=6, SessionID=d.session)).encode() + b"\n"
         else:
             d.assertEqual(path, "/localapi/v0/serve-config")
             tag = sha256(d.config).hexdigest()
@@ -90,6 +92,8 @@ class Stream:
 
 class Transport(unittest.TestCase):
     def setUp(self):
+        self.profile = dict(ID="p1", NodeID="n1", ControlURL="test")
+        self.session = "ab" * 8
         self.closed = threading.Event()
         self.requests = []
         self.status = dict(Version=VERSION, BackendState="Running", CertDomains=[HOST],
@@ -160,6 +164,89 @@ class Transport(unittest.TestCase):
             with self.assertRaises(Refused):
                 endpoint.publish(watch.session, deadline(), lambda: None)
         self.assertTrue(all(method == "GET" for method, _ in self.requests))
+
+    def test_startup_waits_through_a_long_outage_then_rotates_the_session(self):
+        site = controller_site.Site.__new__(controller_site.Site)
+        site.config = {"identity": BINDING}
+        site.live = SimpleNamespace(asid=11)
+        site.installation = object()
+        site.prelaunch = Mock()
+        with ExitStack() as site.stack, patch.object(controller_site, "processes", return_value={42}), \
+                patch.object(transport.controller_login, "session", return_value=11), \
+                patch.object(controller_site.time, "sleep") as sleep:
+            self.status["BackendState"] = "Starting"
+
+            def advance(seconds):
+                self.assertLessEqual(seconds, 30)
+                if sleep.call_count == 12:
+                    self.status["BackendState"] = "Running"
+                    self.status["Self"]["Online"] = False
+
+            sleep.side_effect = advance
+            site.route = site.wait_route()
+            self.assertGreater(sum(call.args[0] for call in sleep.call_args_list), 180)
+            self.assertFalse(site.route.check(False))
+            self.status["Self"]["Online"] = True
+            self.assertIs(site.route.publish(self.session, deadline(), lambda: None), Publication.LIVE)
+            self.status["Self"]["Online"] = False
+            site.route.withdraw(self.session)
+            self.session = "cd" * 8
+            self.status["Self"]["Online"] = True
+            current = site.reconnect(deadline())
+            self.assertIs(current, site.route)
+            self.assertEqual(current.session, self.session)
+            self.assertIs(current.publish(self.session, deadline(), lambda: None), Publication.LIVE)
+        self.assertEqual(self.config, b"{}")
+
+    def test_offline_can_withdraw_but_cannot_enroll_or_publish(self):
+        self.status["Self"]["Online"] = False
+        with self.assertRaises(Refused):
+            transport.discover()
+        watch = transport.open_watch(BINDING, 42)
+        with controller_foreground.endpoint(HOST, watch, rehearsal=False) as ep:
+            self.assertFalse(ep.check(False))
+            self.assertIs(ep.publish(watch.session, deadline(), self.fail), Publication.DEFERRED)
+            self.assertFalse(any(method == "POST" for method, path in self.requests))
+            self.status["Self"]["Online"] = True
+            ep.publish(watch.session, deadline(), lambda: None)
+            self.status["Self"]["Online"] = False
+            self.assertFalse(ep.check(False, active=True))
+            ep.withdraw(watch.session)
+            self.assertEqual(self.config, b"{}")
+            self.assertFalse(ep.check(False))
+            self.status["Self"]["Online"] = True
+            self.assertTrue(ep.check(False))
+        with self.assertRaises(Refused):
+            watch.reopen(deadline())  # reused session
+        self.session = "cd" * 8
+        self.profile["ID"] = "different"
+        with self.assertRaises(Refused):
+            watch.reopen(deadline())
+        self.profile["ID"] = "p1"
+        new = watch.reopen(deadline())
+        with controller_foreground.endpoint(HOST, new, rehearsal=False) as ep:
+            self.assertTrue(ep.check(False))
+            ep.publish(new.session, deadline(), lambda: None)
+            self.assertTrue(ep.check(False, active=True))
+        self.assertEqual(self.config, b"{}")
+        self.assertEqual(sum(method == "POST" for method, path in self.requests), 2)
+
+    def test_offline_flag_cannot_hide_an_authority_failure(self):
+        watch = transport.open_watch(BINDING, 42)
+        with controller_foreground.endpoint(HOST, watch, rehearsal=False) as ep:
+            self.status["Self"]["Online"] = False
+            for record, changes in (
+                (self.status["Self"], dict(Online=0)), (self.status["Self"], dict(Expired=True)),
+                (self.status["Self"], dict(InNetworkMap=False)), (self.status["Self"], dict(ID="n2")),
+                (self.status, dict(BackendState="Starting")), (self.status, dict(BackendState="NeedsLogin")),
+                (self.profile, dict(ID="other")), (self.profile, dict(ControlURL="other")),
+            ):
+                with self.subTest(changes=changes), patch.dict(record, changes), self.assertRaises(Refused):
+                    ep.check(False)
+            self.peer.return_value = Peer(42, 0, 0, 2)
+            with self.assertRaises(Refused):
+                ep.check(False)
+        self.assertFalse(any(method == "POST" for method, path in self.requests))
 
     def test_conditional_publication_and_watcher_close_through_endpoint(self):
         watch = transport.open_watch(BINDING, 42, rehearsal=True)

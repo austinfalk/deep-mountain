@@ -296,8 +296,18 @@ class Site:
         asset_copy._no_acl([CONTROL, self.state, self.state / "enabled", self.exchange.parent,
                             app_reservation.GATE, CONTROL / "mode"])
         self.enabled()
+
+        # Socket demand may relaunch a failed or retired job despite KeepAlive
+        # being off. Only the first invocation can even attempt admission.
+        owner = controller_login._print(self.live.jobs["supervisor"].name)
+        runs = controller_login._field(owner, "runs")
+        require(re.fullmatch("[1-9][0-9]*", runs))
+        if runs != "1":
+            while True:
+                signal.pause()
+
         require(not os.path.lexists(self.state / "active"))
-        # The rendezvous is also a durable, single-use decision for this boot.
+        # Re-registration cannot bypass this boot's durable reservation.
         self.exchange.mkdir(mode=0o700)
         self.exchange.chmod(0o711)
         self.pair.mkdir(mode=0o700)
@@ -322,8 +332,8 @@ class Site:
         import controller_transport
 
         # The pinned daemon may still be starting after login. Never retry a mutation.
-        end = time.monotonic() + 180
-        while time.monotonic() < end:
+        delay = 2
+        while True:
             self.prelaunch()
             require(controller_login.session(self.installation) == self.live.asid)
             pids = processes("/usr/bin/pgrep", "-x", "tailscaled")
@@ -334,9 +344,19 @@ class Site:
                 except controller_transport.Starting:
                     pass
                 else:
-                    return self.stack.enter_context(controller_foreground.endpoint(watch.host, watch, rehearsal=False))
-            time.sleep(2)
-        raise TimeoutError
+                    self.publication = self.stack.enter_context(ExitStack())
+                    return self._watch(watch)
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
+
+    def _watch(self, watch):
+        self.watch = watch
+        return self.publication.enter_context(controller_foreground.endpoint(watch.host, watch, rehearsal=False))
+
+    def reconnect(self, end):
+        self.publication.close()
+        self.route = self._watch(self.watch.reopen(end))
+        return self.route
 
     def wait_login(self, listener):
         self.generation = self.inspector.generation(listener)
@@ -561,26 +581,63 @@ class Site:
     def drain(self, pid, check):
         # Renew until two complete snapshots show no remaining requests after withdrawal.
         require(self.stop.is_set() and pid == self.worker)
-        suffix = "." + str(service.PORT)
         end, quiet = time.monotonic() + 1200, 0
         while quiet < 2:
             require(time.monotonic() < end)
             check()
-            with self.spawn_lock:
-                rows = text("/usr/sbin/netstat", "-anv", "-p", "tcp").splitlines()
-            require(len(rows) > 2 and "process:pid" in rows[1])
-            listening, busy = False, False
-            for line in rows[2:]:
-                row = line.split()
-                require(len(row) >= 19 and row[0] in ("tcp4", "tcp6", "tcp46"))
-                if row[3].endswith(suffix):
-                    listening |= row[5] == "LISTEN"
-                    busy |= row[5] not in ("LISTEN", "TIME_WAIT", "CLOSED")
-            require(listening)
-            quiet = 0 if busy else quiet + 1
+            quiet = quiet + 1 if self._quiet() else 0
             if quiet < 2:
                 time.sleep(.5)
         check()
+
+    def confirm_quiet(self):
+        # A verified direct client may finish on the same worker. An active
+        # proxy or an ambiguous connection cannot survive route withdrawal.
+        quiet = 0
+        for _ in range(4):
+            quiet = quiet + 1 if self._quiet(proxy=self.watch.pid) else 0
+            if quiet == 2:
+                return
+            time.sleep(.25)
+        raise RuntimeError("backend connections still closing")
+
+    def _quiet(self, *, proxy=None):
+        suffix = "." + str(service.PORT)
+        address = service.HOST + suffix
+        with self.spawn_lock:
+            rows = text("/usr/sbin/netstat", "-anv", "-p", "tcp").splitlines()
+        header = ("Proto Recv-Q Send-Q Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat "
+                  "process:pid state options gencnt flags flags1 usecnt rtncnt fltrs")
+        require(len(rows) > 2 and rows[1].split() == header.split())
+        listening = False
+        clients, accepted = set(), set()
+        for line in rows[2:]:
+            row = line.split()
+            require(len(row) >= 19 and row[0] in ("tcp4", "tcp6", "tcp46"))
+            local, peer, state = row[3:6]
+            if state in ("TIME_WAIT", "CLOSED"):
+                continue
+            if proxy is not None and address in (local, peer) and state in (
+                    "FIN_WAIT_1", "FIN_WAIT_2", "CLOSE_WAIT", "CLOSING", "LAST_ACK"):
+                return False
+            if local.endswith(suffix):
+                require(local == address and row[0] == "tcp4")
+                if state == "LISTEN":
+                    require(not listening and peer == "*.*")
+                    listening = True
+                elif proxy is None:
+                    return False
+                else:
+                    require(state == "ESTABLISHED" and peer not in accepted)
+                    accepted.add(peer)
+            elif proxy is not None and peer == address:
+                owner = re.fullmatch(r".+:([1-9][0-9]*)", row[-9])
+                require(row[0] == "tcp4" and state == "ESTABLISHED" and owner
+                        and int(owner[1]) != proxy and local not in clients)
+                clients.add(local)
+        require(listening)
+        require(accepted == clients)
+        return True
 
     def confirm_exit(self, pid):
         # Both user jobs must have exited cleanly and actually released the gate.
