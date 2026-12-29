@@ -1,20 +1,12 @@
-# Working in this repo
+# Deep Mountain
 
-This checkout contains the machine setup in `serve/`, benchmark harness
-in `bench/`, shared engine patches in `patches/` and model recipes under
-`recipes/`. One [mlx-serve](https://github.com/ddalcu/mlx-serve) service
-serves the default and selected models from `serve/serve.json`.
+Run `sh scripts/check.sh origin/main` from the root before each commit.
+Follow [CONTRIBUTING.md](CONTRIBUTING.md) for recipe directories and
+`recipes.json` digests. Preserve historical release manifests and evidence.
+Get approval before creating a release.
 
-Run service and repository checks from the root. Run model-specific
-preparation and benchmark commands from the recipe directory. Keep
-`recipes.json` in sync with recipe and manifest digests. Preserve historical
-release manifests and their evidence. Keep `config.env` private.
+Keep `config.env` private. Never print or paste API keys or Hugging Face
+tokens. Keep them out of recipes. `serve/` supplies the API key at launch.
 
-- Get explicit approval before merging a pull request or creating a release.
-- Never print or paste an API key or a Hugging Face token. Recipes never
-  hold one: serve/ supplies the key at launch.
-- The repository is public. Keep usernames, home paths, email addresses,
-  hostnames, tailnet names and IP addresses out of everything you publish,
-  issues, comments and release notes included.
-
-Run `sh scripts/check.sh origin/main` before each commit.
+Omit usernames, home paths, email addresses, hostnames, tailnet names
+and IP addresses from public files, issues, comments and release notes.
