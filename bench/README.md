@@ -459,6 +459,8 @@ takes the GPU lock and reuses dedicated source trees.
 `bench.py where` prints `$BENCH_OUT` or `~/.deep-mountain/bench/SERIES`.
 All checkouts of a series share a ledger by default. Keep raw results,
 captures and local paths private.
+Keep the default INFO level for benchmarks and soaks. Debug logging can
+record prompts and multiline replies that look like measurements or errors.
 
 For legacy results, back up both locations and wait for the lock to
 clear. Unset `BENCH_OUT`. From the recipe directory run

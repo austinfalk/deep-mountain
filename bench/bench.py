@@ -1242,24 +1242,30 @@ def panel_log():
     return text[b:] + text[:a] if b else text
 
 
+def log_line(pattern, *, debug=False):
+    """Match a bare or timestamped engine message without changing the offsets used by switch()."""
+    clock = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{3} "
+    level = r"(?:INFO  |DEBUG )" if debug else "INFO  "
+    return re.compile(r"^(?:" + clock + level + r"(?:#[1-9][0-9]* )?)?" + pattern, re.M)
+
 
 # Drafter logs, by settings.drafter. dflash: Inkling 2 Mini's DFlash drafter, its load line, --warmup-full's round
 # timing and its [spec-stats] lines. mtp: what mlx-serve 26.12.1 logs for Qwen4's MTP head, the plugin's line when the
 # pack carries one (src/plugins/qwen4_exp/mtp.zig, loadQwen4Mtp), a request's line when it drafts with it
 # (src/host/api/chat_stream.zig), and its summary when it ends (src/engines/mlx/spec/stats_log.zig, logSpecStats).
-BUDGET_RE = re.compile(r"^Hot prefix cache: ENABLED \(capacity=(\d+), mem-cap=([\d.]+) MB\)", re.M)
-DRAFTER_RE = re.compile(r"^\[inkling2-dflash\d*\] loaded ", re.M)
-ROUNDS_RE = re.compile(r"^\[rounds\] plain step ([\d.]+) ms", re.M)
-DFLASH_SPEC_RE = re.compile(r"\[spec-stats\] (mode=.*)")
-ROUNDSTAT_RE = re.compile(r"\[spec-stats\] \S+ rounds: plain_ticks=(\d+) plain_ms=([\d.]+) acc=([\d.]+)")
-MTP_HEAD_RE = re.compile(r"^\[qwen4\] MTP head loaded ", re.M)
-MTP_ON_RE = re.compile(r"^ *mtp=enabled \(streaming, depth=\d+\)", re.M)
-MTP_SPEC_RE = re.compile(r"\[spec-stats\] mode=mtp (.*)")
+BUDGET_RE = log_line(r"Hot prefix cache: ENABLED \(capacity=(\d+), mem-cap=([\d.]+) MB\)")
+DRAFTER_RE = log_line(r"\[inkling2-dflash\d*\] loaded ")
+ROUNDS_RE = log_line(r"\[rounds\] plain step ([\d.]+) ms")
+DFLASH_SPEC_RE = log_line(r" *\[spec-stats\] (mode=.*)")
+ROUNDSTAT_RE = log_line(r" *\[spec-stats\] \S+ rounds: plain_ticks=(\d+) plain_ms=([\d.]+) acc=([\d.]+)")
+MTP_HEAD_RE = log_line(r"\[qwen4\] MTP head loaded ")
+MTP_ON_RE = log_line(r" *mtp=enabled \(streaming, depth=\d+\)")
+MTP_SPEC_RE = log_line(r" *\[spec-stats\] mode=mtp (.*)")
 # The n-gram table's page-cache read, which a load starts on a background thread and which runs on past ready
 # (src/plugins/qwen4_exp/trunk_load.zig, startWarm; qwen4_exp.zig, warmMain). A step measured during it reads a
 # disk the table competes for.
-WARM_START_RE = re.compile(r"^\[qwen4\] ngram table warm: started", re.M)
-WARM_DONE_RE = re.compile(r"^\[qwen4\] ngram table warm: done, ([\d.]+) GB in ([\d.]+) s", re.M)
+WARM_START_RE = log_line(r"\[qwen4\] ngram table warm: started")
+WARM_DONE_RE = log_line(r"\[qwen4\] ngram table warm: done, ([\d.]+) GB in ([\d.]+) s")
 
 
 def dflash_problems(text, warmup_full):

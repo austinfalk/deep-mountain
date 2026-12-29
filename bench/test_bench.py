@@ -1012,6 +1012,36 @@ class Logs(unittest.TestCase):
     def mtp(self):
         use(qwen4_settings(), qwen4_noise())
 
+    def test_timestamps_and_request_ids_preserve_drafting_and_measurements(self):
+        for setup, boot in ((self.dflash, DFLASH_BOOT_OK), (self.mtp, MTP_BOOT_OK)):
+            setup()
+            for prefix in ("01:02:03.004 INFO  ", "23:59:59.999 INFO  #72 "):
+                text = "".join(prefix + line for line in boot.splitlines(True))
+                with self.subTest(drafter=setup.__name__, prefix=prefix):
+                    self.assertEqual(b.drafting_problems(text, ["--warmup-full"]), [])
+                    self.assertEqual(b.server_stats(text), b.server_stats(boot))
+
+    def test_echoes_and_malformed_prefixes_are_not_measurements(self):
+        for setup, boot in ((self.dflash, DFLASH_BOOT_OK), (self.mtp, MTP_BOOT_OK)):
+            setup()
+            for prefix in ("  > ", "01:02:03.004 DEBUG #5   > ", "01:02:03.004 INFO  #x ", "01:02:03x004 INFO  "):
+                text = "".join(prefix + line for line in boot.splitlines(True))
+                with self.subTest(drafter=setup.__name__, prefix=prefix):
+                    self.assertEqual(b.drafting_problems(text, ["--warmup-full"]),
+                                     b.drafting_problems("", ["--warmup-full"]))
+                    self.assertEqual(b.server_stats(text), b.server_stats(""))
+
+    def test_timestamped_warmup_is_counted_only_in_its_own_switch_leg(self):
+        first = "[qwen4] ngram table warm: done, 19.1 GB in 8.2 s\n"
+        start = "09:34:00.129 INFO  #5 [qwen4] ngram table warm: started, 20.3 GB in the background\n"
+        end = "09:34:07.529 INFO  [qwen4] ngram table warm: done, 20.3 GB in 7.4 s, 20.3 GB resident\n"
+        text = first + start + end
+        self.assertIsNone(b.WARM_START_RE.search(text, 0, len(first)))
+        at = b.WARM_START_RE.search(text, len(first)).start()
+        self.assertEqual(at, len(first))
+        self.assertIsNone(b.WARM_DONE_RE.search(first + start, at))
+        self.assertEqual(b.WARM_DONE_RE.search(text, at).groups(), ("20.3", "7.4"))
+
     def test_dflash_drafting_on(self):
         self.dflash()
         self.assertEqual(b.drafting_problems(DFLASH_BOOT_OK, ["--warmup-full"]), [])
@@ -1329,11 +1359,12 @@ class Logs(unittest.TestCase):
         window (b3-nodraft) fails. Logs append boot after boot, each opening with the version line."""
         self.dflash()
         logs = Path(os.environ["BENCH_EVIDENCE"]) / "logs"
+        banner = b.log_line(r"mlx-serve \S+ \(")
         seen = 0
         for name, good in (("final5.log", True), ("f5-ctl.log", True), ("lc720.log", True), ("b3-nodraft.log", False)):
             if not (logs / name).exists():
                 continue
-            boots = re.split(r"(?m)^(?=mlx-serve \d)", (logs / name).read_text(errors="replace"))[1:]
+            boots = banner.split((logs / name).read_text(errors="replace"))[1:]
             for i, boot in enumerate(boots):
                 with self.subTest(log=name, boot=i):
                     seen += 1
@@ -1349,7 +1380,7 @@ class Logs(unittest.TestCase):
                                             and 13 < m["copy_per_round"] < 15 and 0.5 < m["plain_share"] < 0.8, m)
         self.assertGreater(seen, 0)
         if (logs / "f5-ctl.log").exists():  # ledger B row 15, the first f5-ctl panel
-            boot = re.split(r"(?m)^(?=mlx-serve \d)", (logs / "f5-ctl.log").read_text(errors="replace"))[1]
+            boot = banner.split((logs / "f5-ctl.log").read_text(errors="replace"))[1]
             self.assertEqual(b.scores({"server": b.server_stats(boot)}),
                              {"plain_step_ms": 19.2, "drafted_per_round": 2.553, "copy_per_round": 14.099,
                               "plain_share": 0.616})
