@@ -28,7 +28,7 @@ class Candidate(unittest.TestCase):
             base = json.loads(path.read_bytes())["engine"]
             engine = app_build.candidate(path.parent)
             self.assertEqual(engine["patches"], [*base["patches"], app_build.PATCH])
-            self.assertEqual(engine["commit"], "513700ca3f578a6a2d286e13109abe123c199a60")
+            self.assertEqual(engine["commit"], "8c33147a68d9c2489e7fdb15f2cc41a7758f61bf")
             engines.append(engine)
         self.assertTrue(engines and all(e == engines[0] for e in engines))
 

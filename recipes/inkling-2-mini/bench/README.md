@@ -2,10 +2,9 @@
 
 ## The recipe's build and launch have no series
 
-The [recipe](../recipe.json) uses `main-513700ca-b0154b3f`, an 8 GiB prefix
+The [recipe](../recipe.json) uses `main-8c33147a-ab943427`, an 8 GiB prefix
 cache and a resident model limit of three. No entry in [noise.json](noise.json)
-covers this setup. The standard Inkling ledger had no runs of this build
-as of December 20, 2026. Rows 281 and 282 in window `r2i-s` measured
+covers this setup. Rows 281 and 282 in window `r2i-s` measured
 `main-b0e52437-r7-pmenvladpin`. Keep those rows with the earlier build.
 
 For a new series, collect five clean runs of the same setup across at least

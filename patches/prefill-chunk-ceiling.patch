@@ -1,8 +1,8 @@
 diff --git a/src/engines/mlx/admission/admit.zig b/src/engines/mlx/admission/admit.zig
-index a305d473adba5d98f655dd79d6f21781a0b3bc01..9e5e36a5734119308631d8b4d1549709cc9e5f11 100644
+index 81342e16a79a80d57d292d2aa97b9e6b52471133..0d9794090372650bdb69f4cbb7ea6ad3569b745d 100644
 --- a/src/engines/mlx/admission/admit.zig
 +++ b/src/engines/mlx/admission/admit.zig
-@@ -52,7 +52,9 @@ pub fn prefillAdmissionBill(config: *const model_mod.ModelConfig, prompt_len: us
+@@ -53,7 +53,9 @@ pub fn prefillAdmissionBill(config: *const model_mod.ModelConfig, prompt_len: us
  
      // A vision prefill chunks like text since issue #197 (the splice resumes its row index across
      // chunks). The width comes from `chooseRequestPrefillChunk`, the same rule the scheduler pins
@@ -13,7 +13,7 @@ index a305d473adba5d98f655dd79d6f21781a0b3bc01..9e5e36a5734119308631d8b4d1549709
      const chosen: u32 = chooseRequestPrefillChunk(
          config,
          seq,
-@@ -63,7 +65,14 @@ pub fn prefillAdmissionBill(config: *const model_mod.ModelConfig, prompt_len: us
+@@ -64,7 +66,14 @@ pub fn prefillAdmissionBill(config: *const model_mod.ModelConfig, prompt_len: us
          explicitPrefillChunk(),
          warm,
      );
@@ -30,10 +30,10 @@ index a305d473adba5d98f655dd79d6f21781a0b3bc01..9e5e36a5734119308631d8b4d1549709
      // allocate another copy of the cached buffers. `active_mem` above already
      // includes the resident entry, while `prefillMemoryNeeded` bills the full
 diff --git a/src/engines/mlx/admission/prefill_chunk.zig b/src/engines/mlx/admission/prefill_chunk.zig
-index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f9ead28ae 100644
+index 78e2187a9dc26ae19ca53a253ef86f146603d685..ee51865df77bbbd22b286b8cd054626d72435610 100644
 --- a/src/engines/mlx/admission/prefill_chunk.zig
 +++ b/src/engines/mlx/admission/prefill_chunk.zig
-@@ -266,7 +266,7 @@ fn pinPasses(config: *model_mod.ModelConfig) void {
+@@ -273,7 +273,7 @@ fn pinPasses(config: *model_mod.ModelConfig) void {
  
  /// The width a ladder rung actually forwards at for this prompt.
  fn widthForRung(cfg: *const model_mod.ModelConfig, seq: u64, rung: u32) u32 {
@@ -42,7 +42,7 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
  }
  
  /// Everything the admission guard bills for one request at one prefill width, so the
-@@ -320,8 +320,10 @@ pub fn perRequestPrefillChunkEnabled(config: *const model_mod.ModelConfig) bool
+@@ -327,8 +327,10 @@ pub fn perRequestPrefillChunkEnabled(config: *const model_mod.ModelConfig) bool
  
  /// The widest ladder rung this request can afford, priced by the same estimator that admits
  /// it against post-eviction memory. Candidates are priced at the width the forward will run
@@ -55,7 +55,7 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
  pub fn chooseRequestPrefillChunk(
      config: *const model_mod.ModelConfig,
      seq: u64,
-@@ -329,29 +331,29 @@ pub fn chooseRequestPrefillChunk(
+@@ -336,29 +338,29 @@ pub fn chooseRequestPrefillChunk(
      kv_bits: u64,
      available: u64,
      load_time_pin: u32,
@@ -92,7 +92,7 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
          @as(u64, generate_mod.effectivePrefillChunk(
              config.prefillScoreHeadDim(),
              config.num_attention_heads,
-@@ -363,6 +365,14 @@ fn rungWidth(config: *const model_mod.ModelConfig, seq: u64, rung: u32, long_ctx
+@@ -370,6 +372,14 @@ fn rungWidth(config: *const model_mod.ModelConfig, seq: u64, rung: u32, long_ctx
          )),
          @as(u64, std.math.maxInt(u32)),
      );
@@ -107,7 +107,7 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
  }
  
  /// Impure wrapper the scheduler reaches through `prefill_request_chunk`, mirroring
-@@ -379,15 +389,19 @@ pub fn requestPrefillChunkNow(
+@@ -386,15 +396,19 @@ pub fn requestPrefillChunkNow(
  ) u32 {
      const pin: u32 = config.pinned_prefill_chunk;
      const explicit: u32 = explicitPrefillChunk();
@@ -130,7 +130,29 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
      if (chosen != pin) {
          const width: u64 = chosen;
          const terms = prefillRequestTerms(config, seq, max_tokens, kv_bits, width, warm);
-@@ -1076,7 +1090,7 @@ test "chooseRequestPrefillChunk: WIDEST that fits, at the boundary" {
+@@ -1019,13 +1033,16 @@ test "chooseRequestPrefillChunk: the machine's chunk cap bounds the per-request
+     const t = std.testing;
+     sparse_score.qsa_score_fused_override = false;
+     defer sparse_score.qsa_score_fused_override = null;
+-    const saved = generate_mod.prefillCli().machine_cap;
+-    defer generate_mod.prefillCli().machine_cap = saved;
+-    generate_mod.prefillCli().machine_cap = autoPrefillChunkCap(true);
++    const cli = generate_mod.prefillCli();
++    const saved = cli.*;
++    defer cli.* = saved;
++    cli.* = .{ .machine_cap = autoPrefillChunkCap(true) };
+     const cfg = qwen4RequestTestConfig();
+     const available: u64 = 28_909 << 20;
+-    try t.expectEqual(@as(u32, 2048), chooseRequestPrefillChunk(&cfg, 10_406, 2048, 8, available, cfg.pinned_prefill_chunk, 0, .{}));
+-    try t.expectEqual(@as(u32, 8192), chooseRequestPrefillChunk(&cfg, 10_406, 2048, 8, available, cfg.pinned_prefill_chunk, 8192, .{}));
++    try t.expectEqual(@as(u32, 2048), chooseRequestPrefillChunk(&cfg, 10_406, 2048, 8, available, cfg.pinned_prefill_chunk, explicitPrefillChunk(), .{}));
++    cli.override = 8192;
++    cli.explicit = true;
++    try t.expectEqual(@as(u32, 8192), chooseRequestPrefillChunk(&cfg, 10_406, 2048, 8, available, cfg.pinned_prefill_chunk, explicitPrefillChunk(), .{}));
+ }
+ 
+ test "chooseRequestPrefillChunk: an ordinary prompt buys the wide chunk a 1M session cannot" {
+@@ -1083,7 +1100,7 @@ test "chooseRequestPrefillChunk: WIDEST that fits, at the boundary" {
          distinct += 1;
          const bill = prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, width, .{});
          // A rung the long-context gate widened is taken only past its margin.
@@ -139,7 +161,7 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
              bill * (100 + PREFILL_WIDE_RUNG_MARGIN_PCT) / 100
          else
              bill;
-@@ -1108,7 +1122,7 @@ test "chooseRequestPrefillChunk: the rung the gate widened clears its bill by th
+@@ -1115,7 +1132,7 @@ test "chooseRequestPrefillChunk: the rung the gate widened clears its bill by th
      try t.expect(wide_bill > narrow_bill);
      // 8192 is a width only the gate offers: ungated, this rung forwards at 4096.
      try t.expectEqual(@as(u32, 8192), widthForRung(&cfg, seq, 8192));
@@ -148,7 +170,7 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
  
      const with_margin = wide_bill * (100 + PREFILL_WIDE_RUNG_MARGIN_PCT) / 100;
      try t.expectEqual(@as(u32, 4096), chooseRequestPrefillChunk(&cfg, seq, 2048, kv_bits, wide_bill, pin, 0, .{}));
-@@ -1155,7 +1169,7 @@ test "prefillNeededAtChunk: the deployed pack's 8192 step is at least the measur
+@@ -1162,7 +1179,7 @@ test "prefillNeededAtChunk: the deployed pack's 8192 step is at least the measur
      }
  }
  
@@ -157,7 +179,7 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
      const qsa_fused_off = qsaScoreFusedOffGuard();
      defer qsa_fused_off.deinit();
      const t = std.testing;
-@@ -1164,9 +1178,12 @@ test "chooseRequestPrefillChunk: the explicit flag and the gate both outrank it"
+@@ -1171,9 +1188,12 @@ test "chooseRequestPrefillChunk: the explicit flag and the gate both outrank it"
      const roomy: u64 = 200 * (@as(u64, 1) << 30);
      const pin = cfg.pinned_prefill_chunk;
  
@@ -172,7 +194,7 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
  
      // Kill switch: the load-time pin for every request.
      per_request_chunk_override = false;
-@@ -1214,16 +1231,75 @@ test "admission tries the ladder DOWN before refusing: a prompt that fits only a
+@@ -1221,16 +1241,95 @@ test "admission tries the ladder DOWN before refusing: a prompt that fits only a
      try t.expect(prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, pin_width, .{}) > available);
      per_request_chunk_override = null;
  
@@ -191,6 +213,26 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
 +    const capped = chooseRequestPrefillChunk(&cfg, seq, 2048, kv_bits, available, pin, explicitPrefillChunk(), .{});
 +    try t.expectEqual(floor_width, capped);
 +    try t.expect(capped < 4096);
++
++    // An explicit launch width outranks the machine pin, but not this request.
++    // Check the actual forward width and the tiny tail that would otherwise
++    // turn a 512-row bill into a 1000-row allocation.
++    const forward = @import("../generate/prefill_chunk.zig");
++    const cli_width = generate_mod.effectivePrefillChunk(cfg.prefillScoreHeadDim(), cfg.num_attention_heads, seq, cfg.has_sliding_window, cfg.isMoe(), cfg.longCtxGated(), capped);
++    const limit = forward.narrowedWidth(&cfg, capped);
++    const width = generate_mod.decodeShareCapped(cli_width, limit);
++    try t.expectEqual(@as(usize, 512), width);
++    try t.expectEqual(@as(usize, 256), generate_mod.decodeShareCapped(256, limit));
++    try t.expectEqual(@as(usize, 0), forward.narrowedWidth(&cfg, 4096));
++    try t.expectEqual(@as(usize, 0), forward.narrowedWidth(&cfg, 0));
++    const end = forward.spanLimit(0, 1000, width, limit != 0);
++    try t.expectEqual(width, generate_mod.nextChunkEnd(0, end, width, false, 0, 0, false, false));
++    try t.expectEqual(@as(usize, 128), generate_mod.nextChunkEnd(0, end, width, true, 4096, 3968, false, false));
++    try t.expectEqual(@as(usize, 1000), forward.spanLimit(512, 1000, width, true));
++    try t.expectEqual(@as(usize, 1000), forward.spanLimit(0, 1000, width, false));
++    var spans = try forward.wholePromptPlan(t.allocator, 1001, width, false, 0, 0, false, false, .{ .narrow = true });
++    defer spans.deinit(t.allocator);
++    try t.expectEqualSlices(u64, &.{ 512, 1000, 1001 }, spans.spans);
 +    try t.expect(prefillNeededAtChunk(&cfg, seq, 2048, kv_bits, capped, .{}) <= available);
 +}
 +
@@ -252,3 +294,151 @@ index d6f13e9a87f02e2a002c9457db9fb19f8af5252b..6e5de9b522100adfd79ec905b982488f
  }
  
  test "the post-eviction re-ask never exceeds what live memory affords, and never runs on an arch that has no per-request width" {
+diff --git a/src/engines/mlx/generate/init.zig b/src/engines/mlx/generate/init.zig
+index 5aa2ccce0e7d08f7380bd3befca2a3f7b4943842..8de0858f5542a7a3aacbc981f3812601f51a818f 100644
+--- a/src/engines/mlx/generate/init.zig
++++ b/src/engines/mlx/generate/init.zig
+@@ -35,6 +35,7 @@ const chunkNeedsMtpHistory = @import("prefill_chunk.zig").chunkNeedsMtpHistory;
+ const commitAdaptiveWidth = @import("prefill_chunk.zig").commitAdaptiveWidth;
+ const countSpliceRows = @import("prefill_chunk.zig").countSpliceRows;
+ const decodeShareCapped = @import("prefill_chunk.zig").decodeShareCapped;
++const spanLimit = @import("prefill_chunk.zig").spanLimit;
+ const dsparkArmFor = @import("../spec/dspark.zig").dsparkArmFor;
+ const dsparkEnabled = @import("../spec/dspark.zig").dsparkEnabled;
+ const dsparkPolicy = @import("../spec/dspark.zig").dsparkPolicy;
+@@ -275,7 +276,7 @@ pub fn initWithOptions(
+     const total_ctx_for_chunk = options.ssm_checkpoint_pos_offset + prompt_ids.len;
+     // A model that sizes its own prompt passes cuts the chunk loop's rows (the prompt less its logits row) at the width the
+     // request was admitted at (`ModelTable.passes`).
+-    const PREFILL_CHUNK: usize = xfm.config.passPrefillChunk(decodeShareCapped(options.pinned_prefill_chunk, options.decode_share_width_cap), prompt_ids.len -| 1) orelse
++    const selected: usize = xfm.config.passPrefillChunk(decodeShareCapped(options.pinned_prefill_chunk, options.decode_share_width_cap), prompt_ids.len -| 1) orelse
+         decodeShareCapped(xfm.config.cappedPrefillChunk(effectivePrefillChunk(
+             xfm.config.prefillScoreHeadDim(),
+             xfm.config.num_attention_heads,
+@@ -285,6 +286,8 @@ pub fn initWithOptions(
+             xfm.config.longCtxGated(),
+             options.pinned_prefill_chunk,
+         )), options.decode_share_width_cap);
++    const PREFILL_CHUNK = decodeShareCapped(selected, options.request_prefill_cap);
++    const narrow = options.request_prefill_cap != 0;
+     // Phase-level prefill instrumentation. Enabled at debug level OR via
+     // diag prefill-trace (which forces the trace line at info).
+     // Phase 0 of plan 04 — gives us a decomposed view of where cold prefill
+@@ -521,7 +524,7 @@ pub fn initWithOptions(
+ 
+         // A one-chunk prompt joins the batched prefill: its forwards and snapshot come back as rows.
+         if (options.prefill_rows) |group| if (options.write_through_hook == null and
+-            (loop_end == 0 or nextChunkEnd(0, loop_end, cur_chunk, want_ssm_cp, ssm_cp_stride, ssm_cp_offset, width_is_adaptive, dense_low_grid) == loop_end))
++            (loop_end == 0 or nextChunkEnd(0, spanLimit(0, loop_end, cur_chunk, narrow), cur_chunk, want_ssm_cp, ssm_cp_stride, ssm_cp_offset, width_is_adaptive, dense_low_grid) == loop_end))
+             try group.arrive(xfm, allocator, &ctx, ids_i32[0..loop_end], ids_i32[loop_end..], if (want_ssm_cp and loop_end > 0) ssm_cp_offset + loop_end else null);
+ 
+         var pos: usize = 0;
+@@ -558,7 +561,7 @@ pub fn initWithOptions(
+             // chunk-locally. Boundary alignment is in ABSOLUTE position
+             // (pos + offset), so the saved snapshot list is correct for
+             // the full prompt, not the truncated tail.
+-            const end = nextChunkEnd(pos, loop_end, cur_chunk, want_ssm_cp, ssm_cp_stride, ssm_cp_offset, width_is_adaptive, dense_low_grid);
++            const end = nextChunkEnd(pos, spanLimit(pos, loop_end, cur_chunk, narrow), cur_chunk, want_ssm_cp, ssm_cp_stride, ssm_cp_offset, width_is_adaptive, dense_low_grid);
+             if (fold_tail and end == loop_end) {
+                 folded_at = loop_end;
+                 break;
+@@ -938,6 +941,7 @@ pub fn initWithOptions(
+         }
+     } else if (final_start == 0 and tail_len > 1) {
+         whole_plan = try wholePromptPlan(allocator, prompt_ids.len, PREFILL_CHUNK, want_ssm_cp, ssm_cp_stride, ssm_cp_offset, options.adaptive_chunk_width, dense_low_grid, .{
++            .narrow = narrow,
+             .max = options.ssm_checkpoint_max,
+             .thin = cp_thin,
+             .low_anchors = options.ssm_low_anchors,
+diff --git a/src/engines/mlx/generate/options.zig b/src/engines/mlx/generate/options.zig
+index 62973e0eac236a53f329974527d7e0d8c59aebe9..9f43deced51b2ad68dce967e8573dee122b51d90 100644
+--- a/src/engines/mlx/generate/options.zig
++++ b/src/engines/mlx/generate/options.zig
+@@ -74,6 +74,9 @@ pub const InitOptions = struct {
+     /// object the admission guard bills against, so bill and forward cannot
+     /// disagree. (Pinned 4096, prefilled at 8192.)
+     pinned_prefill_chunk: usize = 0,
++    /// A per-request memory decision below an explicit launch width.
++    /// Unlike a machine pin it also bounds the forward and the merged tail.
++    request_prefill_cap: usize = 0,
+     /// `--prefill-decode-share` width while someone decodes, 0 = none. Applied after
+     /// `effectivePrefillChunk`, so it narrows an explicit or env width too: the
+     /// operator asked for the share as well.
+diff --git a/src/engines/mlx/generate/prefill_chunk.zig b/src/engines/mlx/generate/prefill_chunk.zig
+index f635c6f5fcb51d5350d2a139e9553ee7915a3cdf..43da87c560832514d3569807c64defc0f6fde4d2 100644
+--- a/src/engines/mlx/generate/prefill_chunk.zig
++++ b/src/engines/mlx/generate/prefill_chunk.zig
+@@ -186,6 +186,19 @@ pub fn effectivePrefillChunk(head_dim: u32, n_heads: u32, total_ctx: usize, slid
+     return boundedPrefillChunk(base, head_dim, n_heads, total_ctx, sliding_band_arch, is_moe, long_ctx_gated);
+ }
+ 
++/// Only a live request on a ladder-enabled model can lower an explicit width.
++/// Warmup and the machine pin keep their existing precedence.
++pub fn narrowedWidth(cfg: *const model_mod.ModelConfig, chosen: usize) usize {
++    const cli = generate_mod.prefillCli();
++    return if (cli.explicit and cfg.perRequestPrefillChunk() and chosen < cli.override) chosen else 0;
++}
++
++/// Do not let a small trailing slice undo a memory-driven step down.
++/// nextChunkEnd still checks every earlier checkpoint boundary.
++pub fn spanLimit(pos: usize, end: usize, width: usize, narrow: bool) usize {
++    return if (narrow) @min(end, pos +| width) else end;
++}
++
+ /// A prefill width under the decode share's cap (0 = no cap).
+ pub fn decodeShareCapped(width: usize, cap: usize) usize {
+     return if (cap == 0) width else @min(width, cap);
+@@ -468,7 +481,7 @@ pub const WholePromptPlan = struct {
+ };
+ 
+ /// How a prefill's list keeps its checkpoints: `fileCheckpoint`'s cap (0 = none), policy and low anchors.
+-pub const CheckpointKeep = struct { max: usize = 0, thin: checkpoint.ThinPolicy = .oldest, low_anchors: usize = 0 };
++pub const CheckpointKeep = struct { max: usize = 0, thin: checkpoint.ThinPolicy = .oldest, low_anchors: usize = 0, narrow: bool = false };
+ 
+ /// The spans the chunk loop would run over an `n`-token prompt at width `chunk`, ending each where `nextChunkEnd`
+ /// does up to the snapshot backoff, then at `n`; and of the positions it would checkpoint after (`ssmCapturePos`,
+@@ -493,7 +506,7 @@ pub fn wholePromptPlan(
+     const loop_end = prefix_len - ssmSnapshotBackoff(want_ssm_cp, prefix_len, ssm_cp_offset > 0);
+     var pos: usize = 0;
+     while (pos < loop_end) {
+-        const end = nextChunkEnd(pos, loop_end, chunk, want_ssm_cp, ssm_cp_stride, ssm_cp_offset, adaptive_width, dense_low_grid);
++        const end = nextChunkEnd(pos, spanLimit(pos, loop_end, chunk, keep.narrow), chunk, want_ssm_cp, ssm_cp_stride, ssm_cp_offset, adaptive_width, dense_low_grid);
+         try spans.append(allocator, end + ssm_cp_offset);
+         if (want_ssm_cp and ssmCapturePos(ssm_cp_stride, end + ssm_cp_offset, dense_low_grid)) try cps.append(allocator, end + ssm_cp_offset);
+         pos = end;
+diff --git a/src/engines/mlx/prefill.zig b/src/engines/mlx/prefill.zig
+index 0d7851b6de4028aa94e9f3eb54d98a3560ee28e0..53539078b799bc9efefc9639281c0bcf0835c12b 100644
+--- a/src/engines/mlx/prefill.zig
++++ b/src/engines/mlx/prefill.zig
+@@ -733,6 +733,7 @@ pub fn runPrefill(sch: *Scheduler, slot: *Slot) !void {
+ 
+     // The prefill width for this request, chosen after the admission pass evicted. Falls
+     // back to the load-time pin without the hook or the arch opt-in.
++    var request_cap: usize = 0;
+     const req_prefill_chunk: u32 = if (slot.model.config) |cfg| blk: {
+         const pin = cfg.pinned_prefill_chunk;
+         const pick = scheduler_mod.prefill_request_chunk orelse break :blk pin;
+@@ -753,6 +754,7 @@ pub fn runPrefill(sch: *Scheduler, slot: *Slot) !void {
+         } else if (decision.moved) {
+             log.warn("[prefill] re-ask: width {d} is NARROWER than the admitted {d} after the eviction pass returned {d} MB — memory moved between the two reads; the re-ask is the live reading, so it runs\n", .{ decision.width, admitted_prefill_chunk, evicted_live_bytes >> 20 });
+         }
++        request_cap = @import("generate/prefill_chunk.zig").narrowedWidth(cfg, decision.width);
+         break :blk decision.width;
+     } else 0;
+ 
+@@ -786,6 +788,7 @@ pub fn runPrefill(sch: *Scheduler, slot: *Slot) !void {
+             .ssm_checkpoint_stride = cp_stride,
+             .ssm_checkpoint_max = cp_max,
+             .ssm_checkpoint_pos_offset = hot_matched,
++            .request_prefill_cap = request_cap,
+             .pinned_prefill_chunk = companyPrefillChunk(req_prefill_chunk, scheduler_mod.decodingCount(sch) + liveStreams(sch)),
+             .decode_share_width_cap = decodeShareAdmissionCap(scheduler_mod.liveDecodingCount(sch) + liveStreams(sch), prefillDecodeShare()),
+             .chunk_width_hook = if (scheduler_mod.prefill_chunk_adapt != null) .{ .ctx = &width_ctx, .call = chunkWidthCb, .confirm = chunkWidenConfirmCb } else null,
+@@ -881,6 +884,7 @@ pub fn runPrefill(sch: *Scheduler, slot: *Slot) !void {
+             else
+                 0,
+             // The width the admission guard billed for this request; the forward can never run wider.
++            .request_prefill_cap = request_cap,
+             .pinned_prefill_chunk = companyPrefillChunk(req_prefill_chunk, scheduler_mod.decodingCount(sch) + liveStreams(sch)),
+             .decode_share_width_cap = promptLogprobsWidthCap(slot.prompt_logprobs, decodeShareAdmissionCap(scheduler_mod.liveDecodingCount(sch) + liveStreams(sch), prefillDecodeShare())),
+             .dflash_ctx_restored = dflash_pass,

@@ -23,10 +23,10 @@ index ed40a6e4963a65b3053cab40c986227ebc224fa9..17b4c85f3d812d3c33c6084c924bc9fb
  
  // Two e4m3 bytes (bits 0-7 and 16-23) as MLX reads them, each times 2^-8, as a half2: the same bit placement,
 diff --git a/src/kernels/digests.txt b/src/kernels/digests.txt
-index 223902eb5a1b4584c66811a28d376882abe99722..3f53aa904000e38acef6a0b6080ea18d5081b2ce 100644
+index b20f0216d5f0e7c29bcbeb69af2840bc8eff3051..91d3b5b28d17831048c865e79e3f93325f66dabd 100644
 --- a/src/kernels/digests.txt
 +++ b/src/kernels/digests.txt
-@@ -459,7 +459,7 @@ a78b0ab6ca1cc578336942f7ea240da7fd68ccba180c4ba27bc4037c07ada912  plugins/inklin
+@@ -497,7 +497,7 @@ a78b0ab6ca1cc578336942f7ea240da7fd68ccba180c4ba27bc4037c07ada912  plugins/inklin
  4f5c54daefdac43ccdf99ba77524b02123d2f0828144e0295d69a033144e4a1a  plugins/inkling2/kernels/prep.metal
  df9489535f617dd857ff5efd7d334dda208544dc5b00d50688f9dfa0296b1d1c  plugins/inkling2/kernels/qkv_ink2.metal
  06c2c69d0485a2663b1b9830ed6633463c185cedda8c30d2b62adbaa8019444b  plugins/inkling2/kernels/qkv_ink2_merge.metal
@@ -35,7 +35,7 @@ index 223902eb5a1b4584c66811a28d376882abe99722..3f53aa904000e38acef6a0b6080ea18d
  a6d70e00bdc218f9a20b8fd9e410f079b84d9c07c27ccbf51fc51e95ca5002f3  plugins/inkling2/kernels/qkv_ink2_verify_merge.metal
  58257acc71f070a5c08eadac15135e438cc26f0a3ebc35ce56c859e2895c6a9b  plugins/inkling2/kernels/relattn.metal
  ee0ed684754a3cebe23368b8d1a7c6064c849f6c57f17e46b337e77d90596612  plugins/inkling2/kernels/relattn_nax.metal
-@@ -521,7 +521,7 @@ c2f4afd5f38ca9d5fac4b9daa76ecd55d8c5b1338467083eeb6c95b5910ac689  plugins/acemus
+@@ -563,7 +563,7 @@ d0820655207f83b334651062d900eb085eff32db20d61d65c3108900c4200efd  plugins/nemoch
  f0f4b2f656fd31477dcaf6cbf7a191fbf1cf63356834c10138998342bdfb2a3b  plugins/acestep/kernels/sliding_attn.metal
  971b4b83fe167c172f4bc5eb02ccc90297680aaa7002419caccb5bc75c20905a  plugins/acestep/kernels/snake_beta_log.metal
  b870f9a298cd6f1fe832216feb58cb05a1554e4d021c6e9b95fa24fc150d58bc  plugins/acestep/kernels/snake_res_beta_log.metal
@@ -260,7 +260,7 @@ index 9bcedc44608bd7599070f20e1b750ead03ac2594..7fdd551c959ed09fb2e5d4189533a349
        const long out_row = (long)r * HQ + (long)hkv * GQA + gi;
        const long slot = out_row * (long)nsplit + (long)split;
 diff --git a/src/plugins/inkling2/plugin.zig b/src/plugins/inkling2/plugin.zig
-index 7408474b86262f3d07683c69b64eeb53dacfae7b..57786a921297e2f33e6b006b8c4aa7e450962aef 100644
+index 40a9e03c900468e3a60346e3417460bf5ab73bdf..277875e1f35022c4ebf021d2c3110ae19f810e4a 100644
 --- a/src/plugins/inkling2/plugin.zig
 +++ b/src/plugins/inkling2/plugin.zig
 @@ -1496,6 +1496,10 @@ fn stepGroup(m: *Loaded, fs: []const abi.Forward, outs: []abi.ForwardOut) !abi.V
@@ -274,7 +274,7 @@ index 7408474b86262f3d07683c69b64eeb53dacfae7b..57786a921297e2f33e6b006b8c4aa7e4
      const w = &m.base.weights;
      const cfg = &w.body.cfg;
      const sp = w.spec orelse return abi.Verdict.refuse(.unsupported, "no spec state");
-@@ -2434,7 +2438,8 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
+@@ -2435,7 +2439,8 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
  const draft_bits = 8;
  
  /// MLX's command-buffer MB split for a one-row forward: an expert launch binds its whole bank, so at the device's split
@@ -285,10 +285,10 @@ index 7408474b86262f3d07683c69b64eeb53dacfae7b..57786a921297e2f33e6b006b8c4aa7e4
  
  /// The host's MB split as the load found it, which the plugin moves per forward (`follow`) and puts back at unload;
 diff --git a/src/plugins/inkling2/proof_test.zig b/src/plugins/inkling2/proof_test.zig
-index 3f939c67d1b3284b24cad431de1c8c994300fe74..2e2297e7ea607de232f91f21e5c5c40068f4616d 100644
+index 393552e1258285ee573be1da952ab89562dddcb6..9bc42e1f6888d44182f6c7cc60a7ff31d1f9eea2 100644
 --- a/src/plugins/inkling2/proof_test.zig
 +++ b/src/plugins/inkling2/proof_test.zig
-@@ -1952,6 +1952,33 @@ test "inkling2 kernels: both expert kernel arms before Apple9 serve the chain th
+@@ -1958,6 +1958,33 @@ test "inkling2 kernels: both expert kernel arms before Apple9 serve the chain th
      };
  }
  
@@ -322,7 +322,7 @@ index 3f939c67d1b3284b24cad431de1c8c994300fe74..2e2297e7ea607de232f91f21e5c5c400
  // Bar: the gate_up launch that ranks the router's logits itself writes the top-k kernel's picks and weights bit for
  // bit (a tied pair and a NaN logit among them), and the launch given those picks the same rows, on every packed
  // layout, one row and a few, with and without scales.
-@@ -5051,7 +5078,7 @@ test "inkling2 kernels: the one-row quantized read serves the dense read over 4-
+@@ -5058,7 +5085,7 @@ test "inkling2 kernels: the one-row quantized read serves the dense read over 4-
  
  // Bar: a verify's read of a quantized cache in place (`qkvInk2Verify`: `qkv_ink2_verify.metal` and its gated merge)
  // serves upstream's verify read of the dequantized cache (`relsplit_nax` on NAX, the M4 lanes kernel elsewhere): 8-
@@ -331,7 +331,7 @@ index 3f939c67d1b3284b24cad431de1c8c994300fe74..2e2297e7ea607de232f91f21e5c5c400
  // tree, one split (24 cached keys) and many (1200).
  test "inkling2 kernels: the fused verify read serves upstream's verify read over 4-bit and 8-bit KVCache" {
      if (mlx.noGpuBackend() or mlx.virtualGpu() or !mlx.metalKernelsAvailable()) return error.SkipZigTest;
-@@ -5090,7 +5117,7 @@ test "inkling2 kernels: the fused verify read serves upstream's verify read over
+@@ -5097,7 +5124,7 @@ test "inkling2 kernels: the fused verify read serves upstream's verify read over
      }
      var seed: u64 = 98000;
      var label: [96]u8 = undefined;
@@ -340,7 +340,7 @@ index 3f939c67d1b3284b24cad431de1c8c994300fe74..2e2297e7ea607de232f91f21e5c5c400
          var g = ops.Graph.init(a, s);
          defer g.deinit();
          seed += 25;
-@@ -5131,6 +5158,7 @@ test "inkling2 kernels: the fused verify read serves upstream's verify read over
+@@ -5138,6 +5165,7 @@ test "inkling2 kernels: the fused verify read serves upstream's verify read over
  // ── the launch's PEFT adapters (`--lora` folded at load, `--lora-module` at runtime) ──
  
  const lora_stack = @import("../../sdk/weights/lora.zig");
@@ -349,7 +349,7 @@ index 3f939c67d1b3284b24cad431de1c8c994300fe74..2e2297e7ea607de232f91f21e5c5c400
  /// The fixture's attention projections' shapes, in canonical-slot order (q, gate, r, sink, k, v, o).
  const slot_shapes = [_][2]usize{
 diff --git a/src/sdk/spec/rounds.zig b/src/sdk/spec/rounds.zig
-index 199d3078682c417a6159a9c7a3cf8843b4a16f26..0edbc1a74b4e7154746687d1315187d684a822ed 100644
+index d37c328d8f5e2a4a77e4ee67b39669fb892d3cc9..cc9b0b94f543e80abc768c0396eb97825d2d1f1b 100644
 --- a/src/sdk/spec/rounds.zig
 +++ b/src/sdk/spec/rounds.zig
 @@ -140,7 +140,9 @@ pub const Acceptance = struct {

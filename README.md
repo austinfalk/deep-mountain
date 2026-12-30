@@ -61,6 +61,7 @@ The same worker can serve up to four IDs.
 
 - [How the signed worker runs](serve/app-sandbox.md) covers the sandbox, credentials and trust boundaries.
 - [Contributing](CONTRIBUTING.md) covers recipes, [benchmarking](bench/README.md) and [release checks](docs/releases.md).
+- [Engine comparison](docs/engine-2026-12-29.md) covers the new upstream pin and its limits.
 - [Measurements](docs/app-candidate.md) describe the tested worker and its limits. The new setup command still needs a full build and launch on a clean Mac.
 
 [Report a security issue privately](SECURITY.md) · [MIT license](LICENSE)

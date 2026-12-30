@@ -10,31 +10,31 @@
     "name": "mlx-serve",
     "git": "https://github.com/ddalcu/mlx-serve.git",
     "tag": "main",
-    "commit": "513700ca3f578a6a2d286e13109abe123c199a60",
+    "commit": "8c33147a68d9c2489e7fdb15f2cc41a7758f61bf",
     "patches": [
       {
         "path": "patches/inkling2-m1.patch",
-        "sha256": "80aecfa4bcb53b949fef89afe07249b2327ec172e9a116618669a20400444fcb"
+        "sha256": "31cae4f9e8da16e10527ce1bcfa21cb6140b2d86e084469540089f2c4507b2ef"
       },
       {
         "path": "patches/inkling2-m1-speed.patch",
-        "sha256": "fe9476475ab83547b89dd173c11c31d4465aa5cf67439eb9c01bf58411ebd820"
+        "sha256": "753f060c02b7b181e477ef2ffb0672be1fbc28e6983304f8188eef4e3eb157ff"
       },
       {
         "path": "patches/per-model-buffer-limits.patch",
-        "sha256": "c2936332bf284d6b657bbcce15e34538d7660893e46bd9d786d1efefc27b9270"
+        "sha256": "6bf5df43cbeabc5f098c3885bd10b0df5bce921badc42763b9ae548a0f2ba37a"
       },
       {
         "path": "patches/prefill-chunk-ceiling.patch",
-        "sha256": "7bd24329a0220776831feda1ba7ba70166bfa840873c10bdb778b1f61c7228d1"
+        "sha256": "70b49e85cad23ab012d16665c1a8ae1410ff6071aecacf85e2d05098a03dbf2a"
       },
       {
         "path": "patches/restore-lien.patch",
-        "sha256": "8df96ac60918bb8091b91ab8246e1985ce512e8ce1f0e9c3e981e6b2f3669927"
+        "sha256": "a437962a4dabaf4c34a8c3a761adcfd325c137e65ac74676567385f554e95f31"
       },
       {
         "path": "patches/qwen4-tool-opener.patch",
-        "sha256": "0842452a8000b919aad334133062ec65d3bbead6f12b416ffe7d9b948fa68ba6"
+        "sha256": "c60677a77d5b5179826d38c80964fb91795f59d5f7ddc5daceeffcc6bfe99969"
       }
     ],
     "deps": {
@@ -83,7 +83,7 @@
       "MLX_MAX_OPS_PER_BUFFER": "100"
     }
   },
-  "launch_sha256": "8804ce28ec6816f171a10efdcafb2cb64f1e8189203dbc4a097d62b20c6eab32",
+  "launch_sha256": "46fc2bb40a8904c6a4654497ebab47af5f91197f2e5eae059e8c4622f720fab2",
   "needs": null,
   "bench": {
     "series": "inkling",

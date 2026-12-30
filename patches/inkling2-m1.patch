@@ -1,8 +1,8 @@
 diff --git a/src/engines/mlx/generate/init.zig b/src/engines/mlx/generate/init.zig
-index 7b25f2990421a676ef077a0d9a1d74c124ff2c95..ec2f0b047b58f65d4f175f2e90cf1c212f143df1 100644
+index cf8fac31f392a167a31ba8e143001502755530e0..5aa2ccce0e7d08f7380bd3befca2a3f7b4943842 100644
 --- a/src/engines/mlx/generate/init.zig
 +++ b/src/engines/mlx/generate/init.zig
-@@ -1167,7 +1167,9 @@ pub fn initWithOptions(
+@@ -1258,7 +1258,9 @@ pub fn initWithOptions(
              // A plugin's drafter runs the rounds its load's ladder prices; a load not timed yet decodes plainly. One that
              // drafts every round (`NativeDrafter.every_round`) gets no policy: it runs the drafter's block each round.
              .dspark_pol = if (!dspark_active) null else if (intree.dsv41(xfm)) |dm| dsparkPolicy(xfm.dspark_plain, if (!dspark_stochastic and dm.cfg.dsv41_exl3_bank) std.math.maxInt(u32) else 0) else if (plugin_driver.nativeDrafter(xfm) != null and !plugin_driver.nativeEveryRound(xfm)) .{
@@ -14,10 +14,10 @@ index 7b25f2990421a676ef077a0d9a1d74c124ff2c95..ec2f0b047b58f65d4f175f2e90cf1c21
              .drafter = if (drafter_active) options.drafter else null,
              .drafter_block_size = options.drafter_block_size,
 diff --git a/src/engines/mlx/spec/dspark.zig b/src/engines/mlx/spec/dspark.zig
-index cecbaf72b51435f436a387bd40b6665d41bc370d..4c06250ccbdec7383f6eccc073011c0ed52fc31f 100644
+index 39b2d5b8afb3cad5b5ff8085dffabeeb62584b07..fe13ad244fef97334516e6e73821297909ee6384 100644
 --- a/src/engines/mlx/spec/dspark.zig
 +++ b/src/engines/mlx/spec/dspark.zig
-@@ -545,12 +545,14 @@ fn nativeRound(self: *Generator, allocator: std.mem.Allocator) !?DrafterStepResu
+@@ -553,12 +553,14 @@ fn nativeRound(self: *Generator, allocator: std.mem.Allocator) !?DrafterStepResu
          .copy = plan.copy,
          .round_ms = if (ladder) |l| l.drafts[0 .. l.block + 1] else &.{},
      };
@@ -33,12 +33,12 @@ index cecbaf72b51435f436a387bd40b6665d41bc370d..4c06250ccbdec7383f6eccc073011c0e
 +    if (!is_timing and !is_keyed and !is_typical and !greedy_copy and plugin_driver.nativeStepGroupAvail(self.xfm)) {
          var copy_slice = plan.copy;
          if (copy_slice.len == 0) {
-             if ((try self.mtpLookupIndex(allocator)).matchBest(self.next_token_id, @min(spec_rounds.MAX_DRAFTS, budget))) |match| {
+             if (try contextCopy(self, allocator, budget)) |match| copy_slice = match.draft;
 diff --git a/src/kernels/digests.txt b/src/kernels/digests.txt
-index c9f66eef3cca3fd48dc50ef699d29de1acccbf85..223902eb5a1b4584c66811a28d376882abe99722 100644
+index 15ca42f4d864b819e86b5089a4940cd7af0612c3..b20f0216d5f0e7c29bcbeb69af2840bc8eff3051 100644
 --- a/src/kernels/digests.txt
 +++ b/src/kernels/digests.txt
-@@ -432,10 +432,11 @@ ce575fa381c9456cb404c693e9d52b78d2c40396ee1499bd6e79417fc48adc13  plugins/inklin
+@@ -470,10 +470,11 @@ ce575fa381c9456cb404c693e9d52b78d2c40396ee1499bd6e79417fc48adc13  plugins/inklin
  73295f49223c166a1f6de5632767c19e504a080d0f46a6d43f3b71065811eedf  plugins/inkling2/kernels/dflash_top16_shard.metal
  c910b0c9b9d41e748a3cee47eeebe911e2342f4fd574d50e526c17045cb68b84  plugins/inkling2/kernels/dflash_tree.metal
  be29003d99733e070dd5f60c0d4c7fe5d74fe60b9dccb1e7d0708366a496a666  plugins/inkling2/kernels/dflash_attn.metal
@@ -53,7 +53,7 @@ index c9f66eef3cca3fd48dc50ef699d29de1acccbf85..223902eb5a1b4584c66811a28d376882
  b813e4997878fb911c9784ef85ff4a6a4270570727acb4ff82ad0592319bb94f  plugins/inkling2/kernels/gated.metal
  1507d55c12cbc401e7b4c64442d6515b1fb4d0b44a58f0d1c9a42a133709b45f  plugins/inkling2/kernels/group.metal
  eb52fb42c7564389f231e45fec92398b407041e7434681028b54d9da4df2aca3  plugins/inkling2/kernels/markov_fold.metal
-@@ -452,18 +453,24 @@ e06283a27a4a035a7fc24241a356145fec64093d563c0ea44e7bc9d6665176a9  plugins/inklin
+@@ -490,18 +491,24 @@ e06283a27a4a035a7fc24241a356145fec64093d563c0ea44e7bc9d6665176a9  plugins/inklin
  89076659ed7250332b24c5193684b3d114c416ed023de500559ca6cc2622e9cf  plugins/inkling2/kernels/moe_wide.metal
  930d58f96dabb5a89d17dda71405d68e2f380e4c60711aa112d947cb11036f21  plugins/inkling2/kernels/oproj.metal
  2c256c6c6d27983474891d65183ff29698c8ea505de98b64c574c36ffb3d6e4c  plugins/inkling2/kernels/norm.metal
@@ -76,13 +76,13 @@ index c9f66eef3cca3fd48dc50ef699d29de1acccbf85..223902eb5a1b4584c66811a28d376882
 -63f0176eeee0ce7438210575a3ecd21787358f988211f4dbef7ac3372267f932  plugins/inkling2/kernels/relsplit_lanes.metal
 +577f70f4a4c1bdebc040156d34f7d3f126af790ed113250aa66977ffabf05846  plugins/inkling2/kernels/relsplit.metal
 +fe517a089a2c7058f914f4e30b0556f206186939f3d3393909baa9e20112a828  plugins/inkling2/kernels/relsplit_lanes.metal
- 78c65a220646eef408f2a24cef66bb5597687becb1198cf5dd761389db3a3baa  plugins/inkling2/kernels/relsplit_nax.metal
+ 451072196f045eac77857a44bb5fc4d45f610634eba2b5dfaf010081021de9b7  plugins/inkling2/kernels/relsplit_nax.metal
 -80f707b444a5f349ca4381bb7190446d4c0e892239903887dd30b54d74dbe74c  plugins/inkling2/kernels/router.metal
 +91a9bbfff1553a3d84329f2711bab1fd23860c586c38a3937658533dcb690750  plugins/inkling2/kernels/router.metal
  6379408592623e093b037ede6f2fad54669dda5f17bd3bf995771fcaea3f9047  plugins/inkling2/kernels/sample_tree_draw.metal
  72c56e05f33ac9fc60151bb50b942ab15cef5f8aca922a90584ead3e955ef1fa  plugins/inkling2/kernels/sample_tree_mass.metal
  28154bd3cb29266fe1c4b3e928bfb3c92a274cce5b38aaceae07330978b5f3d1  plugins/inkling2/kernels/sample_tree_search.metal
-@@ -473,8 +480,8 @@ cf970ce7436e5ccab6a20fe39fe66be57260ffd7e7778372756c2a2bd3fc6d41  plugins/inklin
+@@ -511,8 +518,8 @@ cf970ce7436e5ccab6a20fe39fe66be57260ffd7e7778372756c2a2bd3fc6d41  plugins/inklin
  a06ccf94b8023ee7b1267bdfdffe14cf077fb6aa415d53a4bd58043daa14cf37  plugins/inkling2/kernels/tile_scan.metal
  2300ae2e9ac4e933da7712c3439ee792b0158ef430f8d8c3b8aea3fcf7e7c07f  plugins/inkling2/kernels/topk.metal
  efa2ba8c1cff3c4b036f6594fa6077cdd6f44493b00895d7f623db749b2b2d9e  plugins/inkling2/kernels/topk_group.metal
@@ -2882,10 +2882,10 @@ index 6232f1ba6ab6442079f4c714f42cded2f19fb050..cda9b35be4c41d92305a83bc09286258
  }
  
 diff --git a/src/plugins/inkling2/plugin.zig b/src/plugins/inkling2/plugin.zig
-index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53dacfae7b 100644
+index 274d6c8b9abdc0472261c8cd3539155b975dd414..40a9e03c900468e3a60346e3417460bf5ab73bdf 100644
 --- a/src/plugins/inkling2/plugin.zig
 +++ b/src/plugins/inkling2/plugin.zig
-@@ -1783,6 +1783,29 @@ const At = struct {
+@@ -1784,6 +1784,29 @@ const At = struct {
      oq: bool = false,
      /// The launch's single `--lora` adapter, folded into the dense attention weights before the joins.
      fold: ?*const lora_stack.LoadedAdapter = null,
@@ -2915,7 +2915,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
  
      fn name(a: At, buf: []u8, comptime leaf: []const u8, comptime rel: []const u8) ![]const u8 {
          if (a.release) return if (a.layer) |i| a.r.name(buf, "layers.{d}." ++ rel, .{i}) else a.r.name(buf, rel, .{});
-@@ -1795,7 +1818,7 @@ const At = struct {
+@@ -1796,7 +1819,7 @@ const At = struct {
  
      fn need(a: At, comptime leaf: []const u8, comptime rel: []const u8) !Array {
          var buf: [256]u8 = undefined;
@@ -2924,7 +2924,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
          try a.o.own(x);
          return x;
      }
-@@ -1864,7 +1887,9 @@ const At = struct {
+@@ -1865,7 +1888,9 @@ const At = struct {
          var g = ops.Graph.init(gpa, a.r.s);
          defer g.deinit();
          // Materialize transposed weights dense at load so `.contiguous = false` Metal kernels can read linear rows.
@@ -2935,7 +2935,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
      }
  
      /// A depthwise conv kernel `[C, K, 1]`; the release stores `[C, 1, K]`, oQ `[C, K]`.
-@@ -1877,7 +1902,9 @@ const At = struct {
+@@ -1878,7 +1903,9 @@ const At = struct {
          var g = ops.Graph.init(gpa, a.r.s);
          defer g.deinit();
          const sh = ops.shape(raw);
@@ -2946,7 +2946,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
      }
  
      /// Rows `[start, start + n)` of a projection, evaluated and unowned: a part of one oQ stores joined.
-@@ -1913,7 +1940,9 @@ const At = struct {
+@@ -1914,7 +1941,9 @@ const At = struct {
      /// A projection the caller owns once it has tried a join.
      fn projRaw(a: At, comptime leaf: []const u8, comptime rel: []const u8, in_dim: u32) !Linear {
          var buf: [256]u8 = undefined;
@@ -2957,7 +2957,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
      }
  
      /// Dense projections off one input joined along their rows: the parts become row views of the joined weight, as
-@@ -2090,7 +2119,11 @@ const At = struct {
+@@ -2091,7 +2120,11 @@ const At = struct {
              scales = try a.r.share(try a.name(&buf, leaf ++ ".scales", ""));
              if (scales.ctx == null or mlx.mlx_array_dtype(scales) != .uint8) {
                  _ = mlx.mlx_array_free(scales);
@@ -2970,7 +2970,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
                  for ([_]Array{ bk.w, bk.s, bk.b }) |x| try a.o.own(x);
                  return bk;
              }
-@@ -2123,6 +2156,12 @@ const At = struct {
+@@ -2124,6 +2157,12 @@ const At = struct {
              const both = try g.adopt(try a.r.need(try a.name(&buf, "loop_gain_forget", "")));
              const sh = ops.shape(down);
              const d = sh[2];
@@ -2983,7 +2983,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
              return .{
                  .down = try a.keep(&g, try g.reshape(try g.contiguous(try g.transpose(down, &.{ 0, 3, 1, 2 })), &.{ sh[0], sh[3], 2 * d })),
                  .forget = try a.keep(&g, try g.contiguous(try g.transpose(try g.sliceAxis(both, 2, d, 2 * d), &.{ 0, 2, 1 }))),
-@@ -2139,6 +2178,12 @@ const At = struct {
+@@ -2140,6 +2179,12 @@ const At = struct {
              forget[i] = try g.expandDims(try g.adopt(try a.r.need(try a.name(&buf, leaf ++ ".forget_gate_proj.weight", ctl ++ ".forget_weight"))), 0);
              message[i] = try g.expandDims(try g.adopt(try a.r.need(try a.name(&buf, leaf ++ ".message_gate_proj.weight", ctl ++ ".gain_weight"))), 0);
          }
@@ -2996,7 +2996,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
          return .{ .down = try a.keep(&g, try g.concat(&down, 0)), .forget = try a.keep(&g, try g.concat(&forget, 0)), .message = try a.keep(&g, try g.concat(&message, 0)) };
      }
  
-@@ -2282,17 +2327,25 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
+@@ -2283,17 +2328,25 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
      try loadLaunchAdapters(m, ctx.model_dir.slice());
      var fold: ?*const lora_stack.LoadedAdapter = null;
      if (m.lora.folded) |*f| fold = f;
@@ -3028,7 +3028,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
      try m.owned.linear(head);
      var ones: [2]Array = undefined;
      for (&ones, [_]c_int{ hidden, @intCast(c.head_dim) }) |*x, n| {
-@@ -2320,7 +2373,7 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
+@@ -2321,7 +2374,7 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
          .zero_tmeta = try at.keep(&consts_g, try consts_g.zeros(&.{ 1, 2 }, .int32)),
      };
      m.base.weights = .{
@@ -3037,7 +3037,7 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
          .embed_norm = try at.need("embed_norm.weight", "embed_norm.weight"),
          .final_norm = try at.need("norm.weight", "norm.weight"),
          .head = .{ .lin = head, .vocab = @intCast(c.unpadded_vocab_size), .softcap = c.logit_softcap },
-@@ -2336,13 +2389,14 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
+@@ -2337,13 +2390,14 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
      if (c.vision) |v| m.tower = try vision.Tower.load(ctx, v, c.block_json);
      // An adapter's trunk and the drafter's head drift apart, and a half-agreeing block wastes more
      // rounds than it saves: no adapter launch drafts.
@@ -3053,34 +3053,49 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
          // The mask token's row as the anchor's: through the table, then its norm.
          var g = ops.Graph.init(gpa, r.s);
          defer g.deinit();
-@@ -2387,10 +2441,10 @@ pub const command_buffer_mb: i32 = 200;
+@@ -2388,14 +2442,10 @@ pub const command_buffer_mb: i32 = 200;
  /// nothing to do on a host without the member.
  const BufferSplit = sdk_host.BufferSplit;
  
 -/// Whether the bundled drafter loads: with the kernels on (only they serve a verify) and on an Apple9+ GPU (M3 on) or
 -/// an unknown one. On an M1 a few-row verify costs so much more than a step that drafted decode ran under serial.
+-/// M2 (gen 14) drafts only under `MLX_SERVE_INKLING2_DRAFT=1`: it wins on repetitive text and loses on prose.
 +/// Whether the drafter loads: with the kernels on (only they serve a verify) and on an Apple7+ GPU (M1 on) or an
 +/// unknown one.
  fn draftsOn(gen: u32, fused: bool) bool {
--    return fused and (gen == 0 or gen >= 15);
+-    if (!fused) return false;
+-    if (gen == 0 or gen >= 15) return true;
+-    if (gen == 14) return env.one(.MLX_SERVE_INKLING2_DRAFT);
+-    return false;
 +    return fused and (gen == 0 or gen >= 13);
  }
  
  fn loadLayer(at: At, c: *const config.Config, i: u32) !layers.Layer {
-@@ -2722,9 +2776,9 @@ test "inkling2 draft taps: slack ring retains exact rows across wraparound, comp
+@@ -2727,19 +2777,10 @@ test "inkling2 draft taps: slack ring retains exact rows across wraparound, comp
      try expectRows(&g, &sp, &.{500});
  }
  
 -test "inkling2: the bundled drafter loads on Apple9 and later only" {
 -    for ([_]u32{ 13, 14 }) |g| try std.testing.expect(!draftsOn(g, true));
 -    for ([_]u32{ 0, 15, 16, 17 }) |g| try std.testing.expect(draftsOn(g, true));
+-    try std.testing.expect(!draftsOn(17, false));
+-}
+-
+-test "inkling2: MLX_SERVE_INKLING2_DRAFT=1 opts M2 (gen 14) in only, and never M1" {
+-    const ov = env.override(.MLX_SERVE_INKLING2_DRAFT, "1");
+-    defer ov.restore();
+-    try std.testing.expect(draftsOn(14, true));
+-    try std.testing.expect(!draftsOn(13, true));
+-    try std.testing.expect(!draftsOn(14, false));
+-    try std.testing.expect(draftsOn(15, true));
 +test "inkling2: the drafter loads on Apple7 and later when fused" {
 +    for ([_]u32{ 0, 13, 14, 15, 16, 17 }) |g| try std.testing.expect(draftsOn(g, true));
 +    try std.testing.expect(!draftsOn(12, true));
-     try std.testing.expect(!draftsOn(17, false));
++    for ([_]u32{ 13, 14, 17 }) |g| try std.testing.expect(!draftsOn(g, false));
  }
  
-@@ -2744,11 +2798,11 @@ test "inkling2 bill: the drafter's context is billed only where the drafter load
+ // Bar: a GPU that loads no drafter keeps no drafter context, so its memory plan holds no bytes a token for one.
+@@ -2758,11 +2799,11 @@ test "inkling2 bill: the drafter's context is billed only where the drafter load
      defer config.freeParsed(&p);
      if (config.fusedOn()) try std.testing.expect(config.draftStatePerToken(&p) > 0);
      const shape: abi.Shape = undefined;
@@ -3095,10 +3110,10 @@ index bf7064195d814b8aaaed1d8b0debc328effea2b8..7408474b86262f3d07683c69b64eeb53
  }
  
 diff --git a/src/plugins/inkling2/proof_test.zig b/src/plugins/inkling2/proof_test.zig
-index 37bc2a597d6f2a432b65262f68eaf1a036e30cb0..3f939c67d1b3284b24cad431de1c8c994300fe74 100644
+index 0bd6225d0d7b707448e004421230cb8ee4a03711..393552e1258285ee573be1da952ab89562dddcb6 100644
 --- a/src/plugins/inkling2/proof_test.zig
 +++ b/src/plugins/inkling2/proof_test.zig
-@@ -1821,6 +1821,10 @@ test "inkling2 kernels: the bank and output projection launches serve the same b
+@@ -1827,6 +1827,10 @@ test "inkling2 kernels: the bank and output projection launches serve the same b
      defer s.deinit();
      const saved = device.device_gen_override;
      defer device.device_gen_override = saved;
@@ -3109,7 +3124,7 @@ index 37bc2a597d6f2a432b65262f68eaf1a036e30cb0..3f939c67d1b3284b24cad431de1c8c99
      const wide: device.DeviceGen = .{ .gen = 13, .phone = false };
      const one: device.DeviceGen = .{ .gen = 17, .phone = false };
      var body = s.body.*;
-@@ -1879,6 +1883,75 @@ test "inkling2 kernels: the bank and output projection launches serve the same b
+@@ -1885,6 +1889,75 @@ test "inkling2 kernels: the bank and output projection launches serve the same b
      };
  }
  
@@ -3185,7 +3200,7 @@ index 37bc2a597d6f2a432b65262f68eaf1a036e30cb0..3f939c67d1b3284b24cad431de1c8c99
  // Bar: the gate_up launch that ranks the router's logits itself writes the top-k kernel's picks and weights bit for
  // bit (a tied pair and a NaN logit among them), and the launch given those picks the same rows, on every packed
  // layout, one row and a few, with and without scales.
-@@ -4427,10 +4500,11 @@ test "inkling2 kernels: downs_grp cnt == 1 fast path matches gather across packe
+@@ -4433,10 +4506,11 @@ test "inkling2 kernels: downs_grp cnt == 1 fast path matches gather across packe
          const grp = try kernels.groupPicks(&g, sel, @intCast(E));
          const fmt = kernels.packedFormat(&bank, I).?;
          const wb = if (bank.b.ctx != null) bank.b else bank.s;
@@ -3199,7 +3214,7 @@ index 37bc2a597d6f2a432b65262f68eaf1a036e30cb0..3f939c67d1b3284b24cad431de1c8c99
          }))[0];
          const want = try layers.gather(&g, act, &bank, sel, false);
          try testing.expect((try parity.maxAbsDiffF32(got, want, s)) <= 5e-2);
-@@ -4929,6 +5003,131 @@ test "inkling2 kernels: quantized split read matches dense over strided 4-bit an
+@@ -4936,6 +5010,131 @@ test "inkling2 kernels: quantized split read matches dense over strided 4-bit an
      }
  }
  
@@ -3331,7 +3346,7 @@ index 37bc2a597d6f2a432b65262f68eaf1a036e30cb0..3f939c67d1b3284b24cad431de1c8c99
  // ── the launch's PEFT adapters (`--lora` folded at load, `--lora-module` at runtime) ──
  
  const lora_stack = @import("../../sdk/weights/lora.zig");
-@@ -5981,3 +6180,68 @@ test "inkling2 depth stack: multi-pass forward bounds parent graph handles acros
+@@ -5988,3 +6187,68 @@ test "inkling2 depth stack: multi-pass forward bounds parent graph handles acros
          try testing.expect(live_handles <= tc.max_handles);
      }
  }

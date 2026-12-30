@@ -1,8 +1,85 @@
+diff --git a/src/host/api/responses/handler.zig b/src/host/api/responses/handler.zig
+index 2b210740e9b8e546c2d24b2d2df4e5efee4ea811..0f6785039831fd8321ecebd30add2c94a70197b2 100644
+--- a/src/host/api/responses/handler.zig
++++ b/src/host/api/responses/handler.zig
+@@ -165,6 +165,27 @@ pub fn handleResponsesDelete(allocator: std.mem.Allocator, stream: *Conn, id: []
+     }
+ }
+ 
++fn responsesToolExists(
++    tools_val: ?std.json.Value,
++    name: []const u8,
++    aliases: ?*const responses_mod.NamespaceAliases,
++) bool {
++    if (name.len == 0) return false;
++    // A wire name we synthesized by expanding a namespace group is declared.
++    if (responses_mod.splitNamespaceToolName(aliases, name)) |_| return true;
++    const v = tools_val orelse return false;
++    if (v != .array) return false;
++    for (v.array.items) |tool_val| {
++        if (tool_val != .object) continue;
++        const tool = tool_val.object;
++        const t = if (tool.get("type")) |tv| (if (tv == .string) tv.string else "") else "";
++        if (!std.mem.eql(u8, t, "function")) continue;
++        const tool_name = if (tool.get("name")) |nv| (if (nv == .string) nv.string else "") else "";
++        if (std.mem.eql(u8, tool_name, name)) return true;
++    }
++    return false;
++}
++
+ fn buildResponsesJsonInstruction(allocator: std.mem.Allocator, schema_val: ?std.json.Value, tools_active: bool) ![]const u8 {
+     var instruction_buf = std.ArrayList(u8).empty;
+     defer instruction_buf.deinit(allocator);
+@@ -1244,6 +1265,9 @@ fn handleResponsesInner(
+     if (tool_calls) |tcs| if (tcs.len > 0) {
+         for (tcs) |tc| {
+             const custom = namespace_aliases.custom_patch and std.mem.eql(u8, tc.name, "apply_patch");
++            // Preserve the Responses declaration check for both transports.
++            // Only a declared custom tool can set custom_patch.
++            if (!custom and !responsesToolExists(root.get("tools"), tc.name, &namespace_aliases)) continue;
+             if (!custom and !isJsonObjectString(allocator, tc.arguments)) {
+                 log.warn("[responses] dropping tool call with non-object arguments: {s}\n", .{tc.name});
+                 continue;
+@@ -1387,6 +1411,34 @@ fn responsesRequestTools(allocator: std.mem.Allocator, tools: ?std.json.Value, i
+ 
+ // ── tests ──
+ 
++test "responsesToolExists validates Responses function tool names" {
++    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
++        \\[{"type":"function","name":"smartSearch","parameters":{}},{"type":"web_search"}]
++    , .{});
++    defer parsed.deinit();
++
++    try testing.expect(responsesToolExists(parsed.value, "smartSearch", null));
++    try testing.expect(!responsesToolExists(parsed.value, "cruise_cards", null));
++    try testing.expect(!responsesToolExists(parsed.value, "apply_patch", null));
++    try testing.expect(!responsesToolExists(parsed.value, "", null));
++    try testing.expect(!responsesToolExists(null, "smartSearch", null));
++}
++
++test "responsesToolExists accepts an expanded namespace wire name" {
++    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
++        \\[{"type":"namespace","name":"mcp__demo__","tools":[{"type":"function","name":"get_weather"}]}]
++    , .{});
++    defer parsed.deinit();
++    var aliases = responses_mod.NamespaceAliases.init(testing.allocator);
++    defer responses_mod.freeNamespaceAliases(testing.allocator, &aliases);
++    const reshaped = try responses_mod.buildToolsJson(testing.allocator, parsed.value.array, &aliases);
++    defer testing.allocator.free(reshaped);
++    try testing.expect(responsesToolExists(parsed.value, "mcp__demo__get_weather", &aliases));
++    // A unique bare member name resolves too, and splits back to its namespace.
++    try testing.expect(responsesToolExists(parsed.value, "get_weather", &aliases));
++    try testing.expectEqualStrings("mcp__demo__", responses_mod.splitNamespaceToolName(&aliases, "get_weather").?.namespace);
++}
++
+ test "responsesRequestTools: null or [] tools leave tool mode off, a function tool turns it on with its list" {
+     var arena = std.heap.ArenaAllocator.init(testing.allocator);
+     defer arena.deinit();
 diff --git a/src/host/chat/tools/pipeline.zig b/src/host/chat/tools/pipeline.zig
-index 0856f80..be6a4cf 100644
+index b236dc30679c19260239cffe5baa64f030602bb0..3280f40ccf266d66cc841d08b54a10cad94e8b7d 100644
 --- a/src/host/chat/tools/pipeline.zig
 +++ b/src/host/chat/tools/pipeline.zig
-@@ -214,6 +214,9 @@ fn parseToolCallsForRequestOpts(
+@@ -220,6 +220,9 @@ fn parseToolCallsForRequestOpts(
          try chat_mod.parseToolCalls(allocator, src)
      else
          try chat_mod.parseToolCallsFromContent(allocator, src);
@@ -12,7 +89,7 @@ index 0856f80..be6a4cf 100644
      // Heuristically-inferred raw-JSON calls must name a DECLARED tool — a
      // truncated data object ({"name": "George Washington", …}) is not a call.
      // Deliberately NOT gated on g_tool_autocorrect: this corrects our own
-@@ -961,3 +964,60 @@ test "parseToolCallsForRequest: raw JSON, ATEM, and Mistral [TOOL_CALLS] nesting
+@@ -1018,3 +1021,60 @@ test "parseToolCallsForRequest: raw JSON, ATEM, and Mistral [TOOL_CALLS] nesting
          try std.testing.expectEqualStrings("ok", parsed.value.object.get("text").?.string);
      }
  }
@@ -74,12 +151,12 @@ index 0856f80..be6a4cf 100644
 +    try std.testing.expect((try parseToolCallsForRequest(a, raw, tools, true)) == null);
 +}
 diff --git a/src/host/chat/tools/schema.zig b/src/host/chat/tools/schema.zig
-index 4972705..4985741 100644
+index d2936558f22c7bf9b4e06f479c712fdbfe253651..ceeb2ad91b925dc45bf40e264396f1e51fad7ad3 100644
 --- a/src/host/chat/tools/schema.zig
 +++ b/src/host/chat/tools/schema.zig
-@@ -1495,3 +1495,52 @@ test "coerceToolArgsToSchema: a STRING param spelled like a number keeps its exa
-     try testing.expectEqualStrings("1e3", parsed.value.object.get("new_string").?.string);
-     try testing.expectEqual(true, parsed.value.object.get("replace_all").?.bool);
+@@ -1553,3 +1553,52 @@ test "coerceToolArgsToSchema: a required string spelled null stays a string" {
+         if (case.is_string) try testing.expectEqualStrings("null", v.string) else try testing.expect(v == .null);
+     }
  }
 +
 +/// Qwen4 can omit "\n<function" immediately after the tool wrapper. Accept
