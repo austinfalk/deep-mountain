@@ -20,8 +20,12 @@ import controller_guard
 import controller_health
 from controller_link import Link, Login, REQUEST, deadline, stamp_ns
 import controller_listener
-from controller_protocol import _bytes, _remaining, require
+from controller_protocol import Refused, _bytes, _remaining, require
 import controller_route
+
+
+class Disconnected(Refused):
+    """An established watcher reached EOF or its daemon exited."""
 
 
 class Publication(Enum):
@@ -128,7 +132,18 @@ class _Attempt:
             self.publishing = False
 
     def _check_route(self):
-        online = self.endpoint.check(self.login.rehearsal, active=self.publishing)
+        try:
+            online = self.endpoint.check(self.login.rehearsal, active=self.publishing)
+        except Disconnected:
+            # Only a stable, read-only observation can detach. Never replay
+            # a write or infer that watcher closure alone stopped the proxy.
+            require(self.phase in (Phase.LOCAL, Phase.SERVING))
+            self.endpoint = self.site.detached()
+            require(self.endpoint.session is None and self.endpoint.host is not None)
+            self.publishing = False
+            self.reopen = True
+            self.endpoint.check(self.login.rehearsal)
+            return False
         if not online and self.publishing:
             self._disconnect()
         return online
@@ -172,7 +187,7 @@ class _Attempt:
         if session is None or self.publishing or self.warming_since is not None:
             return
         require(self.site.publishable(self.grant, self.worker, session) is None)
-        if not self.endpoint.check(self.login.rehearsal):
+        if not self._check_route():
             return
 
         def authorized():

@@ -1,7 +1,7 @@
 """One local, version-pinned, foreground Serve watcher owned by the supervisor."""
 from contextlib import ExitStack, contextmanager, suppress
 import hashlib
-from http.client import HTTPResponse
+from http.client import HTTPResponse, IncompleteRead
 import io
 import json
 import os
@@ -16,6 +16,7 @@ import controller_login
 import controller_peer
 from controller_protocol import Refused, _remaining, require
 import controller_route
+from controller_supervisor import Disconnected
 
 
 _PATH = "/private/var/run/tailscaled.socket"
@@ -29,7 +30,7 @@ _EMPTY_TAGS = {hashlib.sha256(data).hexdigest() for data in _EMPTY}
 
 
 class Starting(Refused):
-    """A daemon is starting. No watcher or route has been requested."""
+    """A read-only check is waiting for startup or watcher cleanup."""
 
 
 class _Reader(io.RawIOBase):
@@ -65,6 +66,8 @@ def _object(data):
 
 def _notification(response):
     line = response.readline(_LIMIT + 1)
+    if not line:
+        raise EOFError
     require(len(line) <= _LIMIT and line.endswith(b"\n"))
     obj = _object(line)
     require(obj.get("State") in (None, 6) and obj.get("ErrMessage") is None
@@ -77,8 +80,10 @@ class _Watch:
     def __init__(self, identity, pid, rehearsal):
         self.identity, self.pid, self.rehearsal = identity, pid, rehearsal
         self.peer = self.version = None
-        self.closed = self.posted = False
+        self.closed = self.posted = self.previously_posted = False
+        self.eof = threading.Event()
         self.lost = threading.Event()
+        self.successor = None
         self.stack = ExitStack()
 
     @contextmanager
@@ -91,12 +96,7 @@ class _Watch:
             request = (f"POST /localapi/v0/{path} HTTP/1.1\r\nIf-Match: {tag}\r\n"
                        f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n")
         request += "Host: local-tailscaled.sock\r\nConnection: close\r\n\r\n"
-        try:
-            info = os.lstat(_PATH)
-        except FileNotFoundError:
-            if path == _STATUS and self.peer is None:
-                raise Starting from None
-            raise
+        info = os.lstat(_PATH)
         require(stat.S_ISSOCK(info.st_mode) and info.st_uid == 0)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(_remaining(end))
@@ -122,21 +122,66 @@ class _Watch:
                 _remaining(end)
                 yield response, reader
 
-    def _read(self, path, end):
-        with self._request(path, end) as (response, _):
-            data = response.read(_LIMIT + 1)
-            require(len(data) <= _LIMIT and response.getheader("Content-Length") in (None, str(len(data))))
-            _remaining(end)
-            return data, tuple(response.headers.get_all("ETag", []))
+    def _exited(self):
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
 
-    def _identity(self, end, *, initial=False):
+    def _read(self, path, end):
+        try:
+            with self._request(path, end) as (response, _):
+                data = response.read(_LIMIT + 1)
+                require(len(data) <= _LIMIT and response.getheader("Content-Length") in (None, str(len(data))))
+                _remaining(end)
+                return data, tuple(response.headers.get_all("ETag", []))
+        except (FileNotFoundError, ConnectionError, IncompleteRead, controller_peer.Refused) as error:
+            # The process may exist before the socket is bound or listening.
+            # Retry only the first status read, before accepting any peer.
+            if (path == _STATUS and self.peer is None
+                    and isinstance(error, (FileNotFoundError, ConnectionRefusedError))):
+                raise Starting from None
+            if hasattr(self, "session") and not self.lost.is_set() and self._exited():
+                raise Disconnected from None
+            raise
+
+    def _profile(self, end, node):
+        profile = _object(self._read(_PROFILE, end)[0])
+        require(type(profile["ID"]) is str and profile["ID"] and profile["NodeID"] == node
+                and type(profile["ControlURL"]) is str)
+        return profile["ID"], profile["ControlURL"]
+
+    def _identity(self, end, *, initial=False, previous=None):
         status = _object(self._read(_STATUS, end)[0])
         require(not status.get("Peer") and status["Version"] == self.version)
-        if initial and status["BackendState"] in ("NoState", "Starting"):
+        starting = status["BackendState"] in ("NoState", "Starting")
+        if initial and starting:
             raise Starting
+        require(status["BackendState"] == "Running" or
+                (starting and previous is not None and self.pid != previous.pid))
         peer = status["Self"]
-        require(status["BackendState"] == "Running" and peer.get("Expired", False) is False
-                and type(peer["ID"]) is str and peer["ID"]
+        if starting and peer is None:
+            peer = {}
+        require(type(peer) is dict and peer.get("Expired", False) is False)
+        if starting:
+            # A successor may have loaded the profile before the network map.
+            require(peer.get("ID", "") in ("", previous.node)
+                    and peer.get("DNSName", "") in ("", previous.host + ".")
+                    and status.get("CertDomains") in (None, [], [previous.host])
+                    and type(peer.get("Online", False)) is bool
+                    and type(peer.get("InNetworkMap", False)) is bool)
+            return self._profile(end, previous.node), False
+        require(type(peer.get("Online")) is bool and type(peer.get("InNetworkMap")) is bool)
+        # Without a map v1.106.7 emits empty Self identifiers. Only an
+        # already verified profile may sustain local service in that state.
+        if not peer["InNetworkMap"] and peer.get("ID") == peer.get("DNSName") == "":
+            require(status.get("CertDomains") in (None, []))
+            if initial:
+                raise Starting
+            require(previous is not None)
+            return self._profile(end, previous.node), False
+        require(type(peer["ID"]) is str and peer["ID"]
                 and peer["DNSName"].endswith(".") and status["CertDomains"] == [peer["DNSName"][:-1]])
         facts = [peer["ID"], peer["DNSName"], status["CertDomains"]]
         binding = hashlib.sha256(json.dumps(facts, separators=(",", ":")).encode()).hexdigest()
@@ -145,12 +190,8 @@ class _Watch:
         self.identity = binding
         if initial and peer["InNetworkMap"] is False:
             raise Starting
-        require(type(peer["Online"]) is bool and peer["InNetworkMap"] is True)
-        self.host = peer["DNSName"][:-1]
-        profile = _object(self._read(_PROFILE, end)[0])
-        require(type(profile["ID"]) is str and profile["ID"] and profile["NodeID"] == peer["ID"]
-                and type(profile["ControlURL"]) is str)
-        return (profile["ID"], profile["ControlURL"]), peer["Online"]
+        self.node, self.host = peer["ID"], peer["DNSName"][:-1]
+        return self._profile(end, self.node), peer["Online"] and peer["InNetworkMap"]
 
     def start(self, end):
         self.profile, _ = self._identity(end, initial=True)
@@ -169,30 +210,89 @@ class _Watch:
             while not self.closed:
                 notice = _notification(self.response)
                 require("SessionID" not in notice and notice.get("Version", self.version) == self.version)
-        except Exception:
+        except Exception as error:
             if not self.closed:
-                self.lost.set()
+                if isinstance(error, EOFError):
+                    self.eof.set()
+                elif not isinstance(error, (ConnectionError, IncompleteRead)):
+                    self.lost.set()
                 with suppress(OSError):
                     self.reader.sock.shutdown(socket.SHUT_RDWR)
 
     def _live(self):
-        require(not self.closed and self.thread.is_alive() and not self.lost.is_set()
-                and controller_peer.verify(self.reader.sock, pid=self.pid, uid=0, gid=0) == self.peer)
+        require(not self.closed and not self.lost.is_set())
+        if self.eof.is_set() or (not self.thread.is_alive() and self._exited()):
+            raise Disconnected
+        require(self.thread.is_alive())
+        try:
+            peer = controller_peer.verify(self.reader.sock, pid=self.pid, uid=0, gid=0)
+        except controller_peer.Refused:
+            if self.eof.is_set() or self._exited():
+                raise Disconnected from None
+            raise
+        require(peer == self.peer)
 
     def verify(self, host, session, end):
         require(host == self.host and session == (None if self.closed else self.session))
-        profile, online = self._identity(end)
+        require(not self.lost.is_set())
+        if self.eof.is_set() and not self.closed:
+            raise Disconnected
+        profile, online = self._identity(end, previous=self)
         require(profile == self.profile and not self.lost.is_set())
         if not self.closed:
             self._live()
         _remaining(end)
         return online
 
+    def standby(self, pid, end):
+        """Prove absence or an empty configuration. Never POST while detached."""
+        require(self.closed and not self.lost.is_set())
+        old = self.successor or self
+        if pid != old.pid:
+            require(old._exited())
+        if pid is None:
+            # A crash can leave a root-owned Unix socket with no listener.
+            try:
+                info = os.lstat(_PATH)
+                require(stat.S_ISSOCK(info.st_mode) and info.st_uid == 0)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(_remaining(end))
+                    sock.connect(_PATH)
+            except (FileNotFoundError, ConnectionRefusedError):
+                return b"{}", False
+            raise Refused("unexpected local daemon")
+        if self.successor is None or pid != old.pid:
+            probe = _Watch(self.identity, pid, self.rehearsal)
+            probe.version = self.version
+            if pid == old.pid:
+                require(self.eof.is_set())
+                probe.peer = self.peer
+            self.successor = probe
+        probe = self.successor
+
+        def ready():
+            profile, online = probe._identity(end, previous=self)
+            require(profile == self.profile)
+            return online
+
+        before = ready()
+        _, data, tags = probe.get(end)
+        require(tags == (hashlib.sha256(data).hexdigest(),))
+        if data != b"{}" and self.posted and pid == self.pid:
+            # Closing the stream can precede removal of its foreground entry.
+            controller_route.expect(data, self.host, "foreground", self.session, rehearsal=self.rehearsal)
+            raise Starting
+        require(data == b"{}" or (data == b"null" and not self.posted and not self.previously_posted))
+        probe.previously_posted = self.posted or self.previously_posted
+        return data, ready() and before
+
     def reopen(self, end):
-        """Use a fresh watcher only after closing this one, on the same daemon and profile."""
-        require(self.closed and self.posted and not self.lost.is_set())
-        new = _Watch(self.identity, self.pid, self.rehearsal)
-        new.peer, new.version = self.peer, self.version
+        """Keep the enrolled identity and profile across fresh sessions."""
+        require(self.closed and (self.posted or self.successor is not None) and not self.lost.is_set())
+        prior = self.successor or self
+        new = _Watch(self.identity, prior.pid, self.rehearsal)
+        new.peer, new.version = prior.peer, self.version
+        new.previously_posted = self.posted or self.previously_posted
         try:
             new.start(end)
             require(new.profile == self.profile and new.session != self.session)
@@ -203,6 +303,8 @@ class _Watch:
 
     def get(self, end):
         data, tags = self._read(_SERVE, end)
+        if self.previously_posted and not self.posted:
+            require(data == b"{}")
         return 200, data, tags
 
     def post(self, body, if_match, end):

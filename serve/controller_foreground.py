@@ -16,7 +16,7 @@ import time
 from controller_link import deadline
 from controller_protocol import Refused, _remaining, require
 import controller_route
-from controller_supervisor import Endpoint, Publication
+from controller_supervisor import Disconnected, Endpoint, Publication
 
 
 class _Phase(Enum):
@@ -32,6 +32,8 @@ class _Phase(Enum):
 def _call(fn, *args):
     try:
         return fn(*args)
+    except Disconnected:
+        raise Disconnected from None
     except Exception:
         # Transport diagnostics can include private headers and notifications.
         raise Refused("foreground transport unavailable") from None
@@ -71,20 +73,37 @@ def endpoint(host, watch, *, rehearsal):
     def read(end, active=True):
         before = verify(end, active)
         reply = _call(watch.get, end)
-        after = verify(end, active)
         require(type(reply) is tuple and len(reply) == 3)
         code, data, tags = reply
         # The daemon hashes the same json.Marshal bytes it emits, even for null.
         require(type(code) is int and code == 200 and type(data) is bytes and 1 <= len(data) <= 65536
                 and type(tags) is tuple and len(tags) == 1 and type(tags[0]) is str
                 and tags[0] == hashlib.sha256(data).hexdigest())
+        try:
+            after = verify(end, active)
+        except Disconnected:
+            # A concurrent EOF must not hide a conflicting GET. Cancellation
+            # can leave either our exact live route or the empty object.
+            if data != b"{}":
+                if phase is _Phase.LIVE:
+                    controller_route.expect(data, host, "foreground", session, rehearsal=rehearsal)
+                else:
+                    require(phase is _Phase.READY and data == b"null")
+            raise
         _remaining(end)
         return data, tags[0], before and after
 
     def status():
+        nonlocal phase
         owned()
         require(phase in (_Phase.READY, _Phase.LIVE, _Phase.OFF))
-        data, _, online = read(deadline(), phase is not _Phase.OFF)
+        try:
+            data, _, online = read(deadline(), phase is not _Phase.OFF)
+        except Disconnected:
+            phase = _Phase.CLOSING
+            require(_call(watch.close) is None)
+            phase = _Phase.DONE
+            raise
         if phase is _Phase.OFF:
             require(data == b"{}")
         return data, online
