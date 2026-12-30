@@ -547,7 +547,8 @@ class Site:
     def _serving(self, grant, pid):
         require(self.current() == self.login and engines() == {pid})
         require(self.observed.review(grant, pid) is None)
-        owners = processes("/usr/sbin/lsof", "-w", "-nP", "-t", "-iTCP:" + str(grant.port), "-sTCP:LISTEN")
+        # Socket ownership doesn't need filesystem lookups on unresponsive mounts.
+        owners = processes("/usr/sbin/lsof", "-b", "-w", "-nP", "-t", "-iTCP:" + str(grant.port), "-sTCP:LISTEN")
         expected = {os.getpid(), grant.holder.pid, pid}
         require(expected <= owners <= expected | {1})
 

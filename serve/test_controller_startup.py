@@ -235,6 +235,31 @@ class Jobs(unittest.TestCase):
                     site.Site.reserve(self.site)
                 self.assertEqual(record.stat(), stamp)
 
+    def test_listener_owners_are_checked_even_when_mounts_stall(self):
+        self.site.login = LOGIN
+        self.site.observed.review.return_value = None
+        grant = SimpleNamespace(holder=LOGIN.holder, port=site.service.PORT)
+        owners = {LOGIN.owner.pid, LOGIN.holder.pid, 62}
+
+        def scan(*args):
+            if "-b" not in args:
+                raise TimeoutError("filesystem lookup")
+            self.assertIn("-iTCP:" + str(grant.port), args)
+            self.assertIn("-sTCP:LISTEN", args)
+            return owners
+
+        with patch.object(site.os, "getpid", return_value=LOGIN.owner.pid), \
+                patch.object(site, "engines", return_value={62}), patch.object(site, "processes", scan):
+            site.Site._serving(self.site, grant, 62)
+            owners.add(1)
+            site.Site._serving(self.site, grant, 62)
+            owners.add(99)
+            with self.assertRaises(Refused):
+                site.Site._serving(self.site, grant, 62)
+            owners.difference_update({99, LOGIN.holder.pid})
+            with self.assertRaises(Refused):
+                site.Site._serving(self.site, grant, 62)
+
     def test_withdrawal_requires_two_matching_non_proxy_snapshots(self):
         from test_credentials import TABLE, socket_row
 
