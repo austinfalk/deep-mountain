@@ -14,7 +14,7 @@
 # it builds nothing else.
 MLX_SERVE_GIT=https://github.com/ddalcu/mlx-serve.git
 MLX_SERVE_TAG=main
-MLX_SERVE_COMMIT=6450143570137c9939fa91ebbdceda44c66e4583
+MLX_SERVE_COMMIT=8c33147a68d9c2489e7fdb15f2cc41a7758f61bf
 # patches/inkling2-m1.patch is part of namp/mlx-serve-inkling2-m1's change
 # to src/ at NAMP_PATCH_COMMIT below, his rebase onto 26.11.4, which this repo
 # carried onto this commit (docs/findings.md, "namp's patch").

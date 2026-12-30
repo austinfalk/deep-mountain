@@ -10,7 +10,7 @@
     "name": "mlx-serve",
     "git": "https://github.com/ddalcu/mlx-serve.git",
     "tag": "main",
-    "commit": "6450143570137c9939fa91ebbdceda44c66e4583",
+    "commit": "8c33147a68d9c2489e7fdb15f2cc41a7758f61bf",
     "patches": [
       {
         "path": "patches/inkling2-m1.patch",
@@ -83,7 +83,7 @@
       "MLX_MAX_OPS_PER_BUFFER": "100"
     }
   },
-  "launch_sha256": "82cd4dfe76be66992f957400c42c34c0bd79be110f94fd59afd2bf45c67ac17f",
+  "launch_sha256": "46fc2bb40a8904c6a4654497ebab47af5f91197f2e5eae059e8c4622f720fab2",
   "needs": null,
   "bench": {
     "series": "inkling",

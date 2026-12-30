@@ -13,9 +13,9 @@
       "path": "serve/patches/reserved-fds.patch",
       "sha256": "dd12874c2d76f78ddeaea30b689dfff3f0f7f0b2f5ab5c9b45895cdba3994a19"
     },
-    "commit": "6450143570137c9939fa91ebbdceda44c66e4583",
+    "commit": "8c33147a68d9c2489e7fdb15f2cc41a7758f61bf",
     "patches_sha256": "4ad1702fbc232bc5151e012297db49e071c9df01b78abe11bdfcf8ee17695491",
-    "recipe_engine_sha256": "5f1852c6337e56d55f68d8ca8d2730780fcf35eb801c31a74ea2a5bb8d27104a"
+    "recipe_engine_sha256": "b67a2548f0bfba8c71f34fa9e114fcfed4ca49273c2ad255b19fc4078a9b5ced"
   },
   "entitlements": {
     "com.apple.security.app-sandbox": true
@@ -60,7 +60,7 @@
         "source": "97f569afa68a19841e935fdf497816086f238dd0204de8bc8c9b007b5ba7658b"
       },
       "path": "recipes/inkling-2-mini",
-      "sha256": "4ca709812be3cd5e86598a813bd38bab2859fd1d68cc24ab8050cf1e93a1ef93"
+      "sha256": "63f323598862f010a5962b7b5f3dbae9428d8e63c9e7b7d77700d001fbb1d399"
     },
     "qwen4-35b-a3b": {
       "manifests": {
@@ -68,12 +68,12 @@
         "source": "e65a0b86ba8e20364519cf667a44983b8419010e5b748a03e010efebad0678bf"
       },
       "path": "recipes/qwen4-35b-a3b",
-      "sha256": "ef0f7d6fd8d2ee030f67c2746b192a0477735c0ec3642d9d39199a3a83e7864f"
+      "sha256": "cf2bb15979153777c3225137b9742caf4014d5b3f2b9d09bad7619c0ee13a9c4"
     }
   },
-  "recipes_sha256": "06f2f990f998c58dd9907c07cd7720e462232f176dab9a3a14dddc936147b315",
+  "recipes_sha256": "d172d86fdbc3c7dd670960b805e2f9c23f0edcfc3f80e1ea37daf7636ca28fd8",
   "schema": "deep-mountain/app-candidate/v1",
-  "serve_sha256": "86b3c6d01afb208b23aae25d3ea26e90752a7c0a526c8ab54d4144d676cb6a39",
+  "serve_sha256": "7438babe0b369bcb69acf01913a6defb397bdb43d45322e53a4d1b72cbbad6c4",
   "sources_sha256": {
     "bench/build.sh": "4c9a85018a53a4955b40f13d2d2344492d9ee72904f54d8197d342a35d74d85a",
     "bench/lib.sh": "b1d10eedef4aeb91d3a815a65a3cdba1603198b0433f49948c4eb7693c2aa415",
@@ -83,7 +83,7 @@
     "scripts/check-recipe.py": "73adf1b4ff02d5606c54c73683ab68ac77e933710f81b27e21a452bc3d9e99b6",
     "serve/app_assets.py": "bb063cb082d42b510a395fd9ff61abe21e1c74a616750759060597e57e197f6f",
     "serve/app_background.py": "05813416ea4ba1abf5b86eaca39de6011df3dab1ab7b796d93029c45f33ae004",
-    "serve/app_build.py": "11eb0e8478201e606828716c9961f01e93b3e4f2e7140bc6f3358eac0358be9b",
+    "serve/app_build.py": "8ed3e4b6c4e7e807d54aee9180841a7cb8edc6695ee56eeb3133302bc37dc07c",
     "serve/app_bundle.py": "3cf88c27a80e5bcb678f00082f7d2dc5605ad18a59b7a542578f37c92f871ede",
     "serve/app_identity.c": "a1e85ebcc846c410876c5780741b21f93994927b68cbe625e73ee3ca4d6f5e53",
     "serve/app_lease.py": "ce8bf1286d019b2c3f33753847d0eb1bfab6e844bdde6d2cf718ba92903259ac",

@@ -10,7 +10,7 @@
     "name": "mlx-serve",
     "git": "https://github.com/ddalcu/mlx-serve.git",
     "tag": "main",
-    "commit": "6450143570137c9939fa91ebbdceda44c66e4583",
+    "commit": "8c33147a68d9c2489e7fdb15f2cc41a7758f61bf",
     "patches": [
       {
         "path": "patches/inkling2-m1.patch",
@@ -69,7 +69,7 @@
     },
     "env": {}
   },
-  "launch_sha256": "76fefbc17d6e8ccf0e54fe19a928a6ade2ee7f6d3a0364a26233b74147ab9ee5",
+  "launch_sha256": "109cb783405d1a8e15c6fb58cc9219898328764e99ad14317a44ad4ee6cc9006",
   "needs": null,
   "bench": {
     "series": "qwen4",
