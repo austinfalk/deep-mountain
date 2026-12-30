@@ -1,7 +1,7 @@
 {
   "model": "qwen4",
   "port": 8002,
-  "bin": "~/.mlx-serve/builds/main-5bf96dae-ab943427/mlx-serve",
+  "bin": "~/.mlx-serve/builds/main-64501435-ab943427/mlx-serve",
   "pack": "~/.mlx-serve/models/Qwen4-35B-A3B-8bit",
   "src": "~/.mlx-serve/builds/qwen4-src",
   "reference": "~/.mlx-serve/reference/Qwen--Qwen4-35B-A3B@c93e56b8",

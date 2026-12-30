@@ -2,7 +2,7 @@
 
 ## The recipe's build and launch have no series
 
-The [recipe](../recipe.json) uses `main-5bf96dae-ab943427`, an 8 GiB prefix
+The [recipe](../recipe.json) uses `main-64501435-ab943427`, an 8 GiB prefix
 cache and a resident model limit of three. No entry in [noise.json](noise.json)
 covers this setup. Rows 281 and 282 in window `r2i-s` measured
 `main-b0e52437-r7-pmenvladpin`. Keep those rows with the earlier build.

@@ -15,7 +15,7 @@ import service
 ROOT = service.ROOT
 CONVERTER = "tests/convert_inkling2.py"
 # SHA-256 of the canonical engine object, including commit, ordered patches and dependencies.
-BASE_SHA256 = "3131e8e23b807d05e87f5fd753dd8b9e56013a48c0fcfe78f4265d64d1494f71"
+BASE_SHA256 = "5f1852c6337e56d55f68d8ca8d2730780fcf35eb801c31a74ea2a5bb8d27104a"
 PATCH = {
     "path": "serve/patches/reserved-fds.patch",
     "sha256": "dd12874c2d76f78ddeaea30b689dfff3f0f7f0b2f5ab5c9b45895cdba3994a19",

@@ -3,7 +3,7 @@
   "recipes": {
     "inkling-2-mini": {
       "path": "recipes/inkling-2-mini",
-      "sha256": "6dd8b9d5c6590debb664e381bdfd22d902a4801ef8e55eccfac17b6c8267c27b",
+      "sha256": "4ca709812be3cd5e86598a813bd38bab2859fd1d68cc24ab8050cf1e93a1ef93",
       "manifests": {
         "source": "97f569afa68a19841e935fdf497816086f238dd0204de8bc8c9b007b5ba7658b",
         "draft": "8d8878b01aa0174df69093270b50c178efbb61669dd37508fdbe8ec63222feb5",
@@ -12,7 +12,7 @@
     },
     "qwen4-35b-a3b": {
       "path": "recipes/qwen4-35b-a3b",
-      "sha256": "8465667fbaab73f3662a953186a6b54791e433d696ac7d2e37c280e1bc8d79be",
+      "sha256": "ef0f7d6fd8d2ee030f67c2746b192a0477735c0ec3642d9d39199a3a83e7864f",
       "manifests": {
         "source": "e65a0b86ba8e20364519cf667a44983b8419010e5b748a03e010efebad0678bf",
         "pack": "eba856341696c56cb531065a1d430b5c4f83b3ea1d68d760a5f82517cacc6920"
