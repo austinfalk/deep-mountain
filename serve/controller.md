@@ -96,6 +96,41 @@ ends the attempt. No outage permits a second worker.
    account. Check `status` and repeat the question above before resuming
    clients.
 
+## Upgrade
+
+Use a reviewed checkout on the enrolled Mac. This procedure keeps the
+signing identity, exact model files and settings, login key, service
+account, listener and HTTPS enrollment. It requires a clean retirement
+and a quiet listener. Keep all clients and monitoring probes paused.
+
+1. Follow the [planned restart](#planned-restart) through step 3. Stay
+   signed in. Leave the Mac running on this boot.
+2. Run `./deep-mountain upgrade --prepare` as the serving login. This
+   builds the pinned engine and signs a separate app using the existing
+   packs. It can take several minutes. Repeating it on the same revision
+   verifies the prepared app. The installed service stays unchanged.
+3. To select that build, run `./deep-mountain upgrade --activate` from
+   the same checkout and approve the administrator prompt. With HTTPS
+   enrolled, the same online node must have an empty Serve configuration.
+   Wait for the offline checks to pass and confirm `pending restart` with
+   `./deep-mountain status`.
+4. Restart normally and complete step 4 of the planned restart. Verify
+   the catalog, anonymous denial and an authenticated answer locally and
+   on any enrolled HTTPS route before resuming clients.
+
+The [upgrade command](controller_upgrade.py) retains the previous
+protected release. It exchanges the two release directories, then the
+startup digest. A mismatch blocks startup. No step starts a worker,
+clears an active marker or modifies a registration.
+
+To undo selection, use `./deep-mountain upgrade --rollback` before
+restarting, or after a clean retirement of the new release on a later
+boot. Verify the result before restarting. An interrupted exchange can
+be reversed on the same quiet, retired boot. If a client wakes the job,
+a check fails after selection, or the Mac restarts mid-exchange, stop
+and preserve both releases for administrative inspection. A failed
+first start requires [separate recovery](#if-startup-stops).
+
 ## If startup stops
 
 - **Waiting** — The supervisor needs the serving user's completed desktop
@@ -164,3 +199,5 @@ That test used the [recorded controller](../docs/controller-2026-12-26.json)
 and [signed app inputs](../docs/app-candidate-2026-12-26.json). It did not
 exercise this fresh installer, a one-model reboot or recovery after a
 power loss.
+The directory exchange and reversal have been exercised in a disposable
+directory. The protected upgrade still needs end-to-end verification.

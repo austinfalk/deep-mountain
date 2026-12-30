@@ -93,6 +93,17 @@ def bindings(folder, models, *, create=False):
                 out.write(data)
         elif path.is_symlink() or path.read_bytes() != data:
             raise ValueError("app or source binding changed. Review the build before starting")
+    return data.decode("ascii").strip()
+
+
+def sign_build(build, output, home, assets, models, identity, team):
+    sums = {name: asset_copy.digest(build, name) for name in layout.BUILD_FILES}
+    app = output / APP
+    app_bundle.prepare(build, sums, app, identity, team, assets=assets, home=home, models=models)
+    receipt = app_plan.receipt(app, identity, team, assets, models, home=home)
+    for name, data in (("build", sums), ("receipt", receipt), ("signer", [identity, team])):
+        (output / (name + ".json")).write_text(json.dumps(data))
+    return receipt
 
 
 def assemble(root, models, identity, team, recipe, inkling):
@@ -115,18 +126,13 @@ def assemble(root, models, identity, team, recipe, inkling):
                 asset_copy._publish(log, saved)
                 print(f"Private compiler log saved at {saved}", file=sys.stderr)
             raise
-        sums = {name: asset_copy.digest(build, name) for name in layout.BUILD_FILES}
         with app_trial.window() as owns:
             print("Preparing " + ", ".join(models) + "…", flush=True)
             downloaded = prepare_models.prepare(home, cache, models, converter=converter)
             assets = app_assets.pack_manifest(home, models)
             owns()
             print("Signing and verifying the app…", flush=True)
-            app = output / APP
-            app_bundle.prepare(build, sums, app, identity, team, assets=assets, home=home, models=models)
-            receipt = app_plan.receipt(app, identity, team, assets, models, home=home)
-            for name, data in (("build", sums), ("receipt", receipt), ("signer", [identity, team])):
-                (output / (name + ".json")).write_text(json.dumps(data))
+            receipt = sign_build(build, output, home, assets, models, identity, team)
             bindings(output, models, create=True)
             owns()
             asset_copy._publish(output, root / "current")
@@ -137,7 +143,7 @@ def assemble(root, models, identity, team, recipe, inkling):
     return receipt["plan"]
 
 
-def existing(folder, requested, identity):
+def inspect_existing(folder, requested, identity):
     private(folder)
     signer, team = json.loads((folder / "signer.json").read_bytes())
     record = json.loads((folder / "receipt.json").read_bytes())
@@ -148,8 +154,93 @@ def existing(folder, requested, identity):
     canonical = service.recipe_check().canonical
     if canonical(checked) != canonical(record):
         raise ValueError("app differs from its original inspection")
-    bindings(folder, models)
-    return checked["plan"]
+    return checked, [signer, team], bindings(folder, models)
+
+
+def existing(folder, requested, identity):
+    return inspect_existing(folder, requested, identity)[0]["plan"]
+
+
+def upgrade_assets(root, work, config):
+    """Use the login's last signed packs, or the existing packs on a migrated installation."""
+    record = config["receipt"]
+    slot = "current"
+    if "previous" in config:
+        if not re.fullmatch("[0-9a-f]{64}", config["prepared"]):
+            raise ValueError("invalid prepared app reference")
+        slot = "upgrade-" + config["prepared"]
+    if not os.path.lexists(root / slot):
+        return Path.home(), app_assets.reuse_packs(Path.home(), record)
+    source = app_plan.assets(private(root / slot) / APP)
+    files, links = record["sha256"], record["links"]
+    app_assets._tree(source, files, links)
+    # Reuse the ordinary recipe checks on physical files. No downloads or model conversion.
+    dest = work / ".mlx-serve"
+    for folder in asset_copy._layout(files, links):
+        (dest / folder).mkdir(mode=0o700)
+    for name in files:
+        app_assets._clonefile(source / name, dest / name)
+    for name, target in links.items():
+        (dest / name).symlink_to(target)
+    return work, app_assets.reuse_packs(work, record)
+
+
+def prepare_upgrade(root, folder, config):
+    models = list(config["receipt"]["plan"]["models"])
+    identity, team = config["signer"]
+    if signing_identity(identity) != (identity, team):
+        raise ValueError("the installed signing identity is unavailable")
+    default = models[0]
+    recipe = json.loads(service.SERVE_JSON.read_bytes())["models"][default]["recipe"]
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        work = Path(tmp)
+        home, assets = upgrade_assets(root, work, config)
+        build = work / "engine"
+        print("Building the pinned engine for the existing selection…", flush=True)
+        app_build.build(app_build.candidate(ROOT / "recipes" / recipe), build)
+        output = private(work / "signed", create=True)
+        print("Verifying model files and signing the upgrade…", flush=True)
+        receipt = sign_build(build, output, home, assets, models, identity, team)
+        binding = bindings(output, models, create=True)
+        asset_copy._publish(output, folder)
+        return receipt, [identity, team], binding
+
+
+def upgrade(root, action):
+    import controller_install as install
+    import controller_manage as manage
+    import controller_upgrade as change
+
+    app_worker.unprivileged()
+    private(root)
+    if sys.platform != "darwin" or os.path.lexists(root / "session.sock") or not manage.installed():
+        raise ValueError("upgrade requires an enrolled Mac with no foreground session")
+    if action == "rollback":
+        return change.request_rollback()
+    state = manage._state()
+    if state.stage != "retired" or manage.site.engines():
+        raise ValueError("upgrade requires a clean retirement for this boot")
+    config = state.config
+    seal = change.installed_seal(config)
+    models = list(config["receipt"]["plan"]["models"])
+    plan = app_plan.plan(models)
+    change.same_selection(config["receipt"], plan)
+    prepared = install.upgrade_id(seal, (ROOT / "docs/controller.json").read_bytes())
+    folder = root / ("upgrade-" + prepared)
+    if action == "prepare" and not os.path.lexists(folder):
+        inspection = prepare_upgrade(root, folder, config)
+    elif not os.path.lexists(folder):
+        raise ValueError("prepare the upgrade first")
+    else:
+        inspection = inspect_existing(folder, models, config["signer"][0])
+    data = install.package(folder, plan, None, previous=seal, inspection=inspection)
+    if manage._state() != state or change.installed_seal(config) != seal or manage.site.engines():
+        raise ValueError("the installed service changed during preparation")
+    if action == "prepare":
+        print("Signed upgrade prepared. The installed service is unchanged.")
+        return
+    install.authorize(data)
+    print("Offline checks passed. Restart normally when ready.")
 
 
 def setup(root, catalog, requested, identity):
@@ -269,6 +360,12 @@ def main():
             cmd.add_argument("--tailscale", action="store_true", help="use a dedicated Tailscale Serve node for HTTPS")
     commands.add_parser("status", help="check the installed after-login service")
     commands.add_parser("drain", help="retire the installed worker before a planned restart")
+    change = commands.add_parser("upgrade", allow_abbrev=False, help="upgrade a retired signed installation")
+    mode = change.add_mutually_exclusive_group(required=True)
+    for action, description in (("prepare", "build or verify a separate signed app"),
+                                ("activate", "select the prepared release for the next boot"),
+                                ("rollback", "restore the last protected release")):
+        mode.add_argument("--" + action, dest="operation", action="store_const", const=action, help=description)
     ask = commands.add_parser("ask", help="ask the running server one question")
     ask.add_argument("--model", choices=sorted(catalog["models"]))
     ask.add_argument("prompt")
@@ -284,6 +381,12 @@ def main():
     if args.action in ("status", "drain"):
         import controller_manage
         return controller_manage.status() if args.action == "status" else controller_manage.drain()
+    # A terminal closing during preparation must unwind the same locks as Ctrl-C.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    signal.signal(signal.SIGHUP, signal.default_int_handler)
+    if args.action == "upgrade":
+        check_inputs()
+        return upgrade(root, args.operation)
     models = selection(catalog, args.model, args.all)
     check_inputs()
     if args.action == "plan":
@@ -292,9 +395,6 @@ def main():
         print("Extra models   " + (", ".join(models[1:]) or "none"))
         print("Context        " + str(plan["ctx"]) + " tokens")
         return
-    # A terminal closing during preparation must unwind the same locks as Ctrl-C.
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
-    signal.signal(signal.SIGHUP, signal.default_int_handler)
     if args.action == "install":
         import controller_install
         controller_install.preflight(root)

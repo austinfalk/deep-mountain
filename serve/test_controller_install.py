@@ -47,7 +47,9 @@ class Install(unittest.TestCase):
                             "import controller_site, controller_transport, supervisor, holder, issuer; "
                             "assert (supervisor.ROLE, holder.ROLE, issuer.ROLE) == controller_site.ROLES"],
                            check=True, cwd=slot, timeout=10)
-            self.assertFalse(set(data) & {"app_setup.py", "controller_install.py", "controller_stage.py"})
+            self.assertIn("controller_upgrade.py", sources)
+            self.assertFalse(set(data) & {"app_setup.py", "controller_install.py", "controller_stage.py",
+                                          "controller_upgrade.py"})
 
     def test_private_key_is_reused_on_cancel_and_never_repaired(self):
         if sys.platform != "darwin":

@@ -60,7 +60,11 @@ def verified():
                 out.write(text.encode())
         sys.path.append(folder)
         import controller_install
-        controller_install.enroll(Path(folder), login, request)
+        if "upgrade" in request:
+            import controller_upgrade
+            controller_upgrade.apply(Path(folder), login, request)
+        else:
+            controller_install.enroll(Path(folder), login, request)
 
 try:
     verified()
@@ -157,18 +161,43 @@ def sources(root):
     return selected, manifest, json.loads(app)
 
 
-def package(folder, plan, tailscale):
+def upgrade_id(previous, manifest):
+    require(re.fullmatch("[a-f0-9]{64}", previous))
+    return digest(previous.encode() + b"\0" + manifest)
+
+
+def package(folder, plan, tailscale, *, previous=None, inspection=None):
     selected, manifest, candidate = sources(service.ROOT)
-    build, receipt, signer = (json.loads((folder / (name + ".json")).read_bytes())
-                              for name in ("build", "receipt", "signer"))
+    build = json.loads((folder / "build.json").read_bytes())
+    if previous is None:
+        receipt, signer = (json.loads((folder / (name + ".json")).read_bytes()) for name in ("receipt", "signer"))
+    else:
+        # Only the receipt inspected against the signed app can reach protected staging.
+        receipt, signer, inspected_binding = inspection
     require(receipt["plan"] == plan and list(receipt["plan"]["models"]) == list(plan["models"]))
     app = (json.dumps([candidate, build, receipt], sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
     binding = digest(b"deep-mountain/controller-binding/v1\0" + manifest + digest(app).encode())
     require((folder / "controller.sha256").read_bytes() == (binding + "\n").encode())
-    request = dict(receipt=receipt, signer=signer, controller=binding, tailscale=tailscale, key_metadata=key_metadata())
+    request = dict(receipt=receipt, signer=signer, controller=binding)
+    if previous is None:
+        request.update(tailscale=tailscale, key_metadata=key_metadata())
+    else:
+        prepared = upgrade_id(previous, manifest)
+        require(folder.name == "upgrade-" + prepared and binding == inspected_binding)
+        request.update(upgrade="activate", previous=previous, prepared=prepared)
+    return encode(selected, request)
+
+
+def encode(selected, request):
     data = json.dumps([selected, request], separators=(",", ":"), allow_nan=False).encode()
     require(len(data) <= 2_000_000)
     return data
+
+
+def authorize(data):
+    require(sys.stdin.isatty())
+    subprocess.run(["/usr/bin/sudo", "-k", "-H", "--", app_background.INTERPRETER, "-IBS", "-c",
+                    BOOTSTRAP, digest(data)], input=data, cwd="/", env=ENV, check=True)
 
 
 def install(root, plan, *, tailscale):
@@ -180,8 +209,7 @@ def install(root, plan, *, tailscale):
         owns()
         print("Approve the restricted service account, protected app and automatic startup in this terminal.",
               flush=True)
-        subprocess.run(["/usr/bin/sudo", "-k", "-H", "--", app_background.INTERPRETER, "-IBS", "-c",
-                        BOOTSTRAP, digest(data)], input=data, cwd="/", env=ENV, check=True)
+        authorize(data)
     controller_manage.wait_ready()
 
 
@@ -256,7 +284,8 @@ def observer(folder):
 def release(folder, account, config, library):
     """The jobs import only the protected module set. No settings or code come from a login at boot."""
     payload = {path.name: path.read_bytes() for path in folder.glob("*.py")
-               if path.name not in ("controller_install.py", "controller_stage.py", "controller_entry.py")}
+               if path.name not in ("controller_install.py", "controller_stage.py", "controller_entry.py",
+                                    "controller_upgrade.py")}
     payload["identity.dylib"] = library
     jobs = controller_launch.supervised(account, config["login_uid"], config["tag"], rehearsal=False)
     controller_launch.verify_supervised(jobs, account, config["login_uid"], config["tag"], rehearsal=False)

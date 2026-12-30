@@ -100,6 +100,24 @@ class Manage(unittest.TestCase):
         manage.status()
         self.assertIn("retired", self.out.call_args.args[0])
 
+    def test_selection_after_retirement_needs_proof_and_never_grants_a_session(self):
+        pinned = next(p for p in self.files if p.name == "pinned.json")
+        previous = hashlib.sha256(self.files[pinned]).hexdigest()
+        self.files[pinned] = json.dumps(dict(json.loads(self.files[pinned]), previous=previous)).encode()
+        seal = hashlib.sha256(self.files[pinned]).hexdigest()
+        self.files[self.x / "draining"] = self.files[self.x / "retired"] = b'14'
+        proof = manage.site.CONTROL / ("upgrade-" + self.x.name + "-" + seal)
+        with self.assertRaises(ValueError):
+            manage.status()
+        self.files[proof] = json.dumps([previous, seal]).encode()
+        self.assertEqual(manage._state().stage, "pending restart")
+        with self.assertRaises(ValueError):
+            manage.session()
+        self.files[self.x / "retired"] = b'15'
+        with self.assertRaises(ValueError):
+            manage.status()
+        self.key.assert_not_called()
+
     def test_drain_refuses_changed_issuer_or_retirement_for_another_worker(self):
         original = self.jobs[self.issuer]
         self.jobs[self.issuer] = original.replace("pid = 12", "pid = 42")

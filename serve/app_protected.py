@@ -26,15 +26,23 @@ SHADER = "Contents/Frameworks/mlx.metallib"
 
 def inventory(record):
     """Map the local inspection receipt to the exact bundle paths, including the Metal link."""
+    if (record["inputs"] != {"recipe_engine": app_build.BASE_SHA256, "additional_patch": app_build.PATCH}
+            or not isinstance(record["plan"], dict)
+            or record["plan"].get("build") != str(Path("builds") / app_build.VERSION / app_bundle.ENGINE)):
+        raise ValueError("unexpected protected app inputs")
+    return installed_inventory(record)
+
+
+def installed_inventory(record):
+    """Read an already sealed inventory as data. Only inventory() admits the current engine."""
     expected = {MAIN, "Contents/Info.plist", "Contents/_CodeSignature/CodeResources",
                 *("Contents/Frameworks/" + name for name in app_bundle.LIBS),
                 *("Contents/Resources/" + name for name in ("mlx.metallib", "LICENSE", "LICENSE-APACHE-2.0", "NOTICE"))}
-    if (record["schema"] != "deep-mountain/local-app/v1" or set(record["code"]) != expected
-            or record["inputs"] != {"recipe_engine": app_build.BASE_SHA256, "additional_patch": app_build.PATCH}):
+    if record["schema"] != "deep-mountain/local-app/v1" or set(record["code"]) != expected:
         raise ValueError("unexpected protected app inputs")
     plan = record["plan"]
     if (not isinstance(plan, dict) or set(plan) != {"default", "models", "args", "ctx", "env", "build"}
-            or plan["build"] != str(Path("builds") / app_build.VERSION / app_bundle.ENGINE)
+            or not isinstance(plan["build"], str)
             or not isinstance(plan["models"], dict) or not isinstance(plan["args"], dict) or plan["env"] != {}
             or any(not isinstance(v, dict) or set(v) != {"settings"} or not isinstance(v["settings"], dict)
                    for v in plan["models"].values())):

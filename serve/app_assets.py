@@ -137,6 +137,17 @@ def pack_manifest(home, models):
     return reviewed
 
 
+def reuse_packs(home, receipt):
+    """Reuse only the installed pack digests. stage() hashes every cloned file before signing."""
+    catalog = json.loads(service.SERVE_JSON.read_bytes())
+    inventory = _pack_inventory(home, list(receipt["plan"]["models"]), catalog)
+    reviewed = {**inventory, "sha256": receipt["sha256"]}
+    if inventory["links"] != receipt["links"]:
+        raise ValueError("installed model links differ from the recipe")
+    selection(home, reviewed, inventory["models"])
+    return reviewed
+
+
 def _installed_selection(home, reviewed, models, catalog):
     """Require an exact installed inventory. Narrow a full review only by explicit ID."""
     subset = models and reviewed.get("models") == list(models)

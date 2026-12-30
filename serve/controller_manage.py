@@ -122,13 +122,20 @@ def _state():
             require(st.st_uid == 0 and stat.S_ISDIR(st.st_mode) and not st.st_mode & 0o022)
         asset_copy._no_acl([exchange.parent, exchange])
         reserved, digest = record("reserved")
-        require(digest == seal and (retired or reserved == supervisor))
+        pending = digest != seal
+        if pending:
+            # A switch after retirement cannot grant a session or another launch.
+            require(retired and draining and ready and re.fullmatch("[a-f0-9]{64}", digest))
+            proof = site.CONTROL / ("upgrade-" + boot + "-" + seal)
+            require(json.loads(site.read(proof)) == [digest, seal])
+            asset_copy._no_acl([proof])
+        require(retired or reserved == supervisor)
         if not _present(exchange / "attested"):
             require(not (ready or draining or retired))
             return waiting
         facts = record("attested")
         pids = facts["pids"]
-        require(facts["seal"] == seal and facts["boot"] == boot and set(pids) == set(site.ROLES)
+        require(facts["seal"] == digest and facts["boot"] == boot and set(pids) == set(site.ROLES)
                 and pids["supervisor"] == reserved)
     if not draining and not retired:
         with _verify("the issuer and background holder"):
@@ -154,6 +161,8 @@ def _state():
             require(record("draining") == pid)
             if retired:
                 require(record("retired") == pid)
+                if pending:
+                    return state._replace(stage="pending restart")
             return state._replace(stage="retired" if retired else "draining")
     with _verify("the running model server"):
         require(site.engines() == {pid})

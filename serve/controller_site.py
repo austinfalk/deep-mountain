@@ -187,10 +187,12 @@ def boot():
 class AppMetadata:
     """Only an authenticated first initialization may add a MACL to the app root."""
 
-    def __init__(self, app, uid, seal, *, supervisor):
+    def __init__(self, app, uid, seal, *, supervisor, upgraded=False):
         self.app, self.uid, self.seal = app, uid, seal
-        self.pin = CONTROL / "app-metadata"
-        self.guard = CONTROL / "state/initialized" if supervisor else None
+        # An upgrade has a new app inode. Preserve both prior pins for rollback.
+        suffix = "-" + seal if upgraded else ""
+        self.pin = CONTROL / ("app-metadata" + suffix)
+        self.guard = CONTROL / "state" / ("initialized" + suffix) if supervisor else None
         asset_copy._no_acl([app, *app.parents])
         self.before = self.snapshot()
         try:
@@ -399,7 +401,8 @@ class Site:
                                f"user/{self.uid}/{service.LABEL}-controller",
                                f"user/{self.uid}/{service.LABEL}-controller-rehearsal"):
                     require(controller_login._print(target, 113) is None)
-                self.metadata = AppMetadata(self.app, self.uid, self.seal, supervisor=True)
+                self.metadata = AppMetadata(self.app, self.uid, self.seal, supervisor=True,
+                                            upgraded="previous" in self.config)
                 self.route = self.wait_route()
             self.prelaunch()
             self.route.check(False)
@@ -496,7 +499,8 @@ class Site:
         require(st.st_uid == self.uid and st.st_mode == stat.S_IFDIR | 0o700)
         asset_copy._no_acl([self.private])
         previous = existing_container(self.uid)
-        self.metadata = AppMetadata(self.app, self.uid, self.seal, supervisor=False)
+        self.metadata = AppMetadata(self.app, self.uid, self.seal, supervisor=False,
+                                    upgraded="previous" in self.config)
         app_protected.verify(self.app, self.config["receipt"], *self.config["signer"],
                              root_macl_sha256=self.metadata.before[-1])
         require(self.current() == login and self.metadata.snapshot() == self.metadata.before)
