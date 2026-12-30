@@ -1,9 +1,21 @@
+diff --git a/src/engines/mlx/cache/budget.zig b/src/engines/mlx/cache/budget.zig
+index 8d7d4d83066fd4ebb3afb34a35a9db198f22b48e..b92af1a348dce999bb2d3ef1719a9c8f61fd5db8 100644
+--- a/src/engines/mlx/cache/budget.zig
++++ b/src/engines/mlx/cache/budget.zig
+@@ -1015,6 +1015,7 @@ fn readPressureTestFile(path: [*:0]const u8, buf: []u8) []const u8 {
+ }
+ 
+ fn initPressureTestScheduler(sch: *Scheduler, reg: *ModelRegistry) void {
++    sch.buffer_limits = .{};
+     sch.registry = reg;
+     sch.io = reg.io;
+     sch.allocator = testing.allocator;
 diff --git a/src/engines/mlx/decode.zig b/src/engines/mlx/decode.zig
-index db2017de980ee8ef49d444722358abdec4a76b57..58469f8dc59c3623de76119f91a32a95e17b503d 100644
+index 5a6d7f3c61481af33542bfae0f8c5d479a591c95..fb0203d8f17941eaa5b2f3ff30a9d3c53f001dce 100644
 --- a/src/engines/mlx/decode.zig
 +++ b/src/engines/mlx/decode.zig
-@@ -52,9 +52,16 @@ fn guardSpentTick(sch: *Scheduler, s: *Slot) !bool {
-     };
+@@ -96,9 +96,16 @@ fn prepareSpeechSteps(active: []*Slot) void {
+     }
  }
  
 +/// The model every slot of `active` runs; null when they run more than one.
@@ -20,10 +32,10 @@ index db2017de980ee8ef49d444722358abdec4a76b57..58469f8dc59c3623de76119f91a32a95
      // Publish the in-flight generated-token aggregate for the gauge sampler.
      // Runs after the whole tick (all decode work + any finishSlot calls) on
 diff --git a/src/engines/mlx/load.zig b/src/engines/mlx/load.zig
-index 2b683108e36343398a4d63ea37dd1cbb85bed676..e12f796d0a8977c22dc65a6a730ba79db7205f95 100644
+index 93732d1de1779c3150d5df5aea1ea07783fa6163..b7490f1d2e0306f76aaabfe576836983b81b779d 100644
 --- a/src/engines/mlx/load.zig
 +++ b/src/engines/mlx/load.zig
-@@ -90,6 +90,8 @@ pub fn doLoadOnInferenceThread(sch: *Scheduler, params: anytype) !void {
+@@ -93,6 +93,8 @@ pub fn doLoadOnInferenceThread(sch: *Scheduler, params: anytype) !void {
      const TyInfo = @typeInfo(Ty);
      const Inner = if (TyInfo == .pointer) TyInfo.pointer.child else Ty;
      params.entry.load_progress.start(io_util.nowMsMonotonic(sch.io));
@@ -31,12 +43,60 @@ index 2b683108e36343398a4d63ea37dd1cbb85bed676..e12f796d0a8977c22dc65a6a730ba79d
 +    sch.buffer_limits.activate(params.entry, params.config);
      // A model an outside engine plugin names is its, over every built-in.
      if (@import("../../host/plugins/loader.zig").engineFor(std.fs.path.basename(params.model_dir))) |p| return engines_load.loadOutside(sch, params, p.name(), .plugin, @ptrCast(@alignCast(p.manifest.table)));
-     // An STQ pack of a type Sushi runs is Sushi's.
+     // A pack Sushi serves is Sushi's.
+diff --git a/src/engines/mlx/media_encode.zig b/src/engines/mlx/media_encode.zig
+index 8532a68b349c5782c4d4141f06232eb8f0abdfa4..ec0e9fc3dcf4e8a3f980c76aff4507ce85f3a0cc 100644
+--- a/src/engines/mlx/media_encode.zig
++++ b/src/engines/mlx/media_encode.zig
+@@ -37,6 +37,7 @@ pub fn takeOldestLocked(comptime T: type, queue: *std.ArrayList(*T), batch: []*T
+ /// not the scheduler's borrowed-view singleton — each LoadedModel has its
+ /// own vision encoder when applicable.
+ pub fn runVisionEncode(sch: *Scheduler, req: *VisionEncodeRequest) void {
++    sch.buffer_limits.work(req.model);
+     // A failure answers through `req`: its latched MLX error must not fail the next chat step.
+     const had_error = mlx.errorPending();
+     defer mlx.dropLatchedErrorUnless(had_error);
+@@ -289,6 +290,7 @@ fn finishVisionRequest(sch: *Scheduler, req: *VisionEncodeRequest, err_name: []c
+ /// forward pass via `generate.computeEmbeddingsBatch(xfm, ...)`, which resets
+ /// the global xfm.cache before every sub-batch, and wakes the conn thread.
+ pub fn runEmbedRequest(sch: *Scheduler, req: *EmbedRequest) void {
++    sch.buffer_limits.work(req.model);
+     const had_error = mlx.errorPending();
+     defer mlx.dropLatchedErrorUnless(had_error); // as `runVisionEncode`
+     const xfm_ptr = req.model.transformer.?;
+@@ -349,6 +351,7 @@ test "a failed embedding or vision encode drops the MLX error it latched" {
+     lm.config = &cfg;
+     var sch: Scheduler = undefined;
+     sch.io = testing.io;
++    sch.buffer_limits = .{};
+     try testing.expect(!mlx.errorPending());
+ 
+     var embed: EmbedRequest = .{ .model = &lm, .token_seqs = &.{ &.{1}, &.{ 2, 3 } }, .allocator = a };
+diff --git a/src/engines/mlx/plugin/proof_native.zig b/src/engines/mlx/plugin/proof_native.zig
+index 1cffb5b9ba02e55ac59659039be98e98848088cf..aecb821fc34bfee75a4abe1aa4537e320c9f2d21 100644
+--- a/src/engines/mlx/plugin/proof_native.zig
++++ b/src/engines/mlx/plugin/proof_native.zig
+@@ -355,6 +355,7 @@ const Ranks = struct {
+         p.model.transformer = x;
+         p.model.config = &x.config;
+         p.sch.io = std.Io.Threaded.global_single_threaded.io();
++        p.sch.buffer_limits = .{};
+         p.sch.allocator = testing.allocator;
+         p.sch.metrics = null;
+         p.sch.force_batched = false;
+@@ -1294,6 +1295,7 @@ test "plugin native drafter: requests draft again once the company they decoded
+     model.config = &b.xfm.config;
+     var sch: Scheduler = undefined;
+     sch.io = io;
++    sch.buffer_limits = .{};
+     sch.allocator = a;
+     sch.metrics = null;
+     sch.force_batched = false;
 diff --git a/src/engines/mlx/prefill_interleave.zig b/src/engines/mlx/prefill_interleave.zig
-index c9af0c9169bf3366d4986f4f150483110cf4133c..93d7f011df718ba42cce94ebaed16dc96a37cf1a 100644
+index b3b7052bce12ba7a3d711ac343f0262d6a86695a..a528c5163bb6cce52865723b00c828452dc66a82 100644
 --- a/src/engines/mlx/prefill_interleave.zig
 +++ b/src/engines/mlx/prefill_interleave.zig
-@@ -542,6 +542,8 @@ pub fn interleaveDecodeTickCb(opaque_ctx: *anyopaque) void {
+@@ -585,6 +585,8 @@ pub fn interleaveDecodeTickCb(opaque_ctx: *anyopaque) void {
      // Decode ticks keep the CUDA graphs a prefill dropped.
      const graphs_were = mlx.setCudaGraphs(true);
      defer _ = mlx.setCudaGraphs(graphs_were);
@@ -46,10 +106,10 @@ index c9af0c9169bf3366d4986f4f150483110cf4133c..93d7f011df718ba42cce94ebaed16dc9
      const share = prefillDecodeShare();
      // Small pending requests first, so the ticks below include them; their time is hosted time. A
 diff --git a/src/engines/mlx/runtime/load_requests.zig b/src/engines/mlx/runtime/load_requests.zig
-index 599ed4b2e8a13177d9bd4d97ae41deff2534cb92..1ebe35510294310cc0a1901dd02d3a45393fbe21 100644
+index 3e60bc3dc25458fea6b607c1f1ddf36e829efebc..87092b6e38bb0da72ae3d3be68be48d51896160d 100644
 --- a/src/engines/mlx/runtime/load_requests.zig
 +++ b/src/engines/mlx/runtime/load_requests.zig
-@@ -38,6 +38,7 @@ fn evictResident(sch: *Scheduler, victims: []const *LoadedModel) void {
+@@ -39,6 +39,7 @@ fn evictResident(sch: *Scheduler, victims: []const *LoadedModel) void {
          cache_budget.persistForUnload(sch, victim, deadline_ms);
          victim.unloadResident();
          _ = glp.setSettings(victim.path, null);
@@ -57,7 +117,7 @@ index 599ed4b2e8a13177d9bd4d97ae41deff2534cb92..1ebe35510294310cc0a1901dd02d3a45
          sch.registry.mutex.lockUncancelable(sch.io);
          sch.registry.accountEvictedLocked(victim_bytes);
          sch.registry.finalizeEvictionLocked(victim);
-@@ -211,6 +212,7 @@ pub fn unloadEntry(sch: *Scheduler, entry: *LoadedModel) void {
+@@ -279,6 +280,7 @@ pub fn unloadEntry(sch: *Scheduler, entry: *LoadedModel) void {
      cache_budget.persistForUnload(sch, entry, cache_budget.unloadPersistDeadline(sch.io));
      entry.unloadResident();
      _ = glp.setSettings(entry.path, null);
@@ -65,49 +125,37 @@ index 599ed4b2e8a13177d9bd4d97ae41deff2534cb92..1ebe35510294310cc0a1901dd02d3a45
      // unloadResident freed the arrays into MLX's allocator cache — clear it
      // so the unload actually returns the memory to the OS (the whole point
      // of the load→generate→unload flow).
-diff --git a/src/engines/mlx/runtime/loop.zig b/src/engines/mlx/runtime/loop.zig
-index 31380eb62159232ac32b6fdbc6e9b3bb5cd6f64e..cd82bbcfce0b013ecee1c8c9f97ac8f27221a57c 100644
---- a/src/engines/mlx/runtime/loop.zig
-+++ b/src/engines/mlx/runtime/loop.zig
-@@ -235,8 +235,14 @@ pub fn drainSideQueues(sch: *Scheduler) bool {
-         // finishSlot's clear ran before these slots were freed, and a decode-phase cancel never reached it.
-         if (finish_mod.returnsPoolOnCleanup(warm_ssm_pool)) _ = mlx.mlx_clear_cache();
-     }
--    for (vision_batch[0..vision_n]) |req| runVisionEncode(sch, req);
--    for (embed_batch[0..embed_n]) |req| runEmbedRequest(sch, req);
-+    for (vision_batch[0..vision_n]) |req| {
-+        sch.buffer_limits.work(req.model);
-+        runVisionEncode(sch, req);
-+    }
-+    for (embed_batch[0..embed_n]) |req| {
-+        sch.buffer_limits.work(req.model);
-+        runEmbedRequest(sch, req);
-+    }
-     for (export_batch[0..export_n]) |req| peer_transfer.runCacheExportRequest(sch, req);
-     for (import_batch[0..import_n]) |req| peer_transfer.runCacheImportRequest(sch, req);
-     return cleanup_n + vision_n + embed_n + export_n + import_n > 0;
 diff --git a/src/engines/mlx/runtime/media_runner.zig b/src/engines/mlx/runtime/media_runner.zig
-index bf02917eec40af910949a0f91f66a3429ef94432..56a324e2601c327ea111efe8cd621a4c65fd19e1 100644
+index 5393150b87cb1f69fd7aec361bb9f45a7b121b16..c86edcf86153d19a7cb102e3eec4f433f18249b7 100644
 --- a/src/engines/mlx/runtime/media_runner.zig
 +++ b/src/engines/mlx/runtime/media_runner.zig
-@@ -30,6 +30,8 @@ const GenYield = struct {
-     sch: *Scheduler,
-     step_sw: io_util.Stopwatch,
-     engaged: bool = false,
+@@ -50,6 +50,8 @@ const GenYield = struct {
+     /// state in `sch.prefilling` and `boundary_*`, which a full `chatPass` admission would
+     /// overwrite. Only the decoding streams tick; pending requests wait for the job.
+     decode_only: bool = false,
 +    /// The media model, whose command-buffer limits its MLX work runs under again after chat's (`buffer_limits.zig`).
 +    model: ?*const model_registry_mod.LoadedModel = null,
  
      fn pass(gy: *GenYield) ChatPassResult {
-         const r = chatPass(gy.sch, .yield);
-@@ -50,6 +52,7 @@ const GenYield = struct {
+         const r = if (gy.decode_only)
+@@ -74,7 +76,7 @@ const GenYield = struct {
+ 
+     fn share(gy: *GenYield) void {
          const budget = decodeShareBudgetNs(gy.step_sw.read(), GEN_CHAT_SHARE);
-         const sw = io_util.Stopwatch.init(gy.sch.io);
-         while (sw.read() < budget and gy.pass() == .ran) {}
+-        if (budget <= gy.debt_ns) return;
++        if (budget <= gy.debt_ns) return gy.sch.buffer_limits.work(gy.model);
+         {
+             gy.sch.queue_mu.lockUncancelable(gy.sch.io);
+             defer gy.sch.queue_mu.unlock(gy.sch.io);
+@@ -87,6 +89,7 @@ const GenYield = struct {
+             _ = gy.pass();
+             gy.debt_ns = sw.read() -| (budget - gy.debt_ns);
+         } else while (sw.read() < budget and gy.pass() == .ran) {}
 +        gy.sch.buffer_limits.work(gy.model);
          gy.step_sw.reset();
      }
  
-@@ -66,6 +69,7 @@ const GenYield = struct {
+@@ -104,6 +107,7 @@ const GenYield = struct {
              const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }).toDeadline(sch.io);
              sch.queue_cond.waitTimeout(sch.io, &sch.queue_mu, deadline) catch {};
          }
@@ -115,21 +163,97 @@ index bf02917eec40af910949a0f91f66a3429ef94432..56a324e2601c327ea111efe8cd621a4c
          gy.step_sw.reset();
      }
  
-@@ -90,7 +94,8 @@ pub fn genYieldEnabled(cuda: bool) bool {
- pub fn runGenRequests(sch: *Scheduler, reqs: []*GenRequest) void {
+@@ -200,6 +204,7 @@ fn runLiveBatch(sch: *Scheduler, comptime limit: usize) void {
+ 
+ /// A live job alone: no yield hook, pool cap or cache clear around it, so the next chunk finds its buffers warm.
+ fn runLiveJob(sch: *Scheduler, req: *GenRequest) void {
++    sch.buffer_limits.work(req.model);
+     {
+         const had_error = mlx.errorPending();
+         defer mlx.dropLatchedErrorUnless(had_error);
+@@ -258,7 +263,8 @@ fn runGenRequestsIn(sch: *Scheduler, reqs: []*GenRequest, decode_only: bool) voi
      const req = reqs[0];
+     if (req.live) return runLiveJob(sch, req);
      req.model.gen_busy = true;
--    var gy = GenYield{ .sch = sch, .step_sw = io_util.Stopwatch.init(sch.io) };
+-    var gy = GenYield{ .sch = sch, .step_sw = io_util.Stopwatch.init(sch.io), .decode_only = decode_only, .streaming = req.stream_slot != null };
 +    sch.buffer_limits.activate(req.model, req.model.config);
-+    var gy = GenYield{ .sch = sch, .step_sw = io_util.Stopwatch.init(sch.io), .model = req.model };
++    var gy = GenYield{ .sch = sch, .step_sw = io_util.Stopwatch.init(sch.io), .model = req.model, .decode_only = decode_only, .streaming = req.stream_slot != null };
      const hook = gen_sse.Yield{ .ctx = &gy, .step = GenYield.step, .serve_until = GenYield.serveUntil, .wake = GenYield.wake };
      if (scheduler_mod.gen_yield_enabled) media_progress.genYield().* = &hook;
      // The whole estimated peak, though live memory already holds part of it: the side that
+@@ -365,7 +371,10 @@ fn runSpeechStreams(sch: *Scheduler, first: *GenRequest, gy: ?*GenYield) *GenReq
+     var rounds: usize = 0;
+     while (n != 0) {
+         // Give every speaker a frame before serving the next motion chunk.
+-        if (gy != null) runLiveBatch(sch, 1);
++        if (gy) |g| {
++            runLiveBatch(sch, 1);
++            sch.buffer_limits.work(g.model);
++        }
+         if (first_cost_known and n < limit and (original != 0 or continuous) and !sch.shutdown.load(.acquire)) {
+             sch.queue_mu.lockUncancelable(sch.io);
+             defer sch.queue_mu.unlock(sch.io);
+@@ -518,6 +527,7 @@ test "grouped speech: refill freed slots without passing another model or exceed
+     };
+     var sch: Scheduler = undefined;
+     sch.io = testing.io;
++    sch.buffer_limits = .{};
+     sch.queue_mu = .init;
+     sch.gen_queue = .empty;
+     sch.shutdown = .init(false);
+@@ -631,6 +641,7 @@ test "a CUDA media job runs under a limit with room for the other loaded models,
+ 
+     var sch: Scheduler = undefined;
+     sch.io = testing.io;
++    sch.buffer_limits = .{};
+     sch.registry = registry;
+     sch.queue_mu = .init;
+     sch.decoding = .empty;
+@@ -821,10 +832,13 @@ test "runQueuedLive: a live job queued meanwhile waits, and never holds back the
+     };
+     var sch: Scheduler = undefined;
+     sch.io = testing.io;
++    sch.buffer_limits = .{};
+     sch.queue_mu = .init;
+     sch.gen_queue = .empty;
+     defer sch.gen_queue.deinit(testing.allocator);
+-    const m: *model_registry_mod.LoadedModel = @ptrFromInt(0x1000);
++    var model: model_registry_mod.LoadedModel = undefined;
++    model.config = null;
++    const m = &model;
+     // A client that sends its next chunk the moment one is answered.
+     var eager: Fake = .{ .sch = &sch };
+     var live: GenRequest = .{ .ctx = &eager, .run = Fake.run, .model = m, .live = true };
+@@ -899,12 +913,15 @@ test "phonon: PCM makes progress between queued motion chunks" {
+     };
+     var storage: [4]u8 = undefined;
+     var job: Fake = .{ .trace = .initBuffer(&storage) };
+-    const m: *model_registry_mod.LoadedModel = @ptrFromInt(0x1000);
++    var model: model_registry_mod.LoadedModel = undefined;
++    model.config = null;
++    const m = &model;
+     var first: GenRequest = .{ .ctx = &job, .run = Fake.pcm, .model = m, .stream_slot = &job.slot };
+     var a: GenRequest = .{ .ctx = &job, .run = Fake.motion, .model = m, .live = true };
+     var b = a;
+     var sch: Scheduler = undefined;
+     sch.io = testing.io;
++    sch.buffer_limits = .{};
+     sch.queue_mu = .init;
+     sch.gen_queue = .empty;
+     defer sch.gen_queue.deinit(testing.allocator);
+@@ -929,6 +946,7 @@ test "phonon: PCM peers alternate, fill idle slots and drain after the original
+     };
+     var sch: Scheduler = undefined;
+     sch.io = testing.io;
++    sch.buffer_limits = .{};
+     sch.queue_mu = .init;
+     sch.gen_queue = .empty;
+     sch.shutdown = .init(false);
 diff --git a/src/engines/mlx/step.zig b/src/engines/mlx/step.zig
-index c0143f68136d02c7f42e5e7d32b5c953d0d0a68c..5581bc180519e3fab1213378a78ff54b120a57a8 100644
+index ad4cf1e257ca26177e18e3e435977847aa198ac0..92bd4f1fd8cc2cf3285decc5e7ecd256a2f85785 100644
 --- a/src/engines/mlx/step.zig
 +++ b/src/engines/mlx/step.zig
-@@ -115,6 +115,7 @@ fn admitAndPrefill(sch: *Scheduler, slot: *Slot) AdmitOutcome {
+@@ -134,6 +134,7 @@ fn admitAndPrefill(sch: *Scheduler, slot: *Slot) AdmitOutcome {
          return .finished;
      }
      if (slotHoldsForMemory(sch, slot)) return .held;
@@ -138,17 +262,25 @@ index c0143f68136d02c7f42e5e7d32b5c953d0d0a68c..5581bc180519e3fab1213378a78ff54b
      var qsa_gap_retried = false;
      prefill: while (true) {
 diff --git a/src/engines/mlx/warm_requests.zig b/src/engines/mlx/warm_requests.zig
-index c1c2fdf5513204834cd2435ef2d1585c2953a2d8..c78b0a3d806d3817dd9ccff4b6b181b021383a4f 100644
+index 14fff3b49c909b18290c8a48f71f1dbb903b5d12..6db03efa4f6b927e5c23916de835f57ec1ee2e68 100644
 --- a/src/engines/mlx/warm_requests.zig
 +++ b/src/engines/mlx/warm_requests.zig
-@@ -462,6 +462,7 @@ fn start(sch: *Scheduler, w: *Idle) void {
+@@ -470,6 +470,7 @@ fn start(sch: *Scheduler, w: *Idle) void {
              const sw = io_util.Stopwatch.init(sch.io);
              // Best effort: a width that fails compiles in the round that first verifies it, and must fail no request.
              const had_error = mlx.errorPending();
 +            sch.buffer_limits.work(w.entry);
              if (w.entry.transformer) |xfm| xfm.sweepWidth(width) catch {};
-             mlx.dropLatchedErrorUnless(had_error);
-             w.spent_ns += sw.read();
+             if (!had_error and mlx.errorPending()) mlx.drainGpu();
+             const abort = load_requests.latchedLoadAbort(had_error) != null;
+@@ -701,6 +702,7 @@ const IdleFixture = struct {
+         f.marker = markerPath(&f.marker_buf, dir_buf[0 .. n + 1], "build", "os", .{ .model_path = "/a", .model_type = "t", .verify_rows = 0, .kv_bits = 0 }, .minimal).?;
+         f.sch.allocator = testing.allocator;
+         f.sch.io = testing.io;
++        f.sch.buffer_limits = .{};
+         f.sch.registry = f.reg;
+         f.sch.queue_mu = .init;
+         f.sch.warm_queue = .empty;
 diff --git a/src/host/gpu_thread/buffer_limits.zig b/src/host/gpu_thread/buffer_limits.zig
 new file mode 100644
 index 0000000000000000000000000000000000000000..04af45b4398209b49de53d0026d23508a389ec6c
@@ -467,10 +599,10 @@ index 0000000000000000000000000000000000000000..04af45b4398209b49de53d0026d23508
 +    try testing.expectEqual(Limits{ .ops = 100, .mb = 1_000_000 }, mlx.now);
 +}
 diff --git a/src/host/gpu_thread/scheduler.zig b/src/host/gpu_thread/scheduler.zig
-index 3ffcad76c7018c2370f54584d0476b4836b5ef6c..3aea1e44b85f857b63612509d0120ac1fe96688b 100644
+index cf48baee6362159a8b77657999b775d24700fdde..ed33586ae7f1ee74372b7ffbf07bb8a9024cfa56 100644
 --- a/src/host/gpu_thread/scheduler.zig
 +++ b/src/host/gpu_thread/scheduler.zig
-@@ -172,6 +172,8 @@ pub const Scheduler = struct {
+@@ -181,6 +181,8 @@ pub const Scheduler = struct {
      warm_queue: std.ArrayList(*handles.WarmUp) = .empty,
      /// 1 while a warm request is in `in_flight`: it is nobody's company. Guarded by `queue_mu`.
      warm_in_flight: u32 = 0,
@@ -480,27 +612,27 @@ index 3ffcad76c7018c2370f54584d0476b4836b5ef6c..3aea1e44b85f857b63612509d0120ac1
      /// (`ensureLoaded` → /v1/load-model, model switches) get the same
      /// prefix-cache behavior as the `--model` primary. Pre-plumbing these
 diff --git a/src/host/registry/model_settings.zig b/src/host/registry/model_settings.zig
-index 5445ef1113a83534aee8f2c885cbf5310beba47e..f8d2eee0e747f616a22a528ca0e3cb76be1fde8b 100644
+index 78a5e87672b02f5fafe53be89bd3fc9f99f24d42..498a9bb4c7a70610f151125632f2627ce432c44a 100644
 --- a/src/host/registry/model_settings.zig
 +++ b/src/host/registry/model_settings.zig
-@@ -52,9 +52,15 @@ pub const Override = struct {
-     /// Never picked by automatic eviction once loaded (resident caps, idle sweep, RAM preflight).
-     keep_resident: ?bool = null,
-
+@@ -56,9 +56,15 @@ pub const Override = struct {
+     /// The hot prefix cache's byte budget; null = `--prefix-cache-mem`.
+     prefix_cache_mem: ?u64 = null,
+ 
 +    /// MLX's command-buffer limits while the GPU thread works for this model (`MLX_MAX_OPS_PER_BUFFER`,
 +    /// `MLX_MAX_MB_PER_BUFFER`); null = the process's own (`gpu_thread/buffer_limits.zig`).
 +    max_ops_per_buffer: ?i32 = null,
 +    max_mb_per_buffer: ?i32 = null,
 +
      pub fn isEmpty(o: Override) bool {
-         return o.keep_resident == null and o.ctx_size == null and o.kv_quant == null and o.mtp == null and o.mtp_acceptance == null and
+         return o.keep_resident == null and o.prefix_cache_mem == null and o.ctx_size == null and o.kv_quant == null and o.mtp == null and o.mtp_acceptance == null and
 -            o.mtp_greedy_tail == null and o.int8_prefill == null and o.qwen4_w8a8 == null and o.lm_head_mxfp8 == null and o.ane == null and o.stream_experts == null and o.engine == null and o.chat_template_kwargs == null and o.config_overrides == null and o.drafter == null and o.loopcd == null and o.glp == null;
 +            o.mtp_greedy_tail == null and o.int8_prefill == null and o.qwen4_w8a8 == null and o.lm_head_mxfp8 == null and o.ane == null and o.stream_experts == null and o.engine == null and o.chat_template_kwargs == null and o.config_overrides == null and o.drafter == null and o.loopcd == null and o.glp == null and
 +            o.max_ops_per_buffer == null and o.max_mb_per_buffer == null;
      }
  
      /// Whether the model runs on the Neural Engine: the engine setting's choice, else the `ane` switch.
-@@ -221,6 +227,22 @@ fn ctxSizeValue(c: std.json.Value) u32 {
+@@ -291,6 +297,22 @@ fn cacheMemValue(v: std.json.Value) error{InvalidSize}!?u64 {
      };
  }
  
@@ -523,7 +655,7 @@ index 5445ef1113a83534aee8f2c885cbf5310beba47e..f8d2eee0e747f616a22a528ca0e3cb76
  fn fromValue(alloc: std.mem.Allocator, v: std.json.Value) Override {
      const obj = switch (v) {
          .object => |o| o,
-@@ -284,6 +306,8 @@ fn fromValue(alloc: std.mem.Allocator, v: std.json.Value) Override {
+@@ -355,6 +377,8 @@ fn fromValue(alloc: std.mem.Allocator, v: std.json.Value) Override {
      if (obj.get("glp")) |value| {
          if (value == .object) o.glp = std.json.Stringify.valueAlloc(alloc, value, .{}) catch null;
      }
@@ -532,7 +664,7 @@ index 5445ef1113a83534aee8f2c885cbf5310beba47e..f8d2eee0e747f616a22a528ca0e3cb76
      return o;
  }
  
-@@ -455,16 +479,21 @@ pub fn ggufEngineFor(alloc: std.mem.Allocator, io: std.Io, model_path: []const u
+@@ -653,14 +677,19 @@ pub fn ggufEngineFor(alloc: std.mem.Allocator, io: std.Io, model_path: []const u
  /// through a symlink); a GGUF pack, registered by its folder, also answers to the `.gguf` the folder serves (the app
  /// keys a GGUF by its file), under that spelling or its real path. The model's own key wins.
  pub fn lookupPack(s: *const Settings, alloc: std.mem.Allocator, io: std.Io, model_path: []const u8) Override {
@@ -548,21 +680,17 @@ index 5445ef1113a83534aee8f2c885cbf5310beba47e..f8d2eee0e747f616a22a528ca0e3cb76
      var buf: [std.fs.max_path_bytes]u8 = undefined;
 -    const real = buf[0 .. std.Io.Dir.realPathFileAbsolute(io, model_path, &buf) catch return .{}];
 -    if (s.entry(real) != null) return s.lookup(alloc, real);
--    if (std.mem.endsWith(u8, model_path, ".gguf")) return .{};
--    const file = gguf_files.resolveGgufFile(io, alloc, model_path) catch return .{};
+-    const file = ggufOf(alloc, io, model_path) orelse return .{};
 +    const real = buf[0 .. std.Io.Dir.realPathFileAbsolute(io, model_path, &buf) catch return null];
 +    if (s.entry(real)) |v| return v;
-+    if (std.mem.endsWith(u8, model_path, ".gguf")) return null;
-+    const file = gguf_files.resolveGgufFile(io, alloc, model_path) catch return null;
-     defer alloc.free(file);
--    if (s.entry(file) != null) return s.lookup(alloc, file);
--    return s.lookup(alloc, buf[0 .. std.Io.Dir.realPathFileAbsolute(io, file, &buf) catch return .{}]);
-+    if (s.entry(file)) |v| return v;
-+    return s.entry(buf[0 .. std.Io.Dir.realPathFileAbsolute(io, file, &buf) catch return null]);
++    const file = ggufOf(alloc, io, model_path) orelse return null;
+     defer file.deinit(alloc);
+-    return s.lookup(alloc, s.keyOf(file));
++    return s.entry(s.keyOf(file));
  }
  
- /// The one call load sites make: read the default file, look the model up, log
-@@ -473,7 +502,10 @@ pub fn overrideFor(alloc: std.mem.Allocator, io: std.Io, model_path: []const u8)
+ /// The `.gguf` a pack registered by its folder serves; null for any other model. The caller owns it.
+@@ -678,7 +707,10 @@ pub fn overrideFor(alloc: std.mem.Allocator, io: std.Io, model_path: []const u8)
      var buf: [std.fs.max_path_bytes]u8 = undefined;
      var s = load(alloc, io, defaultPath(&buf));
      defer s.deinit();
@@ -574,25 +702,25 @@ index 5445ef1113a83534aee8f2c885cbf5310beba47e..f8d2eee0e747f616a22a528ca0e3cb76
      if (o.drafter) |d| if (std.fs.path.isAbsolute(d)) {
          var cfg_buf: [std.fs.max_path_bytes]u8 = undefined;
          const cfg = std.fmt.bufPrint(&cfg_buf, "{s}/config.json", .{d}) catch "";
-@@ -484,7 +516,7 @@ pub fn overrideFor(alloc: std.mem.Allocator, io: std.Io, model_path: []const u8)
-         };
+@@ -690,7 +722,7 @@ pub fn overrideFor(alloc: std.mem.Allocator, io: std.Io, model_path: []const u8)
      };
      var rows_buf: [16]u8 = undefined;
--    if (!o.isEmpty()) log.info("[model-settings] {s}: ctx={d} kv={s} mtp={s} accept={s} greedy_tail={s} int8={s} lm_head_mxfp8={s} ane={s} stream_experts={s} engine={s} drafter={s} kwargs={s} cfg={s} loopcd={s} keep_resident={s}\n", .{
-+    if (!o.isEmpty()) log.info("[model-settings] {s}: ctx={d} kv={s} mtp={s} accept={s} greedy_tail={s} int8={s} lm_head_mxfp8={s} ane={s} stream_experts={s} engine={s} drafter={s} kwargs={s} cfg={s} loopcd={s} keep_resident={s} buffer_ops={d} buffer_mb={d}\n", .{
+     var mem_buf: [24]u8 = undefined;
+-    if (!o.isEmpty()) log.info("[model-settings] {s}: ctx={d} kv={s} mtp={s} accept={s} greedy_tail={s} int8={s} lm_head_mxfp8={s} ane={s} stream_experts={s} engine={s} drafter={s} kwargs={s} cfg={s} loopcd={s} keep_resident={s} prefix_cache_mem={s}\n", .{
++    if (!o.isEmpty()) log.info("[model-settings] {s}: ctx={d} kv={s} mtp={s} accept={s} greedy_tail={s} int8={s} lm_head_mxfp8={s} ane={s} stream_experts={s} engine={s} drafter={s} kwargs={s} cfg={s} loopcd={s} keep_resident={s} prefix_cache_mem={s} buffer_ops={d} buffer_mb={d}\n", .{
          model_path,
          o.ctx_size orelse 0,
          if (o.kv_quant) |k| k.wireName() else "default",
-@@ -504,6 +536,8 @@ pub fn overrideFor(alloc: std.mem.Allocator, io: std.Io, model_path: []const u8)
-         o.config_overrides orelse "none",
+@@ -711,6 +743,8 @@ pub fn overrideFor(alloc: std.mem.Allocator, io: std.Io, model_path: []const u8)
          o.loopcd orelse "off",
          if (o.keep_resident orelse false) "on" else "off",
+         if (o.prefix_cache_mem) |b| std.fmt.bufPrint(&mem_buf, "{d}MB", .{b >> 20}) catch "set" else "default",
 +        o.max_ops_per_buffer orelse 0,
 +        o.max_mb_per_buffer orelse 0,
      });
      return o;
  }
-@@ -844,6 +878,29 @@ test "model_settings: loopcd is kept as its JSON for the plugin's parse" {
+@@ -1099,6 +1133,29 @@ test "model_settings: loopcd is kept as its JSON for the plugin's parse" {
      try std.testing.expect(!b.isEmpty());
  }
  
@@ -623,26 +751,39 @@ index 5445ef1113a83534aee8f2c885cbf5310beba47e..f8d2eee0e747f616a22a528ca0e3cb76
      var s = try parse(std.testing.allocator,
          \\{"/m/a": {"ctx_size": 0, "kv_quant": "16", "mtp": "yes", "future": 1}}
 diff --git a/src/host/registry/model_settings_apply.zig b/src/host/registry/model_settings_apply.zig
-index 8c979aa01ba18ade632aae0d64315a2870bdceed..03e7621bfff5b32c8e7c69d315df3fd8baf7db29 100644
+index a02300f9ec1536337768194e4667616ad7461a5e..f43b28a7b65d12c31765d1d57e582f43e1451c5c 100644
 --- a/src/host/registry/model_settings_apply.zig
 +++ b/src/host/registry/model_settings_apply.zig
-@@ -24,6 +24,8 @@ pub fn applyModelSettings(config: *ModelConfig, chat_config: *ChatConfig, o: *mo
-     config.lm_head_mxfp8_override = o.lm_head_mxfp8;
-     config.ane_override = o.aneChoice();
+@@ -26,6 +26,8 @@ pub fn applyModelSettings(config: *ModelConfig, chat_config: *ChatConfig, o: *mo
+     config.splash_override = o.splashChoice();
      config.stream_experts_override = o.stream_experts;
+     config.prefix_cache_mem_override = o.prefix_cache_mem;
 +    config.max_ops_per_buffer_override = o.max_ops_per_buffer;
 +    config.max_mb_per_buffer_override = o.max_mb_per_buffer;
      config.drafter_override = o.drafter;
      o.drafter = null;
      chat_config.chat_template_kwargs = o.chat_template_kwargs;
+diff --git a/src/host/registry/served_context.zig b/src/host/registry/served_context.zig
+index 2fde14cd698df9f17a2234e9f2ad9fe0ce175274..c59308fa02f156a4a6824b8012495c36e6d75be5 100644
+--- a/src/host/registry/served_context.zig
++++ b/src/host/registry/served_context.zig
+@@ -384,6 +384,8 @@ test "keyOf: every launch flag and every per-model setting field but the live on
+         .config_overrides = "{}",
+         .keep_resident = true,
+         .prefix_cache_mem = 1,
++        .max_ops_per_buffer = 1,
++        .max_mb_per_buffer = 1,
+     };
+     inline for (@typeInfo(Settings).@"struct".field_names) |name| {
+         var s: Settings = .{};
 diff --git a/src/sdk/config/model.zig b/src/sdk/config/model.zig
-index 9d4960676c11c912fff5175f06efb57cb4781ed8..216d85cd3fe32db3b0d89b434d69e99a3b82cf10 100644
+index 0d3d42ed3eae9b0d506d15b418f9c103a277dcdc..fd32a7d2534e69e6e283c5994084b4e003af3998 100644
 --- a/src/sdk/config/model.zig
 +++ b/src/sdk/config/model.zig
-@@ -536,6 +536,10 @@ pub const ModelConfig = struct {
-     ane_override: ?bool = null,
-     /// The model's `stream_experts` setting: its routed experts read from the pack into slot rows; null = resident.
-     stream_experts_override: ?@import("../weights/streamed.zig").Setting = null,
+@@ -554,6 +554,10 @@ pub const ModelConfig = struct {
+     /// The model's `prefix_cache_mem` setting in bytes; null = `--prefix-cache-mem`. `followCacheSettings` moves it on a
+     /// loaded model, on the inference thread.
+     prefix_cache_mem_override: ?u64 = null,
 +    /// The model's `max_ops_per_buffer` / `max_mb_per_buffer`: MLX's command-buffer limits while the GPU thread works
 +    /// for it; null = the process's own.
 +    max_ops_per_buffer_override: ?i32 = null,
@@ -657,7 +798,7 @@ index 4e028d4e0d938dc3d1a1f5fbf6729a579a0ecf5c..4bcb53ebb5c668ec96a934a8f0749429
 @@ -59,6 +59,14 @@ pub const BufferSplit = struct {
          }
      }
-
+ 
 +    /// The host has replaced both process limits outside the plugin.
 +    /// Forget the pending restore and retain the once-only log state.
 +    pub fn baseReplaced() void {
@@ -670,10 +811,10 @@ index 4e028d4e0d938dc3d1a1f5fbf6729a579a0ecf5c..4bcb53ebb5c668ec96a934a8f0749429
          buffer_split_shared.get().* = .{};
      }
 diff --git a/src/tests.zig b/src/tests.zig
-index a6d23ab54b2212a248b3ec22307094018a3b236d..b4395ef4a24eff0b940f3de8d1f0fc70c720df0b 100644
+index 73c44ed9ce2d2dfe0b9fa3cb02353beb30008b5e..2bbb0e8c2d68fa039294d959ab5866bbea85788f 100644
 --- a/src/tests.zig
 +++ b/src/tests.zig
-@@ -154,6 +154,7 @@ test {
+@@ -162,6 +162,7 @@ test {
      _ = @import("host/gpu_thread/scheduler.zig");
      _ = @import("host/gpu_thread/params.zig");
      _ = @import("host/gpu_thread/requests.zig");
@@ -682,10 +823,10 @@ index a6d23ab54b2212a248b3ec22307094018a3b236d..b4395ef4a24eff0b940f3de8d1f0fc70
      _ = @import("host/api/request_options.zig");
      _ = @import("host/api/schema_check.zig");
 diff --git a/src/tests_core.zig b/src/tests_core.zig
-index 6e9ae006ea1be65af1bfe67ef21e7f88a9354ced..cbd3385fa3b2af356440c3153317311252de976b 100644
+index ce14713ad3c8f6a72fe90196ec30ec24a181605b..6723b21b3641ef042de1a3a28a3f46ac7f657c4c 100644
 --- a/src/tests_core.zig
 +++ b/src/tests_core.zig
-@@ -58,6 +58,7 @@ test {
+@@ -62,6 +62,7 @@ test {
      _ = @import("host/gpu_thread/scheduler.zig");
      _ = @import("host/gpu_thread/params.zig");
      _ = @import("host/gpu_thread/requests.zig");

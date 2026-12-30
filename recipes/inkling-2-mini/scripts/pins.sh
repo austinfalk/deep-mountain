@@ -14,7 +14,7 @@
 # it builds nothing else.
 MLX_SERVE_GIT=https://github.com/ddalcu/mlx-serve.git
 MLX_SERVE_TAG=main
-MLX_SERVE_COMMIT=513700ca3f578a6a2d286e13109abe123c199a60
+MLX_SERVE_COMMIT=5bf96dae360249e454a4bb04d599393b089ebd19
 # patches/inkling2-m1.patch is part of namp/mlx-serve-inkling2-m1's change
 # to src/ at NAMP_PATCH_COMMIT below, his rebase onto 26.11.4, which this repo
 # carried onto this commit (docs/findings.md, "namp's patch").
@@ -32,7 +32,7 @@ MLX_SERVE_COMMIT=513700ca3f578a6a2d286e13109abe123c199a60
 # which is the joint hash a decision card records. The build folder name
 # carries it alongside the upstream commit so patch changes have distinct
 # build paths. The recipe checks verify the hash against the ordered files.
-MLX_SERVE_PATCHSET=b0154b3f
+MLX_SERVE_PATCHSET=ab943427
 # ../../bench/watch.sh compares namp's newest commit with
 # NAMP_PATCH_COMMIT, which bench/settings.json's watch.commits repeats
 # (bench/test_recipe.py).

@@ -78,7 +78,7 @@ and the instrument record for each binary.
 ## Historical noise, December 8–10, 2026
 
 None of the four series in [noise.json](noise.json) covers
-`main-513700ca-b0154b3f`. The standard `compare` command marks unmatched
+`main-5bf96dae-ab943427`. The standard `compare` command marks unmatched
 metrics `NOISE OUT OF SERIES`. Collect at least five clean runs over two
 windows for each setup before judging a change. The release's repeated
 question panel measures a different workload.

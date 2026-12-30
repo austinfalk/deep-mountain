@@ -16,8 +16,8 @@ throughput and two-agent replay measured Qwen4.
 ## Pins
 
 The [recipe](../recipe.json) records the full digests and patch order.
-The shared engine is `main-513700ca-b0154b3f`, built from mlx-serve
-`513700ca` with six patches, Zig 0.17.1 and libllama b13435.
+The shared engine is `main-5bf96dae-ab943427`, built from mlx-serve
+`5bf96dae` with six patches, Zig 0.17.1 and libllama b13435.
 [The patch check](../../../scripts/check-patch.sh) applies the ordered patches
 to that commit. See [the candidate workflow](improving.md#a-pin-bump)
 before moving a pin.

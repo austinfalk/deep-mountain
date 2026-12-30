@@ -1,7 +1,7 @@
 {
   "model": "inkling",
   "port": 8001,
-  "bin": "~/.mlx-serve/builds/main-513700ca-b0154b3f/mlx-serve",
+  "bin": "~/.mlx-serve/builds/main-5bf96dae-ab943427/mlx-serve",
   "pack": "~/.mlx-serve/models/Inkling-2-Mini-8bit",
   "src": "~/.mlx-serve/builds/src",
   "reference": "~/Developer/models-archive/originals/thinkingmachines--Inkling-2-Mini@fcd43a42",

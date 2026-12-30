@@ -16,7 +16,7 @@
 # tag pin there is no second check to report that it moved.
 MLX_SERVE_GIT=https://github.com/ddalcu/mlx-serve.git
 MLX_SERVE_TAG=main
-MLX_SERVE_COMMIT=513700ca3f578a6a2d286e13109abe123c199a60
+MLX_SERVE_COMMIT=5bf96dae360249e454a4bb04d599393b089ebd19
 # The patch set, as the decision card records it: the first 8 of the SHA-256 of
 # the six patch files' bytes joined in recipe.json's order. The commit alone
 # does not say what was built, because the patches are what make this binary,
@@ -24,7 +24,7 @@ MLX_SERVE_COMMIT=513700ca3f578a6a2d286e13109abe123c199a60
 # bench/test_recipe.py computes it from engine.patches and fails on any
 # difference, so editing a patch, reordering the list, adding one or dropping
 # one has to move this pin too.
-MLX_SERVE_PATCHSET=b0154b3f
+MLX_SERVE_PATCHSET=ab943427
 # What the commit's build downloads, checked by ../../bench/build.sh
 # through recipe.json's engine.deps, which bench/test_recipe.py ties to these:
 # the Zig that its scripts/fetch-zig.sh pins (ziglang.org's own checksum), and
