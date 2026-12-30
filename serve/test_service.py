@@ -191,7 +191,7 @@ class Tracked(unittest.TestCase):
         self.assertEqual(p["plist"], Path(f"/h/Library/LaunchAgents/{svc.LABEL}.plist"))
         self.assertIn(f'KEYFILE = Path("{svc.CLIENT_KEY}")', (ROOT / "bench" / "bench.py").read_text())
         self.assertEqual(p["key_file"], Path("/h") / svc.CLIENT_KEY[2:])
-        self.assertIn('LOCK=$HOME/.mlx-serve/window.lock', (ROOT / "bench" / "lib.sh").read_text())
+        self.assertIn('LOCK=$HOME/.mlx-serve/window.lock', (ROOT / "scripts/gpu-lock.sh").read_text())
         self.assertEqual(p["lock"], Path("/h/.mlx-serve/window.lock"))
 
     def test_serve_json_refuses_what_serve_owns_and_names_it_cannot_resolve(self):

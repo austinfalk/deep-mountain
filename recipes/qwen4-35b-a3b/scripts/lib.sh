@@ -93,44 +93,15 @@ curl_hdr() {
 	printf 'header = "%s"\n' "$_h" | curl -K - "$@"
 }
 
-# gpu_lock: take ~/.mlx-serve/window.lock, held by one GPU job a machine (a
-# bench window, or anything that starts mlx-serve), until the script exits.
 GPU_LOCK=$LLM_HOME/.mlx-serve/window.lock
 gpu_lock() {
 	require_login
-	mkdir -p "$LLM_HOME/.mlx-serve"
-	mkdir "$GPU_LOCK" 2>/dev/null || {
-		holder="such as a benchmark window for Qwen4 or Inkling"
-		if [ -f "$GPU_LOCK/refusal-judge.py" ]; then
-			_pid=$(sed -n 1p "$GPU_LOCK/refusal-judge.py")
-			if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
-				holder="../../bench/refusal-judge.py pid $_pid in $(sed -n 2p "$GPU_LOCK/refusal-judge.py"): wait for it to end"
-			else
-				holder="../../bench/refusal-judge.py pid $_pid, which no longer runs"
-			fi
-		elif [ -f "$GPU_LOCK/window" ]; then
-			_pid=$(sed -n 1p "$GPU_LOCK/window")
-			if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
-				holder="../../bench/window.sh pid $_pid in $(sed -n 2p "$GPU_LOCK/window"): wait for it to end"
-			else
-				holder="../../bench/window.sh pid $_pid, which no longer runs"
-			fi
-		elif [ -f "$GPU_LOCK/bench.py" ]; then
-			_pid=$(sed -n 2p "$GPU_LOCK/bench.py")
-			_where=$(sed -n 3p "$GPU_LOCK/bench.py")
-			_where=${_where:-the checkout whose pidfile is $(head -1 "$GPU_LOCK/bench.py")}
-			if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
-				holder="bench.py pid $_pid (a serve or kldref) in $_where: wait for it to end"
-			else
-				holder="a server bench.py serve started in $_where: run python3 ../../bench/bench.py stop there"
-			fi
-		fi
-		die "another GPU job holds $GPU_LOCK, $holder. If none runs, free it with: rm -r $GPU_LOCK"
-	}
-	trap 'rmdir "$GPU_LOCK" 2>/dev/null' EXIT
-	trap 'exit 1' INT TERM HUP
+	# shellcheck source=scripts/gpu-lock.sh
+	. "$LLM_REPO/../../scripts/gpu-lock.sh"
+	LOCK=$GPU_LOCK
+	take_gpu_lock || die "another GPU job holds $LOCK"
 	require_login
-	info "took $GPU_LOCK"
+	info "took $LOCK"
 }
 
 json_value() { printf '%s' "$1" | plutil -extract "$2" raw -o - - 2>/dev/null || :; }

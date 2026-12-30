@@ -303,19 +303,12 @@ url_port() {
 	esac
 }
 
-# gpu_lock: take the machine's GPU lock, ~/.mlx-serve/window.lock, which a
-# bench window, a build or anything that starts mlx-serve holds, until the
-# script exits. Who holds it comes from bench/lib.sh.
 gpu_lock() {
 	require_login
-	H=$SERVE/../bench
-	# shellcheck source=bench/lib.sh
-	. "$H/lib.sh"
+	# shellcheck source=scripts/gpu-lock.sh
+	. "$SERVE/../scripts/gpu-lock.sh"
 	LOCK=$LLM_HOME/.mlx-serve/window.lock
-	mkdir -p "$LLM_HOME/.mlx-serve"
-	mkdir "$LOCK" 2>/dev/null || die "another GPU job holds $LOCK: $(held_by)"
-	trap 'rmdir "$LOCK" 2>/dev/null' EXIT
-	trap 'exit 1' INT TERM HUP
+	take_gpu_lock || die "another GPU job holds $LOCK"
 	require_login
 	info "took $LOCK"
 }

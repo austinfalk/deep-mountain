@@ -19,8 +19,8 @@ import service
 
 
 SOURCES = (
-    "deep-mountain", "bench/build.sh", "bench/lib.sh", "schema/recipe.v1.json", "scripts/check-app-candidate.py",
-    "scripts/check-recipe.py",
+    "deep-mountain", "schema/recipe.v1.json", "scripts/check-app-candidate.py",
+    "scripts/check-recipe.py", "scripts/engine.sh", "scripts/gpu-lock.sh", "serve/build-engine.sh",
     "serve/app_assets.py", "serve/app_background.py", "serve/app_build.py", "serve/app_bundle.py", "serve/app_identity.c",
     "serve/app_lease.py", "serve/app_plan.py", "serve/app_protected.py", "serve/app_reservation.py",
     "serve/app_trial.py", "serve/app_worker.py", "serve/asset_copy.py", "serve/layout.py",

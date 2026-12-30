@@ -125,7 +125,10 @@ login_owner() {
 	esac
 	[ "${DM_LOGIN_GENERATION-$_generation}" = "$_generation" ] || { echo "stale login generation" >&2; return 1; }
 }
-login_owner || exit 1
+login_owner || {
+	echo "A window requires login ownership. Draining the automatic service will not enable it." >&2
+	exit 1
+}
 export DM_LOGIN_GENERATION="$_generation"
 readonly DM_LOGIN_GENERATION
 committed "$H" "the harness checkout ($H)"

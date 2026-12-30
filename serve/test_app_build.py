@@ -43,19 +43,15 @@ class Candidate(unittest.TestCase):
     def test_build_has_disposable_paths_and_keeps_the_machine_lock(self):
         engine = app_build.candidate(self.recipe)
 
-        def run(command, *, cwd, env, check):
+        def run(command, *, input, cwd, env, check):
             self.assertTrue(check)
-            self.assertEqual(command, ["sh", app_build.ROOT / "bench/build.sh"])
+            self.assertEqual(command, ["sh", app_build.ROOT / "serve/build-engine.sh", app_build.VERSION])
             self.assertEqual(env["HOME"], str(self.root))
-            self.assertNotIn("GIT_DIR", env)
-            self.assertEqual(Path(env["DEEP_MOUNTAIN_REPO"]), cwd)
+            self.assertEqual(set(env), {"HOME", "PATH", "LC_ALL"})
             self.assertEqual(cwd.parent, self.root)
-            recipe = json.loads((cwd / "recipe.json").read_bytes())
-            self.assertEqual(recipe["engine"], engine)
-            settings = json.loads((cwd / recipe["bench"]["settings"]).read_bytes())
-            binary = Path(settings["bin"])
-            self.assertEqual(binary.parent.parent, cwd)
-            self.assertEqual(Path(settings["src"]).parent, cwd)
+            self.assertEqual(list(cwd.iterdir()), [])
+            self.assertEqual(json.loads(input), engine)
+            binary = cwd / app_build.VERSION / "mlx-serve"
             self.assertFalse(self.out.exists())
             binary.parent.mkdir()
             binary.write_bytes(b"candidate")
@@ -67,8 +63,8 @@ class Candidate(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [self.out])
 
     def test_cannot_replace_an_empty_directory_created_during_the_build(self):
-        def compete(command, *, cwd, env, check):
-            binary = Path(json.loads((cwd / "settings.json").read_bytes())["bin"])
+        def compete(command, *, input, cwd, env, check):
+            binary = cwd / app_build.VERSION / "mlx-serve"
             binary.parent.mkdir()
             binary.write_bytes(b"candidate")
             self.out.mkdir()
@@ -80,9 +76,8 @@ class Candidate(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [self.out])
 
     def test_optional_build_log_survives_failed_build_and_never_overwrites(self):
-        def fail(command, *, cwd, env, check):
-            binary = Path(json.loads((cwd / "settings.json").read_bytes())["bin"])
-            binary.parent.with_name(binary.parent.name + ".log").write_bytes(b"diagnostics")
+        def fail(command, *, input, cwd, env, check):
+            (cwd / (app_build.VERSION + ".log")).write_bytes(b"diagnostics")
             raise subprocess.CalledProcessError(1, "sh")
 
         engine = app_build.candidate(self.recipe)

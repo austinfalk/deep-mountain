@@ -36,7 +36,7 @@ class Install(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name) / "recipes" / ROOT.name
         for name in ("scripts/1-install.sh", "scripts/pins.sh", "scripts/lib.sh",
-                     "../../serve/lib.sh", "../../bench/lib.sh"):
+                     "../../serve/lib.sh", "../../scripts/gpu-lock.sh"):
             dst = self.root / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, dst)

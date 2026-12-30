@@ -62,6 +62,11 @@ local signature or a running worker.
 
 ## Evaluate a change
 
+For a running signed service, use `./deep-mountain ask` from the checkout
+root or [run a trusted client](serve/clients.md) with `./deep-mountain client`.
+These commands use the existing worker. A benchmark window is for comparing
+separate builds or configurations.
+
 Keep [benchmark code changes](scripts/check-scope.py) in a separate pull
 request from changes to what you measure. To test a flag, start with a
 [candidate configuration](bench/README.md#running-it). Declare `targets`
@@ -79,9 +84,10 @@ The second prints the results directory. Once you have the required assets,
 [check the resolved steps and manifest](bench/README.md#before-a-window-the-manifest)
 for both the control and the candidate.
 
-**Stop the local worker before scheduling a benchmark window.**
-The two share an exclusive lock. If cleanup retains the GPU lock, follow the
-[recovery procedure](bench/README.md#a-window) before retrying.
+Before scheduling downtime on macOS, run `/usr/bin/python3 -I ../../serve/ownership.py`
+from the recipe directory. A window requires login ownership. **Draining
+automatic startup does not grant it.** If the check fails, leave the service
+alone. Use an eligible machine for the [window](bench/README.md#a-window).
 
 ## Submit a change
 
