@@ -69,18 +69,19 @@ Do not change Serve while the service is active. The supervisor closes
 only its own session. `ready` confirms local readiness. Check
 `tailscale serve status` separately for HTTPS.
 
-If Tailscale reports the enrolled node offline with its network map
-intact, the supervisor withdraws HTTPS. Local requests can continue
-only while the same daemon, profile, login and worker still verify.
-After publication, withdrawal also requires an empty configuration
-and two TCP snapshots with no active proxy connection. An active
+If the enrolled node goes offline or loses its network map, the
+supervisor withdraws HTTPS. The same local worker can also survive
+a clean watcher disconnect or a confirmed daemon exit. The supervisor
+checks for an empty route or proves the old process and listener are
+gone. It requires two TCP snapshots without an active proxy. An active
 remote stream or uncertain ownership can therefore stop the worker.
 Removing the route cannot recall a request already accepted.
 
-When the node returns online, the supervisor checks worker health
-and authorization again and publishes through a fresh session.
-A changed identity, lost watcher, unconfirmed write or failed
-withdrawal ends the attempt. No outage permits a second worker.
+To restore HTTPS, the supervisor verifies the daemon, profile, node,
+network map and empty configuration, then checks worker health and
+authorization again and publishes through a fresh session. A changed
+identity, malformed notification, unconfirmed write or failed withdrawal
+ends the attempt. No outage permits a second worker.
 
 ## Planned restart
 

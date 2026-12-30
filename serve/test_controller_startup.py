@@ -275,6 +275,9 @@ class Jobs(unittest.TestCase):
         with patch.object(site.time, "sleep"), patch.object(site, "text") as table:
             table.side_effect = [idle + accepted.replace("ESTABLISHED", "CLOSE_WAIT"), direct, direct]
             owner.confirm_quiet()
+            table.side_effect = [direct.replace(":123", ":88"), direct, direct]
+            with self.assertRaises(Refused):
+                owner.confirm_quiet(88)
             table.side_effect = None
             for bad in (idle + accepted, idle + client, direct.replace(":123", ":87"),
                         direct.replace(":123", ":0"), direct + client, direct.replace("process:pid", "pid")):

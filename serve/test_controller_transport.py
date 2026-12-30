@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 import controller_foreground
 import controller_site
-from controller_supervisor import Publication
+from controller_supervisor import Phase, Publication, _Attempt
 from controller_link import deadline
 from controller_peer import Peer
 from controller_protocol import Refused
@@ -231,13 +231,113 @@ class Transport(unittest.TestCase):
         self.assertEqual(self.config, b"{}")
         self.assertEqual(sum(method == "POST" for method, path in self.requests), 2)
 
+    def serving(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        site = controller_site.Site.__new__(controller_site.Site)
+        site.publication = stack.enter_context(ExitStack())
+        site.route = site._watch(transport.open_watch(BINDING, 42))
+        self.daemons = stack.enter_context(patch.object(controller_site, "processes", return_value={42}))
+        self.signals = stack.enter_context(patch.object(transport.os, "kill", create=True))
+        site.confirm_quiet = Mock(return_value=None)
+        site.target = lambda *_: site.route.session
+        site.publishable = Mock(return_value=None)
+        stack.enter_context(patch("controller_health.probe"))
+        grant, login = object(), SimpleNamespace(rehearsal=False)
+        attempt = _Attempt(site, login, grant, Mock(review=Mock(return_value=None)), site.route, lambda: None)
+        attempt.phase, attempt.worker = Phase.SERVING, 73
+        self.renew = lambda: attempt._route(Mock(), Mock(), deadline())
+        self.renew()
+        self.assertTrue(attempt.publishing)
+        return attempt
+
+    def test_clean_watcher_eof_and_map_loss_reauthorize_the_same_worker(self):
+        attempt = self.serving()
+        self.disconnect()
+        self.assertTrue(self.closed.wait(1))
+        self.session = "cd" * 8
+        self.renew()
+        self.renew()
+        self.assertTrue(attempt.publishing)
+        self.status["Self"]["InNetworkMap"] = False
+        self.renew()
+        self.assertEqual(self.config, b"{}")
+        self.session = "de" * 8
+        self.status["Self"]["InNetworkMap"] = True
+        self.renew()
+        self.assertEqual(attempt.worker, 73)
+        self.assertEqual(attempt.endpoint.session, self.session)
+        self.assertEqual(sum(method == "POST" for method, path in self.requests), 3)
+
+    def test_confirmed_daemon_exit_then_pinned_successor(self):
+        attempt = self.serving()
+        self.signals.side_effect = ProcessLookupError
+        self.daemons.return_value = set()
+        with patch.object(transport.os, "lstat", side_effect=FileNotFoundError):
+            for _ in range(3):
+                self.renew()
+                self.assertFalse(attempt.publishing)
+        self.daemons.return_value = {84}
+        self.peer.return_value = Peer(84, 0, 0, 2)
+        self.session = "bc" * 8
+        with patch.dict(self.status, BackendState="Starting", Self=None, CertDomains=None):
+            # The process can become visible before its socket.
+            def bind(*args):
+                self.connect.side_effect = lambda *args: Stream(self)
+                raise ConnectionRefusedError
+            self.connect.side_effect = bind
+            self.renew()
+        self.assertFalse(attempt.publishing)
+        with patch.dict(self.status, Self=dict(InNetworkMap=False), CertDomains=None):
+            self.renew()
+        self.assertFalse(attempt.publishing)
+        self.renew()
+        self.assertEqual(attempt.worker, 73)
+        self.assertTrue(attempt.publishing)
+        self.assertEqual(attempt.site.watch.peer, Peer(84, 0, 0, 2))
+        attempt.site.confirm_quiet.assert_any_call(None, 84)
+        self.assertEqual(sum(method == "POST" for method, path in self.requests), 2)
+
+    def test_eof_does_not_erase_an_unexpected_route(self):
+        attempt = self.serving()
+        watch = attempt.site.watch
+
+        def read(end):
+            data = b'{"Services":{}}'
+            self.disconnect()
+            self.assertTrue(self.closed.wait(1))
+            return 200, data, (sha256(data).hexdigest(),)
+
+        with patch.object(watch, "get", read), self.assertRaises(transport.controller_route.Refused):
+            self.renew()
+        self.assertEqual(sum(method == "POST" for method, path in self.requests), 1)
+
+    def test_disappearance_requires_confirmed_exit_profile_and_empty_readback(self):
+        self.serving()
+        self.disconnect()
+        self.assertTrue(self.closed.wait(1))
+        self.daemons.return_value = {84}
+        self.peer.return_value = Peer(84, 0, 0, 2)
+        self.session = "bc" * 8
+        with self.assertRaises(Refused):
+            self.renew()  # pgrep alone cannot establish that the old process exited
+        self.signals.side_effect = ProcessLookupError
+        self.status["BackendState"] = "Starting"
+        for change in (dict(NodeID="n2"), dict(ControlURL="other"), dict(ID="other")):
+            with patch.dict(self.profile, change), self.assertRaises(Refused):
+                self.renew()
+        self.config = b"null"
+        with self.assertRaises(Refused):
+            self.renew()
+        self.assertEqual(sum(method == "POST" for method, path in self.requests), 1)
+
     def test_offline_flag_cannot_hide_an_authority_failure(self):
         watch = transport.open_watch(BINDING, 42)
         with controller_foreground.endpoint(HOST, watch, rehearsal=False) as ep:
             self.status["Self"]["Online"] = False
             for record, changes in (
                 (self.status["Self"], dict(Online=0)), (self.status["Self"], dict(Expired=True)),
-                (self.status["Self"], dict(InNetworkMap=False)), (self.status["Self"], dict(ID="n2")),
+                (self.status["Self"], dict(InNetworkMap=0)), (self.status["Self"], dict(ID="n2")),
                 (self.status, dict(BackendState="Starting")), (self.status, dict(BackendState="NeedsLogin")),
                 (self.profile, dict(ID="other")), (self.profile, dict(ControlURL="other")),
             ):

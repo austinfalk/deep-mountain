@@ -30,7 +30,7 @@ import controller_link
 import controller_login
 import controller_observe
 import controller_peer
-from controller_protocol import _read, require
+from controller_protocol import Refused, _read, _remaining, require
 import controller_startup as startup
 import controller_supervisor
 import controller_volume
@@ -353,6 +353,35 @@ class Site:
         self.watch = watch
         return self.publication.enter_context(controller_foreground.endpoint(watch.host, watch, rehearsal=False))
 
+    def detached(self):
+        import controller_transport
+
+        self.publication.close()
+        previous = self.watch.pid
+        initial = True
+
+        def status():
+            nonlocal previous, initial
+            end = controller_link.deadline()
+            while True:
+                _remaining(end)
+                pids = processes("/usr/bin/pgrep", "-x", "tailscaled")
+                daemon, = pids or (None,)
+                try:
+                    observed = self.watch.standby(daemon, end)
+                except controller_transport.Starting:
+                    # Wait only for the new socket or our own watcher cleanup.
+                    time.sleep(min(.1, _remaining(end)))
+                    continue
+                if not initial and previous == daemon:
+                    _remaining(end)
+                    return observed
+                self.confirm_quiet(previous, daemon)
+                previous, initial = daemon, False
+
+        self.route = controller_supervisor.Endpoint(self.watch.host, None, status, rehearsal=False)
+        return self.route
+
     def reconnect(self, end):
         self.publication.close()
         self.route = self._watch(self.watch.reopen(end))
@@ -591,16 +620,16 @@ class Site:
                 time.sleep(.5)
         check()
 
-    def confirm_quiet(self):
+    def confirm_quiet(self, *others):
         # A verified direct client may finish on the same worker. An active
         # proxy or an ambiguous connection cannot survive route withdrawal.
         quiet = 0
         for _ in range(4):
-            quiet = quiet + 1 if self._quiet(proxy=self.watch.pid) else 0
+            quiet = quiet + 1 if self._quiet(proxy=(self.watch.pid, *others)) else 0
             if quiet == 2:
                 return
             time.sleep(.25)
-        raise RuntimeError("backend connections still closing")
+        raise Refused("backend connections still closing")
 
     def _quiet(self, *, proxy=None):
         suffix = "." + str(service.PORT)
@@ -610,7 +639,7 @@ class Site:
         header = ("Proto Recv-Q Send-Q Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat "
                   "process:pid state options gencnt flags flags1 usecnt rtncnt fltrs")
         require(len(rows) > 2 and rows[1].split() == header.split())
-        listening = False
+        listening = closing = False
         clients, accepted = set(), set()
         for line in rows[2:]:
             row = line.split()
@@ -620,7 +649,9 @@ class Site:
                 continue
             if proxy is not None and address in (local, peer) and state in (
                     "FIN_WAIT_1", "FIN_WAIT_2", "CLOSE_WAIT", "CLOSING", "LAST_ACK"):
-                return False
+                # A closing peer must not hide another, still active proxy.
+                closing = True
+                continue
             if local.endswith(suffix):
                 require(local == address and row[0] == "tcp4")
                 if state == "LISTEN":
@@ -634,9 +665,11 @@ class Site:
             elif proxy is not None and peer == address:
                 owner = re.fullmatch(r".+:([1-9][0-9]*)", row[-9])
                 require(row[0] == "tcp4" and state == "ESTABLISHED" and owner
-                        and int(owner[1]) != proxy and local not in clients)
+                        and int(owner[1]) not in proxy and local not in clients)
                 clients.add(local)
         require(listening)
+        if closing:
+            return False
         require(accepted == clients)
         return True
 
