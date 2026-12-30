@@ -1,0 +1,46 @@
+{
+  "schema": "deep-mountain/signed-release/v1",
+  "name": "v26.12.30",
+  "date": "2026-12-30",
+  "controller_sha256": "65268c4df07ae848f22248f6637c21bf9753072b45bf0102b082629fa86209dd",
+  "qualification": {
+    "speed": {
+      "verdict": "neutral",
+      "note": "Two groups of six warm 128-token replies on the restricted worker gave Qwen4 Spellbreaker medians of 120.72 and 119.27 tokens/s. Both were inside the earlier controls’ sample range. Median first content took 149 and 152 ms, above the 136–137 ms control medians in a different session and account. No speedup claim.",
+      "evidence": [
+        "releases/v26.12.30.md#qwen4-spellbreaker",
+        "docs/engine-2026-12-29.md#how-quickly-did-the-models-answer"
+      ]
+    },
+    "numerics": {
+      "verdict": "pass",
+      "note": "On the final signed Qwen4 Spellbreaker build, eight short and two long inputs matched the archived prompt tokens, log probabilities and up to 20 alternatives at 65,806 positions. Mean KL and the measured perplexity change were zero on those captures.",
+      "evidence": [
+        "releases/v26.12.30.md#qwen4-spellbreaker",
+        "docs/app-candidate.md#numerical-comparison"
+      ]
+    },
+    "gates": {
+      "verdict": "pass",
+      "note": "Qwen4 Spellbreaker retrieved three codes at 261,793 tokens, answered the cached one-token question at 262,144 and rejected 262,145. Cache reuse, arithmetic with reasoning, both turns of a simulated tool exchange and two image checks passed. Peak sampled GPU memory was 43.86 GiB. Wired plus compressed memory reached 52.46 GiB.",
+      "evidence": [
+        "releases/v26.12.30.md#qwen4-spellbreaker"
+      ]
+    },
+    "soak": {
+      "verdict": "pass",
+      "note": "One paced client completed 72 pairs of six-digit recall and cached follow-up requests on Qwen4 Spellbreaker in 258.6 seconds. All 144 answers were exact. The same worker remained healthy with no swap-outs or new GPU fault reports.",
+      "evidence": [
+        "releases/v26.12.30.md#qwen4-spellbreaker"
+      ]
+    },
+    "sandbox": {
+      "verdict": "pass",
+      "note": "The four-model installation ran one restricted worker on the inherited listener. The signed entitlement and live restrictions on binding and outbound networking were verified. Loopback and same-Mac private HTTPS denied anonymous access, returned the authenticated catalog and answered correctly on Qwen4 Spellbreaker.",
+      "evidence": [
+        "serve/controller.md#verification-scope",
+        "releases/v26.12.30.md#verified-on-this-release"
+      ]
+    }
+  }
+}
