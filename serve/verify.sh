@@ -264,8 +264,8 @@ else
 				[ -n "$i" ] || continue
 				o='[0-9]+ [(]default[)]'; [ "$ops" = - ] || o="$ops [(]setting[)]"
 				m='[0-9]+ [(]default[)]'; [ "$mb" = - ] || m="$mb [(]setting[)]"
-				if printf '%s\n' "$run" | grep -F "[buffer-limits] $i: " | tail -1 \
-					| grep -Eq "^.*[[]buffer-limits[]] $i: max_ops_per_buffer=$o max_mb_per_buffer=$m"; then
+				if printf '%s\n' "$run" | last_buffer_limits "$i" \
+					| grep -Eq "^max_ops_per_buffer=$o max_mb_per_buffer=$m$"; then
 					pass "$i sets its command-buffer limits ($ops, $mb)"
 				else
 					fail "$i's last [buffer-limits] line since the server started is not its settings: does the build carry the per-model buffer-limits patch?"

@@ -209,6 +209,8 @@ class Soak(unittest.TestCase):
                 with open(log, "a") as f:
                     f.write("PLD speculative decoding: ENABLED (n=3; default for new requests)\n"
                             '  > "Error: file not found: docs/notes.md"\n'
+                            '01:02:03.004 DEBUG #52   > "Error: file not found"\n'
+                            "01:02:04.005 ERROR #52 failed to load model\n"
                             "[mlx] [METAL] Command buffer execution failed: Discarded (victim of GPU error/recovery)\n")
             if k >= 4:
                 server.kill()
@@ -221,7 +223,8 @@ class Soak(unittest.TestCase):
         rows, _ = self.soak("--requests", "1100", "--worker", "pi=m-a", server=["--config", str(cfg)])
         self.assertEqual(rows[0]["config"], "shared")
         self.assertEqual([r["line"] for r in rows if r["kind"] == "server_log"],
-                         ["[mlx] [METAL] Command buffer execution failed: Discarded (victim of GPU error/recovery)"])
+                         ["01:02:04.005 ERROR #52 failed to load model",
+                          "[mlx] [METAL] Command buffer execution failed: Discarded (victim of GPU error/recovery)"])
         self.assertEqual([r["pid"] for r in rows if r["kind"] == "server_dead"], [server.pid])
         self.assertEqual((rows[-1]["stopped_by"], rows[-1]["server_dead"]), ("server_dead", True))
         self.assertLess(rows[-1]["requests"], 8)

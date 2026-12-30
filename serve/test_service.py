@@ -973,6 +973,27 @@ class Lib(unittest.TestCase):
         log.write_text("mlx-serve started, and said so in another shape\nold boot\n")
         self.assertEqual(self.sh(f'log_since_boot "{log}"')[:2], (1, ""))
 
+    def test_log_since_boot_returns_the_last_timestamped_start_and_refuses_uncertain_restarts(self):
+        log = Path(self.home) / "mlx-serve.log"
+        old = "mlx-serve 1 (MLX 0.33.0)\nold boot\n"
+        banner = "mlx-serve main-dev (source 456abc) (MLX 0.33.1)\n"
+        latest = "02:34:56.789 INFO  " + banner + "02:35:00.013 DEBUG #3   > " + banner
+        log.write_text(old + latest)
+        self.assertEqual(self.sh(f'log_since_boot "{log}"')[:2], (0, latest))
+        for prefix in ("02:34:56.789 INFO  #3 ", "25:34:56.789 INFO  ", "02:34:56.789 WARN  "):
+            with self.subTest(prefix=prefix):
+                log.write_text(old + prefix + banner)
+                self.assertEqual(self.sh(f'log_since_boot "{log}"')[:2], (1, ""))
+
+    def test_last_buffer_limits_matches_only_the_requested_model_and_ignores_prompt_echoes(self):
+        log = Path(self.home) / "mlx-serve.log"
+        limits = "max_ops_per_buffer=16 (setting) max_mb_per_buffer=24 (default)\n"
+        for prefix in ("", "01:02:03.004 INFO  ", "01:02:03.004 INFO  #19 "):
+            with self.subTest(prefix=prefix):
+                log.write_text("[buffer-limits] a.b: old\n" + prefix + "[buffer-limits] a.b: " + limits +
+                               "[buffer-limits] axb: wrong model\n01:02:03.005 DEBUG #20   > [buffer-limits] a.b: echo\n")
+                self.assertEqual(self.sh(f'last_buffer_limits a.b < "{log}"')[:2], (0, limits))
+
     def test_curl_hdr_keeps_the_header_off_curl_s_command_line(self):
         rc, out, err = self.sh('curl() { printf "args: %s\\n" "$*"; cat; }; curl_hdr "Authorization: Bearer s3cret" -s http://x/')
         self.assertEqual(rc, 0, err)

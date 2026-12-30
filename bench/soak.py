@@ -39,7 +39,7 @@ CAPTURES = {"opencode": "cap-oc", "pi": "cap-pi"}
 # A server log line that reads as a fault: a failed Metal command buffer, an aborted decode, a failed load. A line
 # that echoes a request ("  > ...") is the client's text, such as a tool answer's "Error: file not found".
 LOG_RE = re.compile(r"(?i)\berror\b|\bfault\b|\babort|panic|IOGPU|command buffer|metal.*fail|out of memory|insufficient memory")
-ECHO_RE = re.compile(r"^\s*>")
+ECHO_RE = bench.log_line(r"[ \t]*>", debug=True)
 ERRORS_IN_A_ROW = 20  # a dead or refusing server fails each request at once: stop before the budget is spent on it
 ERROR_PAUSE_S = 2  # a worker waits this long after a failed request
 MEM_EVERY_S = 600  # a memory and CPU row this often

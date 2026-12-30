@@ -249,15 +249,27 @@ http_code() {
 	fi
 }
 
-# log_since_boot FILE: mlx-serve's log from its last start, which it opens
-# with `mlx-serve VERSION (...)`. launchd appends across restarts, so a check
-# on what this boot logged has to start there; a version is not always a
-# number, so only its shape is matched. Returns 1, and nothing, when the log
-# holds no start line, which an older boot's lines must not pass for.
+# launchd appends across restarts. A startup line has no request ID.
+# Refuse an unfamiliar last banner instead of using an earlier boot.
+MLX_LOG_INFO='([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][.][0-9][0-9][0-9] INFO  '
 log_since_boot() {
-	_n=$(grep -nE '^mlx-serve [^ ]+ \(' "$1" 2>/dev/null | tail -1 | cut -d: -f1)
+	_n=$(LC_ALL=C awk -v info="$MLX_LOG_INFO" '
+		/^([0-9][^ ]* [A-Z]+ +(#[^ ]+ +)?)?mlx-serve / {
+			sub("^" info, "")
+			last = /^mlx-serve [^[:space:]]+ [(]/ ? NR : 0
+		}
+		END { if (last) print last }
+	' "$1" 2>/dev/null) || return 1
 	[ -n "$_n" ] || return 1
 	tail -n +"$_n" "$1"
+}
+
+last_buffer_limits() {
+	LC_ALL=C awk -v info="$MLX_LOG_INFO" -v prefix="[buffer-limits] $1: " '
+		{ sub("^" info "(#[1-9][0-9]* )?", "") }
+		index($0, prefix) == 1 { last = substr($0, length(prefix) + 1) }
+		END { if (last) print last }
+	'
 }
 
 # The tailnet URL clients reach the server at, from LLM_HTTPS_PORT.
