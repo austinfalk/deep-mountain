@@ -199,5 +199,11 @@ That test used the [recorded controller](../docs/controller-2026-12-26.json)
 and [signed app inputs](../docs/app-candidate-2026-12-26.json). It did not
 exercise this fresh installer, a one-model reboot or recovery after a
 power loss.
-The directory exchange and reversal have been exercised in a disposable
-directory. The protected upgrade still needs end-to-end verification.
+
+On 29 December 2026, the protected four-model installation completed
+an in-place upgrade using `4ac5e08`. After a restart, FileVault unlock
+and login, one worker listed the same four models. Loopback and private
+HTTPS on that Mac both rejected anonymous requests and returned correct
+authenticated answers from Qwen4 Spellbreaker. The rollback checks used
+a disposable directory. Recovery from an interrupted upgrade on a live
+installation remains unverified.
