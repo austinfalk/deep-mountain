@@ -43,6 +43,8 @@ class Ownership(unittest.TestCase):
         self.bench = dm / "bench"
         self.bench.mkdir(parents=True)
         shutil.copy(REPO.parents[1] / "bench" / "login_owner.py", self.bench)
+        (dm / "scripts").mkdir()
+        shutil.copy(REPO.parents[1] / "scripts/gpu-lock.sh", dm / "scripts")
         (dm / "serve").mkdir()
         (dm / "serve" / "ownership.py").write_text(GUARD)
         (dm / "config.env").write_text(CONFIG)

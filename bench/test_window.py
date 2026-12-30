@@ -126,6 +126,9 @@ class Fixture(unittest.TestCase):
         self.model = self.d / "model"
         self.dm = self.model / "deep-mountain"
         (self.dm / "bench").mkdir(parents=True)
+        (self.dm / "scripts").mkdir()
+        for f in ("engine.sh", "gpu-lock.sh"):
+            shutil.copy(HERE.parent / "scripts" / f, self.dm / "scripts" / f)
         for f in SCRIPTS:
             shutil.copy(HERE / f, self.dm / "bench" / f)
         (self.dm / "bench" / "bench.py").write_text(FAKE_BENCH)
@@ -851,9 +854,9 @@ class MigrateHome(Fixture):
 
 class OneLock(unittest.TestCase):
     def test_every_script_names_the_one_lock(self):
-        """One GPU lock for the machine: lib.sh's LOCK, which window.sh, build.sh, migrate-out.sh and migrate-home.sh take or test,
+        """One GPU lock for the machine: gpu-lock.sh's LOCK, which window.sh, build.sh, migrate-out.sh and migrate-home.sh take or test,
         and every Python script's LOCK name the same folder."""
-        self.assertIn("\nLOCK=$HOME/.mlx-serve/window.lock\n", (HERE / "lib.sh").read_text())
+        self.assertIn("\nLOCK=$HOME/.mlx-serve/window.lock\n", (HERE.parent / "scripts/gpu-lock.sh").read_text())
         defines = {f.name: re.search(r"^LOCK = (.*)$", f.read_text(), re.M) for f in HERE.glob("*.py")}
         defines = {name: m.group(1) for name, m in defines.items() if m}
         self.assertTrue(defines)

@@ -8,9 +8,12 @@ recipe directory for all commands below unless a step says otherwise.
 in the root `bench/` directory. The recipe's own `bench/` holds settings,
 noise measurements and configurations.
 
-**A benchmark window stops production.** Schedule downtime before running
-one. Reviewing settings, checking steps and inspecting a manifest do not
-start a server.
+For a running signed service, try `./deep-mountain ask` or
+[a trusted client](../serve/clients.md) from the checkout root.
+**A window can stop the login service.** Before scheduling downtime on macOS,
+run `/usr/bin/python3 -I ../../serve/ownership.py` in the recipe directory.
+A registered controller blocks windows even after a drain. If the check
+fails, leave the service running. Checking settings and steps does not start a worker.
 
 ## Once per machine
 

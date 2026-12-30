@@ -52,8 +52,7 @@ def build(engine, output, log=None, *, converter=None):
                                   or os.path.lexists(converter)):
         raise ValueError("use a new converter file beside the build")
 
-    # The named dev build resets a shared checkout. Give the pinned builder its own
-    # settings instead, keeping HOME intact so it still takes the machine's GPU lock.
+    # Keep HOME for the machine lock. All build outputs live in the disposable workspace.
     with contextlib.ExitStack() as stack:
         if log:
             if log == output or log.parent.resolve(strict=True) != output.parent:
@@ -63,14 +62,10 @@ def build(engine, output, log=None, *, converter=None):
         work = Path(tmp)
         version = VERSION
         staged = work / version
-        settings = {"src": str(work / "src"), "bin": str(staged / "mlx-serve")}
-        recipe = {"engine": engine, "bench": {"series": "sandbox", "settings": "settings.json"}}
-        (work / "settings.json").write_text(json.dumps(settings))
-        (work / "recipe.json").write_text(json.dumps(recipe))
-        env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "LC_ALL": "C",
-               "DEEP_MOUNTAIN_REPO": str(work)}
+        env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "LC_ALL": "C"}
         try:
-            subprocess.run(["sh", ROOT / "bench/build.sh"], cwd=work, env=env, check=True)
+            subprocess.run(["sh", ROOT / "serve/build-engine.sh", version], input=json.dumps(engine).encode(),
+                           cwd=work, env=env, check=True)
         finally:
             if log and (work / (version + ".log")).exists():
                 asset_copy._stream(work, version + ".log", record)

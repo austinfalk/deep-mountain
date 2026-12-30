@@ -1,8 +1,8 @@
 {
-  "app_candidate_sha256": "61c129765d697ce6683f3befcb257a8ddb21e7f5d4faf17013f6c629258e7ae1",
+  "app_candidate_sha256": "96ebc77e4d9efae31ebc1ad605cd9f982c9fefdc23b00ba3698b3c5feb177088",
   "schema": "deep-mountain/controller/v1",
   "sources_sha256": {
-    "scripts/check-controller.py": "bca04390d8e7a490fd834ad869a320463ddedbdef25bf49e082638eebe090d31",
+    "scripts/check-controller.py": "4bc662d80a761be8819084fc4cddbbf493b3bba1eab90cbe5d7f5da9770f1404",
     "serve/controller_credential.py": "be2ccd21efbea61837a0f9021d23f6ed8f9cd240bb83243d8389726dbfa2c967",
     "serve/controller_entry.py": "be10952358cf9fbe411cc99e22e757882fb2fa0043704ec8a2fee7048993a299",
     "serve/controller_foreground.py": "74d803ae90785f68fb942c3844d0cc9af73a1e38d7c59c35ac94ed81fdcb706f",

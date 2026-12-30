@@ -125,9 +125,10 @@ tailscale() {
                 self.assertEqual("route" in calls, fault in ("withdrawal", "still-published"))
 
     def test_changed_under_gpu_lock_blocks_work_and_releases_lock(self):
-        bench = self.home / "bench"
-        bench.mkdir()
-        (bench / "lib.sh").write_text('echo second > "$HOME/owner"\n')
+        scripts = self.home / "scripts"
+        scripts.mkdir()
+        lock = (SERVE.parent / "scripts/gpu-lock.sh").read_text()
+        (scripts / "gpu-lock.sh").write_text(lock + 'echo second > "$HOME/owner"\n')
         result = self.shell('SERVE="$HOME/serve"; DM_LOGIN_MUTATION=yes; . "$SERVE/lib.sh"; gpu_lock; touch ran')
         self.assertEqual(result.returncode, 1, result)
         self.assertFalse((self.home / "ran").exists())

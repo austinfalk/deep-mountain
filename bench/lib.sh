@@ -8,9 +8,8 @@
 
 : "${H:?set H before sourcing lib.sh}"
 
-# One GPU job a machine: a window, a build, or anything that starts mlx-serve
-# holds this folder for its whole run, whichever model repo it runs from.
-LOCK=$HOME/.mlx-serve/window.lock
+# shellcheck source=scripts/gpu-lock.sh
+. "$H/../scripts/gpu-lock.sh"
 
 # Use the nearest recipe directory. Do not choose a model implicitly at the root.
 model_repo() {

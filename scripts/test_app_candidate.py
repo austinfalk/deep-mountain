@@ -157,7 +157,9 @@ class Candidate(unittest.TestCase):
         self.assertEqual(data["serve_sha256"], hashlib.sha256(serve).hexdigest())
         self.assertEqual(data["recipes_sha256"], hashlib.sha256(pins).hexdigest())
         self.assertEqual(data["recipes"], json.loads(pins)["recipes"])
-        for name in ("serve/app_identity.c", "serve/app_protected.py", "serve/app_worker.py", "bench/build.sh",
+        self.assertFalse(any(name.startswith("bench/") for name in data["sources_sha256"]))
+        for name in ("serve/app_identity.c", "serve/app_protected.py", "serve/app_worker.py",
+                     "serve/build-engine.sh", "scripts/engine.sh", "scripts/gpu-lock.sh",
                      "serve/ownership.py", "schema/recipe.v1.json", "serve/app_background.py"):
             self.assertEqual(data["sources_sha256"][name], hashlib.sha256((ROOT / name).read_bytes()).hexdigest())
         self.assertEqual(data["default"], json.loads(serve)["app_default"])
