@@ -43,6 +43,7 @@ before a planned restart.
 Read the [installation guide](serve/controller.md) first. The service
 uses loopback by default. Private HTTPS is optional. The installer
 still needs end-to-end verification on a clean Mac.
+For an existing installation, follow the [signed upgrade procedure](serve/controller.md#upgrade).
 
 ## Choose models
 

@@ -9,10 +9,10 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = "96ebc77e4d9efae31ebc1ad605cd9f982c9fefdc23b00ba3698b3c5feb177088"
+APP = "38f51f0573fd22444c3e690f5ce29abd058aec05d3199ad7a8a2a5c01425d61f"
 MODULES = ("credential", "entry", "foreground", "guard", "health", "install", "launch", "link", "listener",
            "login", "manage", "observe", "peer", "protocol", "roles", "route", "session", "site", "stage",
-           "startup", "stream", "supervisor", "transition", "transport", "volume", "worker")
+           "startup", "stream", "supervisor", "transition", "transport", "upgrade", "volume", "worker")
 
 
 def source(name):

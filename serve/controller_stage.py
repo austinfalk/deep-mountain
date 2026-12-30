@@ -4,6 +4,7 @@ import ctypes
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -85,6 +86,7 @@ def put(path, data, uid, gid, bits):
             stream.write(data)
             stream.flush()
             _set(fd, uid, gid, stat.S_IFREG | bits)
+            os.fsync(fd)
             _check(os.pread(fd, len(data) + 1, 0) == data)
 
 
@@ -108,6 +110,7 @@ def _clone(src, dst, name, mode, digest, uid, gid, group):
             sha.update(chunk)
         if sha.hexdigest() != digest:
             raise ValueError("protected app differs from the inspected receipt")
+        os.fsync(fd)
 
 
 def _link(src, dst, name, target, uid, gid, group):
@@ -121,11 +124,14 @@ def _link(src, dst, name, target, uid, gid, group):
         _set(_open(stack, name, dst, stat.S_IFLNK), _ROOT, group, stat.S_IFLNK | 0o750)
 
 
-def copy_bundle(source: Path, app: Path, receipt: dict, login_uid: int, login_gid: int, service_gid: int):
+def copy_bundle(source: Path, app: Path, receipt: dict, login_uid: int, login_gid: int, service_gid: int,
+                *, prepared=None):
     """Clone only inspected bytes. Recreate directories and approved relative links from scratch."""
     _check(sys.platform == "darwin" and os.geteuid() == _ROOT and login_uid > 0 and service_gid > 0)
+    _check(prepared is None or re.fullmatch("[0-9a-f]{64}", prepared))
+    slot = "current" if prepared is None else "upgrade-" + prepared
     _check(source.is_absolute() and ".." not in source.parts and app.name == "DeepMountain.app"
-           and source.parts[-3:] == (".deep-mountain-app", "current", app.name))
+           and source.parts[-3:] == (".deep-mountain-app", slot, app.name))
     files, links = app_protected.inventory(receipt)
     nodes = {Path(name) for name in (*files, *links)}
     dirs = {d for node in nodes for d in node.parents}
@@ -162,4 +168,5 @@ def copy_bundle(source: Path, app: Path, receipt: dict, login_uid: int, login_gi
             _link(sources[p.parent], outputs[p.parent], p.name, target, login_uid, login_gid, service_gid)
         for fd in reversed(outputs.values()):
             _set(fd, _ROOT, service_gid, stat.S_IFDIR | 0o550)
+            os.fsync(fd)
     app_protected._physical(app, files, links, service_gid)
