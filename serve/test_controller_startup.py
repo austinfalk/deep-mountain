@@ -189,6 +189,101 @@ class Jobs(unittest.TestCase):
                 startup.supervisor(self.site)
         self.site.owner_channels.assert_not_called()
 
+    def test_socket_demand_parks_on_a_guard_or_consumed_boot_without_rearming(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            control = Path(tmp)
+            self.site.state = control / "state"
+            self.site.exchange = control / "run" / LOGIN.boot
+            self.site.pair = self.site.exchange / "pair"
+            self.site.seal = LOGIN.release
+            protected = {control: 0o755, self.site.state: 0o700, self.site.exchange.parent: 0o711}
+            for path, mode in protected.items():
+                path.mkdir(exist_ok=True)
+                path.chmod(mode)
+            self.site.live.jobs = {"supervisor": Mock()}
+            original = Path.lstat
+
+            def owned(path):
+                st = original(path)
+                if path in protected:
+                    return SimpleNamespace(st_uid=0, st_gid=0, st_mode=st.st_mode)
+                return st
+
+            guard = self.site.state / "active"
+            with patch.object(site, "CONTROL", control), patch.object(Path, "lstat", owned), \
+                    patch.object(site.asset_copy, "_no_acl"), patch.object(os, "chown"), \
+                    patch.object(controller_login, "_print", return_value="runs = 2") as job, \
+                    patch.object(site.signal, "pause", create=True) as pause:
+                guard.write_bytes(b"unfinished")
+                pause.side_effect = [None, InterruptedError]
+                with self.assertRaises(InterruptedError):
+                    site.Site.reserve(self.site)
+                self.assertEqual(guard.read_bytes(), b"unfinished")
+                self.assertFalse(self.site.exchange.exists())
+                job.return_value = "runs = 1"
+                with self.assertRaises(Refused):
+                    site.Site.reserve(self.site)
+                guard.unlink()
+                site.Site.reserve(self.site)
+                with self.assertRaises(FileExistsError):
+                    site.Site.reserve(self.site)
+                job.return_value = "runs = 317"
+                record = self.site.exchange / "reserved"
+                stamp = record.stat()
+                pause.side_effect = [None, InterruptedError]
+                with self.assertRaises(InterruptedError):
+                    site.Site.reserve(self.site)
+                self.assertEqual(record.stat(), stamp)
+
+    def test_listener_owners_are_checked_even_when_mounts_stall(self):
+        self.site.login = LOGIN
+        self.site.observed.review.return_value = None
+        grant = SimpleNamespace(holder=LOGIN.holder, port=site.service.PORT)
+        owners = {LOGIN.owner.pid, LOGIN.holder.pid, 62}
+
+        def scan(*args):
+            if "-b" not in args:
+                raise TimeoutError("filesystem lookup")
+            self.assertIn("-iTCP:" + str(grant.port), args)
+            self.assertIn("-sTCP:LISTEN", args)
+            return owners
+
+        with patch.object(site.os, "getpid", return_value=LOGIN.owner.pid), \
+                patch.object(site, "engines", return_value={62}), patch.object(site, "processes", scan):
+            site.Site._serving(self.site, grant, 62)
+            owners.add(1)
+            site.Site._serving(self.site, grant, 62)
+            owners.add(99)
+            with self.assertRaises(Refused):
+                site.Site._serving(self.site, grant, 62)
+            owners.difference_update({99, LOGIN.holder.pid})
+            with self.assertRaises(Refused):
+                site.Site._serving(self.site, grant, 62)
+
+    def test_withdrawal_requires_two_matching_non_proxy_snapshots(self):
+        from test_credentials import TABLE, socket_row
+
+        owner = site.Site.__new__(site.Site)
+        owner.watch = SimpleNamespace(pid=87)
+        owner.spawn_lock = threading.Lock()
+        idle = TABLE + socket_row()
+        accepted = socket_row(state="ESTABLISHED")
+        parts = accepted.split()
+        parts[3], parts[4] = parts[4], parts[3]
+        client = " ".join(parts) + "\n"
+        direct = idle + accepted + client
+        with patch.object(site.time, "sleep"), patch.object(site, "text") as table:
+            table.side_effect = [idle + accepted.replace("ESTABLISHED", "CLOSE_WAIT"), direct, direct]
+            owner.confirm_quiet()
+            table.side_effect = None
+            for bad in (idle + accepted, idle + client, direct.replace(":123", ":87"),
+                        direct.replace(":123", ":0"), direct + client, direct.replace("process:pid", "pid")):
+                table.return_value = bad
+                with self.assertRaises(Refused):
+                    owner.confirm_quiet()
+            table.return_value = direct
+            self.assertFalse(owner._quiet())
+
     def test_issuer_checks_the_session_until_stop_without_reading_a_login_key_in_rehearsal(self):
         self.site.stop = threading.Event()
         self.site.issuer_channels.return_value = nullcontext((None, None))

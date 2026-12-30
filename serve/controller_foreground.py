@@ -16,7 +16,7 @@ import time
 from controller_link import deadline
 from controller_protocol import Refused, _remaining, require
 import controller_route
-from controller_supervisor import Endpoint
+from controller_supervisor import Endpoint, Publication
 
 
 class _Phase(Enum):
@@ -45,7 +45,7 @@ def endpoint(host, watch, *, rehearsal):
     watch.session from the initial notification. verify(host, session, end)
     must recheck the same running daemon, profile, node and live watcher.
     With session=None it checks the same authority after local closure.
-    verify and close return None on success. close() cancels only this
+    verify returns the verified online flag. close() cancels only this
     stream, promptly and even on errors. Never clear a global configuration.
 
     get(end) returns (status, raw bytes, tuple of all ETag strings) from a
@@ -63,13 +63,15 @@ def endpoint(host, watch, *, rehearsal):
 
     def verify(end, active):
         _remaining(end)
-        require(_call(watch.verify, host, session if active else None, end) is None)
+        online = _call(watch.verify, host, session if active else None, end)
+        require(type(online) is bool)
         _remaining(end)
+        return online
 
     def read(end, active=True):
-        verify(end, active)
+        before = verify(end, active)
         reply = _call(watch.get, end)
-        verify(end, active)
+        after = verify(end, active)
         require(type(reply) is tuple and len(reply) == 3)
         code, data, tags = reply
         # The daemon hashes the same json.Marshal bytes it emits, even for null.
@@ -77,15 +79,15 @@ def endpoint(host, watch, *, rehearsal):
                 and type(tags) is tuple and len(tags) == 1 and type(tags[0]) is str
                 and tags[0] == hashlib.sha256(data).hexdigest())
         _remaining(end)
-        return data, tags[0]
+        return data, tags[0], before and after
 
     def status():
         owned()
         require(phase in (_Phase.READY, _Phase.LIVE, _Phase.OFF))
-        data, _ = read(deadline(), phase is not _Phase.OFF)
+        data, _, online = read(deadline(), phase is not _Phase.OFF)
         if phase is _Phase.OFF:
             require(data == b"{}")
-        return data
+        return data, online
 
     def publish(requested, end, authorized):
         nonlocal phase
@@ -95,20 +97,24 @@ def endpoint(host, watch, *, rehearsal):
         require(type(requested) is str and requested == session)
         require(type(end) in (float, int) and 0 < end < math.inf)
         end = min(end, deadline())
-        data, tag = read(end)
+        data, tag, online = read(end)
         require(data in (b"null", b"{}"))
-        verify(end, True)
-        require(authorized() is None)
+        if online:
+            require(authorized() is None)
         require(phase is _Phase.CHECKING)
+        if not online or not verify(end, True):
+            phase = _Phase.READY
+            return Publication.DEFERRED
         _remaining(end)
         phase = _Phase.WRITING
         code = _call(watch.post, body, tag, end)
         require(type(code) is int and code == 200)
-        current, _ = read(end)
+        current, _, online = read(end)
         controller_route.expect(current, host, "foreground", session, rehearsal=rehearsal)
         _remaining(end)
         require(phase is _Phase.WRITING)
         phase = _Phase.LIVE
+        return Publication.LIVE if online else Publication.OFFLINE
 
     def withdraw(requested):
         nonlocal phase
@@ -121,7 +127,7 @@ def endpoint(host, watch, *, rehearsal):
         # A lost POST response can race cancellation. Even an empty sample
         # cannot resolve such a write. Keep this attempt fenced.
         while True:
-            data, _ = read(end, False)
+            data, _, _ = read(end, False)
             require(previous is not _Phase.WRITING)
             if data == b"{}":
                 phase = _Phase.OFF

@@ -64,9 +64,23 @@ readiness. Use `https://<machine>.<tailnet>.ts.net/v1` with the serving
 login's API key. Transfer the key through a trusted secret manager. All
 clients with that key share access to every installed model.
 
-The route belongs to one [foreground session](controller_foreground.py).
+Each publication belongs to one [foreground session](controller_foreground.py).
 Do not change Serve while the service is active. The supervisor closes
-only its own session on a clean drain.
+only its own session. `ready` confirms local readiness. Check
+`tailscale serve status` separately for HTTPS.
+
+If Tailscale reports the enrolled node offline with its network map
+intact, the supervisor withdraws HTTPS. Local requests can continue
+only while the same daemon, profile, login and worker still verify.
+After publication, withdrawal also requires an empty configuration
+and two TCP snapshots with no active proxy connection. An active
+remote stream or uncertain ownership can therefore stop the worker.
+Removing the route cannot recall a request already accepted.
+
+When the node returns online, the supervisor checks worker health
+and authorization again and publishes through a fresh session.
+A changed identity, lost watcher, unconfirmed write or failed
+withdrawal ends the attempt. No outage permits a second worker.
 
 ## Planned restart
 
@@ -85,7 +99,8 @@ only its own session on a clean drain.
 
 - **Waiting** — The supervisor needs the serving user's completed desktop
   login and the restricted account's Background domain. It checks again
-  while waiting. For HTTPS it also needs the enrolled node online.
+  while waiting. With HTTPS configured it waits for the enrolled
+  daemon and network map before starting local inference.
 - **Verifying** — The holder checks the signed app and weights, prepares
   the sandbox container and starts the worker. Check `status` again.
   A listening port alone does not mean the service is ready.
@@ -95,7 +110,9 @@ only its own session on a clean drain.
   to adopt or overwrite it. Keep the original app and login key private.
 - **Failed or interrupted startup** — A crash or power loss can leave an
   [active marker](controller_guard.py) that blocks another start, even
-  across a reboot. Keep the listener reserved. Before any administrative
+  across a reboot. Keep the listener reserved. Socket demand can wake
+  the supervisor once after exit. It then waits without accepting any
+  requests or attempting another launch. Before any administrative
   recovery, verify the route is absent, the worker has exited and the
   GPU gate is free. Never clear a marker or replace a key to force startup.
 

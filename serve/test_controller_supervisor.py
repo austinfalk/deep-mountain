@@ -16,6 +16,7 @@ from controller_peer import Peer
 from controller_protocol import Refused
 from controller_supervisor import Endpoint, Phase, _Attempt, serve
 import controller_health
+import controller_supervisor as supervisor
 import controller_route
 import app_reservation
 import service
@@ -94,7 +95,7 @@ class Publication(unittest.TestCase):
         self.addCleanup(monitor.stop)
         self.events = []
         self.data = b"{}"
-        self.endpoint = Endpoint(HOST, WATCH, lambda: self.data, self.publish, self.withdraw, rehearsal=True)
+        self.endpoint = Endpoint(HOST, WATCH, lambda: (self.data, True), self.publish, self.withdraw, rehearsal=True)
         self.grant = LOGIN.grant("d"*32)
         self.site = Mock()
         self.site.publishable.return_value = None
@@ -112,6 +113,7 @@ class Publication(unittest.TestCase):
         self.assertEqual(session, WATCH)
         self.events.append("publish")
         self.data = active()
+        return supervisor.Publication.LIVE
 
     def withdraw(self, session):
         self.assertEqual(session, WATCH)

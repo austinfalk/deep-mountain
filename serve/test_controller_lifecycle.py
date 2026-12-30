@@ -5,9 +5,10 @@ three job identities, routing and launchd observations are synthetic. The
 Darwin descriptor tests live next to their implementations.
 """
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import replace
 import fcntl
+import http.client
 import json
 import os
 from pathlib import Path
@@ -122,6 +123,9 @@ class Installation(Site):
         self.stack.enter_context(patch.object(controller_worker, "command", self.command))
         self.pool = self.stack.enter_context(ThreadPoolExecutor(max_workers=2))
         self.desired = None
+        self.online = True
+        self.source = session.Rehearsal()
+        self.session = WATCH
         self.fail = None
         self.worker = None
         self.published = []
@@ -172,6 +176,7 @@ class Installation(Site):
     def observer(self, grant, fd):
         self.case.assertNotIn(grant.nonce, self.grants)
         self.grants.add(grant.nonce)
+        self.grant = grant
         self.holder_fd = fd
         return self
 
@@ -203,8 +208,8 @@ class Installation(Site):
         return self.desired
 
     def publishable(self, grant, pid, session):
-        self.case.assertEqual((self.worker.pid, self.desired, session), (pid, WATCH, WATCH))
-        self.case.assertEqual(self.checks, ["authenticated", "poll"])
+        self.case.assertEqual((self.worker.pid, self.desired, session), (pid, self.session, self.session))
+        self.case.assertEqual(self.checks, ["authenticated", "poll"] + (["endpoint"] if self.published else []))
         self.case.assertFalse(self.window.exists())
 
     def expose(self, session, deadline, authorized):
@@ -214,6 +219,7 @@ class Installation(Site):
         self.route.write_text(session)
         if self.fail == "publish":
             raise InterruptedError
+        return supervisor.Publication.LIVE
 
     def remove(self, session):
         self.case.assertIn(self.route.read_text(), (session, "off"))
@@ -221,7 +227,19 @@ class Installation(Site):
         self.route.write_text("off")
 
     def status(self):
-        return {"off": b"{}", WATCH: active()}[self.route.read_text()]
+        data = active().replace(WATCH.encode(), self.session.encode())
+        return {"off": b"{}", self.session: data}[self.route.read_text()], self.online
+
+    def confirm_quiet(self):
+        self.case.assertEqual(self.route.read_text(), "off")
+        if self.fail == "busy":
+            raise protocol.Refused
+
+    def reconnect(self, end):
+        self.case.assertEqual(self.route.read_text(), "off")
+        self.case.assertTrue(self.online)
+        self.session = self.desired = f"{len(self.published):016x}"
+        return supervisor.Endpoint(HOST, self.session, self.status, self.expose, self.remove, rehearsal=True)
 
     def pair(self):
         return tuple(self.stack.enter_context(sock) for sock in socket.socketpair())
@@ -253,7 +271,7 @@ class Installation(Site):
         self.stack.callback(self.abort)
         self.pid, self.check = self.issued.enter_context(roles.issue(
             self.login, session.Decisions(), owner=f, direct=partner, plan=PLAN,
-            source=session.Rehearsal(), drain=drain, spawn_lock=threading.Lock(), startup=12))
+            source=self.source, drain=drain, spawn_lock=threading.Lock(), startup=12))
         super().admit(state)
         self.case.assertIsNotNone(self.worker)
         self.case.assertEqual(self.route.read_text(), "off")
@@ -284,7 +302,7 @@ class Installation(Site):
         if state.roles != transition.SIGNED:
             return super().withdraw_exact(state)
         self.desired = None
-        if self.route.read_text() == WATCH:
+        if self.route.read_text() == self.session:
             self.check()
         self.case.assertEqual(self.route.read_text(), "off")
 
@@ -307,6 +325,9 @@ class Lifecycle(unittest.TestCase):
             transition.adopt(site, site.baseline)
             if when == "logout":
                 site.fail = when
+            elif when == "busy":
+                site.fail = when
+                site.online = False
             elif when == "worker":
                 (site.private / "exit").touch()
                 self.assertEqual(site.worker.wait(4), 7)
@@ -348,6 +369,47 @@ class Lifecycle(unittest.TestCase):
 
     def test_issuer_lost(self):
         self.interrupted("issuer")
+
+    def test_unconfirmed_backend_drain_fences_the_worker(self):
+        self.interrupted("busy")
+
+    def test_repeated_outages_preserve_one_authenticated_worker_through_drain(self):
+        site = Installation(self)
+        transition.adopt(site, site.baseline)
+        worker = site.worker
+        for _ in range(2):
+            previous = site.session
+            site.online = False
+            site.check()
+            self.assertEqual(site.route.read_text(), "off")
+            self.assertTrue((site.state / "active").is_file())
+            for status, headers in ((401, {}), (200, {"X-Api-Key": site.source(site.grant)})):
+                with closing(http.client.HTTPConnection(*site.listener.getsockname(), timeout=3)) as client:
+                    client.request("GET", "/v1/models", headers=headers)
+                    with client.getresponse() as response:
+                        self.assertEqual(response.status, status)
+                        if status == 200:
+                            self.assertEqual(json.loads(response.read()), catalog())
+            (site.private / "renew").touch()
+            end = time.monotonic() + 4
+            while not (site.private / "renewed").exists():
+                self.assertLess(time.monotonic(), end)
+                time.sleep(.01)
+            (site.private / "renewed").unlink()
+            site.check()
+            self.assertEqual(site.route.read_text(), "off")
+            site.online = True
+            site.check()
+            self.assertNotEqual(site.session, previous)
+            self.assertEqual(site.route.read_text(), site.session)
+            self.assertIs(site.worker, worker)
+            self.assertIsNone(worker.poll())
+            self.assertEqual(len(site.grants), 1)
+        site.desired = None
+        site.check()
+        site.retire(site.observe())
+        self.assertFalse((site.state / "active").exists())
+        self.assertEqual(site.published[1::2], ["off"] * 3)
 
     def test_adopt_renew_rollback(self):
         site = Installation(self)
