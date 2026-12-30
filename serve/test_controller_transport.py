@@ -137,6 +137,8 @@ class Transport(unittest.TestCase):
         self.assertTrue(all(path.endswith("peers=false") for _, path in self.requests))
 
     def test_only_starting_is_retryable_and_node_mismatch_precedes_watch(self):
+        with patch.object(Stream, "connect", side_effect=ConnectionRefusedError), self.assertRaises(transport.Starting):
+            transport.open_watch(BINDING, 42)
         self.status["BackendState"] = "Starting"
         with self.assertRaises(transport.Starting):
             transport.open_watch(BINDING, 42)
@@ -180,7 +182,11 @@ class Transport(unittest.TestCase):
                 self.assertLessEqual(seconds, 30)
                 if sleep.call_count == 12:
                     self.status["BackendState"] = "Running"
-                    self.status["Self"]["Online"] = False
+                    self.status.update(Self=dict(ID="", DNSName="", Online=False, InNetworkMap=False),
+                                       CertDomains=None)
+                if sleep.call_count == 13:
+                    self.status.update(Self=dict(ID="n1", DNSName=HOST + ".", Online=False, InNetworkMap=True),
+                                       CertDomains=[HOST])
 
             sleep.side_effect = advance
             site.route = site.wait_route()
@@ -259,11 +265,13 @@ class Transport(unittest.TestCase):
         self.renew()
         self.renew()
         self.assertTrue(attempt.publishing)
-        self.status["Self"]["InNetworkMap"] = False
-        self.renew()
-        self.assertEqual(self.config, b"{}")
+        with patch.dict(self.status, Self=dict(ID="", DNSName="", Online=False, InNetworkMap=False),
+                        CertDomains=None):
+            self.renew()
+            self.assertEqual(self.config, b"{}")
+            with patch.dict(self.profile, NodeID="n2"), self.assertRaises(Refused):
+                self.renew()
         self.session = "de" * 8
-        self.status["Self"]["InNetworkMap"] = True
         self.renew()
         self.assertEqual(attempt.worker, 73)
         self.assertEqual(attempt.endpoint.session, self.session)
@@ -288,7 +296,8 @@ class Transport(unittest.TestCase):
             self.connect.side_effect = bind
             self.renew()
         self.assertFalse(attempt.publishing)
-        with patch.dict(self.status, Self=dict(InNetworkMap=False), CertDomains=None):
+        with patch.dict(self.status, Self=dict(ID="", DNSName="", Online=False, InNetworkMap=False),
+                        CertDomains=None):
             self.renew()
         self.assertFalse(attempt.publishing)
         self.renew()

@@ -96,12 +96,7 @@ class _Watch:
             request = (f"POST /localapi/v0/{path} HTTP/1.1\r\nIf-Match: {tag}\r\n"
                        f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n")
         request += "Host: local-tailscaled.sock\r\nConnection: close\r\n\r\n"
-        try:
-            info = os.lstat(_PATH)
-        except FileNotFoundError:
-            if path == _STATUS and self.peer is None:
-                raise Starting from None
-            raise
+        info = os.lstat(_PATH)
         require(stat.S_ISSOCK(info.st_mode) and info.st_uid == 0)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(_remaining(end))
@@ -141,7 +136,12 @@ class _Watch:
                 require(len(data) <= _LIMIT and response.getheader("Content-Length") in (None, str(len(data))))
                 _remaining(end)
                 return data, tuple(response.headers.get_all("ETag", []))
-        except (FileNotFoundError, ConnectionError, IncompleteRead, controller_peer.Refused):
+        except (FileNotFoundError, ConnectionError, IncompleteRead, controller_peer.Refused) as error:
+            # The process may exist before the socket is bound or listening.
+            # Retry only the first status read, before accepting any peer.
+            if (path == _STATUS and self.peer is None
+                    and isinstance(error, (FileNotFoundError, ConnectionRefusedError))):
+                raise Starting from None
             if hasattr(self, "session") and not self.lost.is_set() and self._exited():
                 raise Disconnected from None
             raise
@@ -158,19 +158,28 @@ class _Watch:
         starting = status["BackendState"] in ("NoState", "Starting")
         if initial and starting:
             raise Starting
-        require(status["BackendState"] == "Running" or (starting and previous is not None))
+        require(status["BackendState"] == "Running" or
+                (starting and previous is not None and self.pid != previous.pid))
         peer = status["Self"]
         if starting and peer is None:
             peer = {}
         require(type(peer) is dict and peer.get("Expired", False) is False)
-        if previous is not None and (starting or peer.get("InNetworkMap") is False):
+        if starting:
             # A successor may have loaded the profile before the network map.
-            # Missing map fields cannot authorize a route. Reject any drift.
             require(peer.get("ID", "") in ("", previous.node)
                     and peer.get("DNSName", "") in ("", previous.host + ".")
                     and status.get("CertDomains") in (None, [], [previous.host])
                     and type(peer.get("Online", False)) is bool
                     and type(peer.get("InNetworkMap", False)) is bool)
+            return self._profile(end, previous.node), False
+        require(type(peer.get("Online")) is bool and type(peer.get("InNetworkMap")) is bool)
+        # Without a map v1.106.7 emits empty Self identifiers. Only an
+        # already verified profile may sustain local service in that state.
+        if not peer["InNetworkMap"] and peer.get("ID") == peer.get("DNSName") == "":
+            require(status.get("CertDomains") in (None, []))
+            if initial:
+                raise Starting
+            require(previous is not None)
             return self._profile(end, previous.node), False
         require(type(peer["ID"]) is str and peer["ID"]
                 and peer["DNSName"].endswith(".") and status["CertDomains"] == [peer["DNSName"][:-1]])
@@ -181,7 +190,6 @@ class _Watch:
         self.identity = binding
         if initial and peer["InNetworkMap"] is False:
             raise Starting
-        require(type(peer["Online"]) is bool and type(peer["InNetworkMap"]) is bool)
         self.node, self.host = peer["ID"], peer["DNSName"][:-1]
         return self._profile(end, self.node), peer["Online"] and peer["InNetworkMap"]
 
@@ -229,7 +237,7 @@ class _Watch:
         require(not self.lost.is_set())
         if self.eof.is_set() and not self.closed:
             raise Disconnected
-        profile, online = self._identity(end)
+        profile, online = self._identity(end, previous=self)
         require(profile == self.profile and not self.lost.is_set())
         if not self.closed:
             self._live()
@@ -263,11 +271,7 @@ class _Watch:
         probe = self.successor
 
         def ready():
-            try:
-                profile, online = probe._identity(end, previous=self if pid != self.pid else None)
-            except (Starting, FileNotFoundError, ConnectionRefusedError):
-                require(probe.peer is None and pid != self.pid)
-                raise Starting from None
+            profile, online = probe._identity(end, previous=self)
             require(profile == self.profile)
             return online
 

@@ -27,7 +27,7 @@
     "serve/controller_stream.py": "8811c0e135c52a26bd68c0d92cd6285c6c873631f59d3301eb3173b8070491d5",
     "serve/controller_supervisor.py": "007620218d17ed2d270c8e577e32ab145a805444ad465311642e207007a6f579",
     "serve/controller_transition.py": "f7b2d1615f22142719dd82489d78e818a82167d6e687d0e0cb840e1c7b932981",
-    "serve/controller_transport.py": "ec7e0c9a2769a8616f5a914de80bacc67baeb32d8ea592ba1c28987b4f53a7ac",
+    "serve/controller_transport.py": "8acc257f64529e4c3f51373ced54ad3c7caf295253003ff18d23235b6d3776d2",
     "serve/controller_volume.py": "15649025b45536db890423652cb65ca3e87f3b78f7f53270d2a25f02ce58c778",
     "serve/controller_worker.py": "13f4553388f5e4255d606ef837fb16c44f7ac481cfe6fa6716086a34f2857e9b"
   }
