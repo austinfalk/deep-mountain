@@ -141,6 +141,14 @@ class Admission(unittest.TestCase):
             health.verify(grant, PLAN, self.check, self.token)
             self.assertEqual([r[0] for _, r in seen[:6]], ["/health"] * 5 + ["/v1/models"])
 
+    def test_warming_deadline_is_distinct_from_failed_authentication(self):
+        with endpoint(lambda *args: (503, {"status": "warming"})) as (grant, seen):
+            with self.assertRaises(health.Warming) as error:
+                health.verify(grant, PLAN, self.check, self.token, timeout=.4)
+            self.assertIsNone(error.exception.__context__)
+            self.token.assert_not_called()
+            self.assertEqual([item for _, item in seen], [("/health", None, False)])
+
     def test_ambiguous_failed_or_redirected_health_stops(self):
         for bad in ((200, b'{"status":"ok","status":"ok"}'), (200, {"status": "ok", "other": 1}),
                     (200, [["status", "ok"]]), (503, {"status": "gpu context lost"}), (302, {}),

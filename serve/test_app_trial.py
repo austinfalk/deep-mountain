@@ -238,6 +238,14 @@ class Isolation(Fixture):
         self.assertFalse(self.settings.exists())
         self.assertEqual(self.normal.read_text(), "unchanged")
 
+    def test_interrupted_write_does_not_publish_partial_settings(self):
+        with patch.object(os, "fsync", side_effect=OSError), self.assertRaises(OSError), \
+                trial.model_settings(self.data, {"demo": {}}):
+            self.fail("offered uncommitted settings")
+        self.assertEqual(list(self.settings.parent.iterdir()), [])
+        with trial.model_settings(self.data, {}) as check:
+            check()
+
     def test_preserves_preexisting_and_replaced_settings(self):
         self.settings.parent.mkdir(mode=0o700)
         self.settings.write_text("unrecognized")

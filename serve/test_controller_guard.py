@@ -38,6 +38,27 @@ class CrashMarker(unittest.TestCase):
         self.retired.assert_not_called()
         return stamp(self.active)
 
+    def test_attempt_is_checked_before_claim_and_again_at_retirement(self):
+        for invalid in ("", "abcd1234\n", "a" * 32, "A" * 8, 12345678):
+            with self.subTest(invalid=invalid), self.assertRaises(Refused), \
+                    guard.claim(self.directory, BOOT, self.retired, attempt=invalid):
+                self.fail("accepted invalid attempt")
+        self.assertFalse(self.active.exists())
+        with self.assertRaises(InterruptedError), guard.claim(self.directory, BOOT, self.retired,
+                                                             attempt="abcd1234") as check:
+            check()
+            raise InterruptedError
+        self.assertEqual(self.active.read_bytes(), b"2 " + BOOT.encode() + b" abcd1234\n")
+        before = stamp(self.active)
+        for attempt in (None, "abcd1235", "Abcd1234"):
+            with self.subTest(attempt=attempt), self.assertRaises(Refused):
+                guard.reconcile(self.directory, BOOT, before, self.retired, attempt=attempt)
+            self.assertEqual(stamp(self.active), before)
+        self.retired.assert_not_called()
+        guard.reconcile(self.directory, BOOT, before, self.retired, attempt="abcd1234")
+        self.retired.assert_called_once_with()
+        self.assertFalse(self.active.exists())
+
     def test_claim_serializes_until_retirement_and_expires_its_check(self):
         def verify():
             self.assertEqual(self.active.read_bytes(), RECORD)
@@ -179,8 +200,16 @@ with claim(sys.argv[2], sys.argv[3], lambda: os._exit(91)) as check:
             self.assertEqual(self.active.read_bytes(), data)
         self.retired.assert_not_called()
 
-    def test_failed_sync_never_enters_and_later_claims_stay_blocked(self):
-        with patch.object(os, "fsync", side_effect=OSError), self.assertRaises(OSError), \
+    def test_partial_write_or_failed_file_sync_cannot_publish_a_marker(self):
+        for operation in ("write", "fsync"):
+            with patch.object(os, operation, side_effect=OSError), self.assertRaises(OSError), \
+                    guard.claim(self.directory, BOOT, self.retired, attempt="12345678"):
+                self.fail("undurable marker")
+            self.assertEqual(list(self.directory.iterdir()), [])
+        self.retired.assert_not_called()
+
+    def test_failed_directory_sync_never_enters_and_later_claims_stay_blocked(self):
+        with patch.object(os, "fsync", side_effect=[None, OSError]), self.assertRaises(OSError), \
                 guard.claim(self.directory, BOOT, self.retired):
             self.fail("undurable marker")
         self.assertEqual(self.active.read_bytes(), RECORD)

@@ -132,12 +132,7 @@ def definitions(plan):
 
 
 class Jobs:
-    """One login decision. A failed or interrupted bootstrap never grants a retry.
-
-    The site pins the interpreter, release and accounts. reserve() must
-    consume durable boot authority under exclusion. check() must freshly
-    verify that authority, the release, and absence of competing starters.
-    """
+    """One login decision and two fresh, independently verified companion jobs."""
 
     def __init__(self, plan, inspector, image):
         self.plan = plan
@@ -177,8 +172,15 @@ class Jobs:
             job.verify()
         require(self.jobs["supervisor"].pid() == os.getpid())
         require(reserve() is None)
+        timeouts = 0
         while self.asid is None:
-            self.asid = session(self.plan)
+            try:
+                self.asid = session(self.plan)
+                timeouts = 0
+            except (TimeoutError, subprocess.TimeoutExpired):
+                if timeouts >= 3:
+                    raise
+                timeouts += 1
             if self.asid is None:
                 time.sleep(5)
         self._same()
@@ -193,7 +195,8 @@ class Jobs:
             _call("/bin/launchctl", "bootstrap", job.name.rsplit("/", 1)[0], str(job.path))
             end = time.monotonic() + 10
             while (pid := job.pid(starting=True)) is None:
-                require(time.monotonic() < end)
+                if time.monotonic() >= end:
+                    raise TimeoutError("companion did not start")
                 time.sleep(.1)
             self.starts[role] = self._observe(role, pid, initial=True)
             self.pids[role] = pid
@@ -205,3 +208,37 @@ class Jobs:
         for role in ("issuer", "holder"):
             pid = self.jobs[role].pid()
             require(pid == self.pids[role] and self._observe(role, pid) == self.starts[role])
+
+
+def release_companions(jobs, *, wait=0):
+    """Remove only our exited, one-shot jobs. Never unload the socket owner."""
+    end = time.monotonic() + wait
+
+    def exited(role):
+        job = jobs[role]
+        job.verify()
+        data = _print(job.name, 113)
+        if data is None:
+            return None
+        require(_field(data, "path") == str(job.path) and _field(data, "runs") == "1")
+        if re.search(r"^\s*pid = ", data, re.M):
+            return "running"
+        code = _field(data, "last exit code")
+        require(code in ("0", "43", "75"))
+        return code
+
+    while True:
+        status = {role: exited(role) for role in ("issuer", "holder")}
+        if "running" not in status.values():
+            break
+        require(time.monotonic() < end)
+        time.sleep(.25)
+    for role, code in status.items():
+        if code is not None:
+            require(exited(role) == code)
+            _call("/bin/launchctl", "bootout", jobs[role].name)
+            until = time.monotonic() + 5
+            while _print(jobs[role].name, 113) is not None:
+                require(time.monotonic() < until)
+                time.sleep(.1)
+    return status

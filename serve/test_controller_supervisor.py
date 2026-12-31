@@ -148,6 +148,26 @@ class Publication(unittest.TestCase):
         with self.assertRaises(Refused):
             self.attempt.endpoint.check(False, active=True)
 
+    def test_stop_and_restart_survive_failed_route_withdrawal(self):
+        login = replace(LOGIN, rehearsal=False)
+        for code in (b"W", b"R"):
+            events = []
+            def fail(_):
+                events.append("withdraw")
+                raise TimeoutError
+
+            self.site.route_uncertain = False
+            self.site.draining.side_effect = lambda pid: events.append(("drain", pid))
+            self.site.restarting.side_effect = lambda pid: events.append(("restart", pid))
+            endpoint = replace(self.endpoint, withdraw=fail, rehearsal=False)
+            attempt = _Attempt(self.site, login, login.grant("d" * 32), self.observer, endpoint, self.check)
+            attempt.worker, attempt.phase, attempt.publishing = 62, Phase.SERVING, True
+            with self.assertRaises(TimeoutError):
+                attempt.inspect(code, 62, 0, 0, 0, 0)
+            expected = [("restart", 62)] if code == b"R" else []
+            self.assertEqual(events, expected + [("drain", 62), "withdraw"])
+            self.assertTrue(self.site.route_uncertain)
+
     def test_local_health_does_not_publish_and_withdrawal_is_terminal(self):
         self.local()
         self.evaluate()

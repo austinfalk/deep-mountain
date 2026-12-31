@@ -9,8 +9,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = "feca904ec630d8b72ea8fed10a7d18bb4382c3adba95c269d01ce6aefcc8341e"
-MODULES = ("credential", "entry", "foreground", "guard", "health", "install", "launch", "link", "listener",
+APP = "b910545361222cbcc34e22a18b05a2954ae0de0d12c62c027e475e9ef1b3f883"
+MODULES = ("attempt", "credential", "entry", "foreground", "guard", "health", "install", "launch", "link", "listener",
            "login", "manage", "observe", "peer", "protocol", "recovery", "roles", "route", "session", "settings", "site", "stage",
            "startup", "stream", "supervisor", "transition", "transport", "upgrade", "volume", "worker")
 

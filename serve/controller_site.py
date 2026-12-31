@@ -25,6 +25,8 @@ import app_reservation
 import app_trial
 import app_worker
 import asset_copy
+import controller_attempt
+import controller_guard
 import controller_foreground
 import controller_link
 import controller_login
@@ -249,8 +251,11 @@ class Site:
         self.worker = None
         self.state = CONTROL / "state"
         self.nonce = boot()
-        self.exchange = CONTROL / "run" / self.nonce
+        self.exchange = controller_attempt.current(self.nonce)
         self.pair = self.exchange / "pair"
+        self.stage = "login"
+        self.route_uncertain = self.lost_worker = False
+        self.restart = threading.Event()
         slot = BASE / "releases" / config["tag"]
         self.private, self.app = slot / "private", slot / "DeepMountain.app"
         self.plan = config["receipt"]["plan"]
@@ -268,7 +273,14 @@ class Site:
             self._attested(wait(self.exchange / "attested", time.monotonic() + 60))
         if role == "issuer":
             require(Path.home() == Path(pwd.getpwuid(self.installation.login_uid).pw_dir))
-            signal.signal(signal.SIGUSR1, lambda *_: self.stop.set())
+            def requested(number, _):
+                if not self.stop.is_set():
+                    if number == signal.SIGUSR2:
+                        self.restart.set()
+                    self.stop.set()
+
+            signal.signal(signal.SIGUSR1, requested)
+            signal.signal(signal.SIGUSR2, requested)
             self.expected_key_metadata = config["key_metadata"]
 
     def jobs(self):
@@ -301,24 +313,9 @@ class Site:
                             app_reservation.GATE, CONTROL / "mode"])
         self.enabled()
 
-        # Socket demand may relaunch a failed or retired job despite KeepAlive
-        # being off. Only the first invocation can even attempt admission.
-        owner = controller_login._print(self.live.jobs["supervisor"].name)
-        runs = controller_login._field(owner, "runs")
-        require(re.fullmatch("[1-9][0-9]*", runs))
-        if runs != "1":
-            while True:
-                signal.pause()
-
         self.interrupted = controller_recovery.incident(self.nonce, self.seal, self.installation)
-        # Re-registration cannot bypass this boot's durable reservation.
-        self.exchange.mkdir(mode=0o700)
-        self.exchange.chmod(0o711)
-        self.pair.mkdir(mode=0o700)
-        os.chown(self.pair, self.installation.login_uid, self.uid)
-        self.pair.chmod(0o710)
-        put(self.exchange / "reserved", [os.getpid(), self.seal])
-        sync_directory(self.exchange.parent)
+        self.exchange = controller_attempt.reserve(self.nonce, self.seal, self.installation.login_uid, self.uid)
+        self.pair = self.exchange / "pair"
 
     def original_absent(self):
         for label in (service.LABEL, service.LABEL + "-health"):
@@ -419,6 +416,7 @@ class Site:
 
         def check():
             if not hasattr(self, "baseline"):
+                self.stage = "jobs"
                 self.baseline = gate(self.uid, free=True)
                 require(type(self.config["groups"]) is list)
                 groups(self.uid, self.config["groups"])
@@ -428,15 +426,19 @@ class Site:
                     require(controller_login._print(target, 113) is None)
                 self.metadata = AppMetadata(self.app, self.uid, self.seal, supervisor=True,
                                             upgraded="previous" in self.config)
+                self.stage = "route"
                 self.route = self.wait_route()
                 if self.interrupted is not None:
+                    self.stage = "recovery"
                     self.recover_previous(listener)
+                self.stage = "jobs"
             self.prelaunch()
             self.route.check(False)
 
         asid, pids = self.live.start(self.reserve, check)
         self._attested(dict(boot=self.nonce, asid=asid, pids=pids, seal=self.seal))
         put(self.exchange / "attested", self.facts)
+        self.stage = "verification"
 
     def current(self):
         require(os.getppid() == 1 and json.loads(read(self.exchange / "attested")) == self.facts)
@@ -573,7 +575,9 @@ class Site:
         loan, holder, issuer = (self.channels[key] for key in "lhi")
         end = time.monotonic() + 1400
         while True:
-            require(self.current() == login and time.monotonic() < end)
+            require(self.current() == login)
+            if time.monotonic() >= end:
+                raise TimeoutError("worker verification timed out")
             self.route.check(False)
             ready = select.select([loan, holder, issuer], [], [], 1)[0]
             if ready:
@@ -590,7 +594,9 @@ class Site:
         yield self.route
 
     def authorize(self, login):
-        require(login == self.current() and read(self.state / "active") == ("1 " + self.nonce + "\n").encode())
+        self.stage = "startup"
+        require(login == self.current() and read(self.state / "active") ==
+                controller_guard.payload(self.nonce, self.exchange.name))
         control = controller_link.Link(self.channels["h"], login.holder, self.spawn_lock)
         control.send(b"P", controller_link.deadline())
 
@@ -627,10 +633,28 @@ class Site:
         self._serving(grant, pid)
         put(self.exchange / "ready", [pid, grant.listener])
         self.worker = pid
+        self.stage = "serving"
+        self.ready_since = time.monotonic()
+
+    def observe_loss(self, pid):
+        # Observe before closing the control links. Their closure can itself stop a healthy worker.
+        if self.stage in ("startup", "serving") and self.worker in (None, pid):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                self.lost_worker = not engines()
+
+    def restarting(self, pid):
+        self.stage = "drain"
+        require(type(pid) is int and pid == self.worker)
+        put(self.exchange / "restart", pid)
+        self.restart.set()
 
     def draining(self, pid):
-        require(type(pid) is int and pid == self.worker and self.current() == self.login)
+        self.stage = "drain"
+        require(type(pid) is int and pid == self.worker)
         put(self.exchange / "draining", pid)
+        require(self.current() == self.login)
 
     def retired(self, grant, pid):
         require(self.worker == pid and self.current() == self.login and not engines())
@@ -727,12 +751,48 @@ class Site:
         put(self.exchange / "retired", pid)
 
 
+    def reconcile(self, listener):
+        """Finish a failed attempt while this supervisor still owns the listener."""
+        import controller_transport
+
+        def check():
+            self.enabled()
+            self.original_absent()
+            require(self.inspector.generation(listener) == self.generation)
+            require(self.live.jobs["supervisor"].pid() == os.getpid())
+            require(controller_attempt.current(self.nonce) == self.exchange)
+            require(json.loads(read(self.exchange / "reserved")) == [os.getpid(), self.seal])
+            require(self.live.asid is not None and controller_login.session(self.installation) == self.live.asid)
+            for role in ("holder", "issuer"):
+                require(controller_login._print(self.live.jobs[role].name, 113) is None)
+            owners = processes("/usr/sbin/lsof", "-b", "-w", "-nP", "-t",
+                               "-iTCP:" + str(service.PORT), "-sTCP:LISTEN")
+            require(os.getpid() in owners and owners <= {1, os.getpid()} and not engines())
+            if self.config["identity"] is not None:
+                require(controller_transport.discover() == self.config["identity"])
+            if hasattr(self, "metadata") and self.metadata.pinned is not None:
+                self.metadata.check_files()
+
+        statuses = controller_login.release_companions(self.live.jobs, wait=60)
+        check()
+        incident = controller_recovery.incident(self.nonce, self.seal, self.installation, same_boot=True)
+        if incident:
+            require(incident.login == self.login)
+            controller_recovery.recover(incident, self.nonce, self.seal, self.installation, check, same_boot=True)
+        require(not os.path.lexists(self.state / "active"))
+        current_gate = gate(self.uid, free=True)
+        if hasattr(self, "baseline"):
+            require(current_gate == self.baseline)
+        check()
+        return statuses
+
+
 def run(role, config):
+    if role == "supervisor":
+        return controller_attempt.run(config)
     with ExitStack() as stack:
         site = Site(role, config, stack)
-        if role == "supervisor":
-            site.confirm_exit(startup.supervisor(site))
-        elif role == "holder":
+        if role == "holder":
             startup.holder(site)
         else:
             require(role == "issuer")

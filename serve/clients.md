@@ -27,11 +27,11 @@ background tasks too. It receives the key and can pass it to child
 processes. Avoid commands that dump the environment, log headers or
 forward requests to another provider.
 
-For `start`, the wrapper gets a temporary key and port through a private
+For a foreground start, the wrapper gets a temporary key and port through a private
 Unix socket. Restart the client after restarting the server.
 
 For [automatic startup](controller.md), the wrapper checks the current
-boot, jobs and worker before reading the serving login's persistent key.
+boot, startup attempt, jobs and worker before reading the serving login's persistent key.
 The local endpoint stays on loopback port 8000. Keep that key private
 across restarts. Close clients and pause retries before draining.
 

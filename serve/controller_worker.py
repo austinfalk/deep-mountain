@@ -17,8 +17,12 @@ import app_bundle
 import app_lease
 import app_plan
 import app_worker
-from controller_protocol import Admission, require
+from controller_protocol import Admission, Refused, require
 import service
+
+
+class WorkerExited(Refused):
+    """The engine terminated unsuccessfully before its holder began shutdown."""
 
 
 def command(app, plan, port, listener, control, key, *, catalog_only=False):
@@ -150,6 +154,7 @@ def worker(channel, attempt, *, listener, inspector, gate, settings, app, plan, 
                 check()
                 yield child, check, withdrawn
             finally:
+                exited = child is not None and child.poll() is not None and not stopping.is_set()
                 stopping.set()
                 # Release a pending exchange, even if the issuer stopped responding.
                 with suppress(OSError):
@@ -168,6 +173,8 @@ def worker(channel, attempt, *, listener, inspector, gate, settings, app, plan, 
                         # It must finish before the holder can reuse this slot.
                         with callbacks:
                             reserved()
+                            if exited and result != 0:
+                                raise WorkerExited("worker exited before shutdown")
                             require(result == 0)
 
 

@@ -20,6 +20,7 @@ import app_bundle
 import app_lease
 import app_plan
 import app_worker
+import asset_copy
 import service
 
 
@@ -81,9 +82,17 @@ def model_settings(home, expected):
             and not folder.stat().st_mode & 0o022, "unsafe app settings directory")
     path = folder / "model-settings.json"
     raw = json.dumps(expected, sort_keys=True).encode()
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
-        out.write(raw)
-        out.flush()
+    # A power loss must not leave a partial file at the engine's settings path.
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=".settings-", delete=False) as out:
+        pending = Path(out.name)
+        try:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+            asset_copy._publish(pending, path)
+        except BaseException:
+            pending.unlink(missing_ok=True)
+            raise
         original = os.fstat(out.fileno())
 
     def check():

@@ -127,8 +127,12 @@ class _Attempt:
         # A publish call can take effect and then raise. Never infer
         # withdrawal from the return code of a stop command.
         if self.publishing:
-            require(self.endpoint.withdraw(self.endpoint.session) is None)
-            self.endpoint.check(self.login.rehearsal)
+            try:
+                require(self.endpoint.withdraw(self.endpoint.session) is None)
+                self.endpoint.check(self.login.rehearsal)
+            except BaseException:
+                self.site.route_uncertain = True
+                raise
             self.publishing = False
 
     def _check_route(self):
@@ -201,7 +205,12 @@ class _Attempt:
         authorized()
         self.publishing = True
         # Recheck after the adapter's conditional read, at the actual write.
-        posted = self.endpoint.publish(session, end, authorized)
+        try:
+            posted = self.endpoint.publish(session, end, authorized)
+            require(type(posted) is Publication)
+        except BaseException:
+            self.site.route_uncertain = True
+            raise
         if posted is Publication.DEFERRED:
             self.publishing = False
         elif posted is Publication.OFFLINE:
@@ -217,7 +226,7 @@ class _Attempt:
         require(self.worker is None or self.worker == pid)
         require(code == b"V" or not port)
         require(code == b"F" or not (fd or device or inode))
-        require(code in (b"V", b"F", b"A", b"W"))
+        require(code in (b"V", b"F", b"A", b"W", b"R"))
         if port:
             require(self.phase is Phase.PROBING and pid and 1024 < port <= 65535)
         if pid:
@@ -225,6 +234,14 @@ class _Attempt:
                 self.login.owner.pid, self.login.holder.pid, self.login.issuer.pid))
         else:
             require(code == b"V" and self.phase is Phase.STARTING)
+        if code in (b"W", b"R"):
+            require(self.phase in (Phase.LOCAL, Phase.SERVING, Phase.WITHDRAWN))
+            if not self.login.rehearsal:
+                # Once a verified issuer has asked to stop, a failed check or
+                # withdrawal must never turn that request into a crash retry.
+                if code == b"R":
+                    require(self.site.restarting(pid) is None)
+                require(self.site.draining(pid) is None)
         require(self.observer.review(self.grant, pid or None, port or None) is None)
         if pid:
             self.worker = pid
@@ -237,11 +254,8 @@ class _Attempt:
             # has completed its authenticated checks on the selected models.
             require(self.phase is Phase.PROBING and self.connected)
             self.phase = Phase.LOCAL
-        elif code == b"W":
-            require(self.phase in (Phase.LOCAL, Phase.SERVING, Phase.WITHDRAWN))
+        elif code in (b"W", b"R"):
             self.withdraw()
-            if not self.login.rehearsal:
-                require(self.site.draining(pid) is None)
             self.phase = Phase.DRAINING
         elif port:
             self.connected = True
@@ -283,7 +297,7 @@ class _Attempt:
             peer.send(frame, end)
             if self.phase in (Phase.LOCAL, Phase.SERVING, Phase.WITHDRAWN):
                 until = issued + app_lease.LIFETIME
-            elif code == b"W":
+            elif code in (b"W", b"R"):
                 until = time.monotonic() + startup  # wait for actual drain and retirement
         self.endpoint.check(self.login.rehearsal)
         self.check()
@@ -324,7 +338,8 @@ def serve(site, login, directory, endpoint, *, listener, inspector, loan, holder
             witnessed()
 
         empty()
-        with controller_guard.claim(directory, login.boot, empty) as sealed:
+        identity = None if login.rehearsal else site.exchange.name
+        with controller_guard.claim(directory, login.boot, empty, attempt=identity) as sealed:
             def check():
                 sealed()
                 witnessed()
@@ -347,6 +362,10 @@ def serve(site, login, directory, endpoint, *, listener, inspector, loan, holder
             attempt = _Attempt(site, login, grant, observer, endpoint, check)
             try:
                 pid, finished = attempt.run(operator, background, time.monotonic(), startup)
+            except Exception:
+                if not login.rehearsal and attempt.worker is not None:
+                    site.observe_loss(attempt.worker)
+                raise
             finally:
                 attempt.withdraw()
         # Both roles have retired and the guard is clear. Leave both
