@@ -27,6 +27,31 @@ class Upgrade(unittest.TestCase):
         previous = "a" * 64
         self.assertNotEqual(change.install.upgrade_id(previous, b"one"), change.install.upgrade_id(previous, b"two"))
 
+    def test_parked_owner_cannot_share_the_listener_or_have_started_jobs(self):
+        jobs = {role: change.launch._Job(role, Path("/fixture") / role, b"") for role in change.site.ROLES}
+        data = "path = /fixture/supervisor\nruns = 2\npid = 77\nlast exit code = 43"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(change.site, "CONTROL", Path(tmp)), \
+                patch.object(change.launch, "_print") as lookup, patch.object(change.site, "processes") as owners:
+            active = {"supervisor": data}
+            lookup.side_effect = lambda name, *a: active.get(name)
+            for owners.return_value in ({77}, {1, 77}):
+                change._parked(jobs, "boot")
+            for owners.return_value in (set(), {1}, {1, 77, 99}):
+                with self.assertRaises(Refused):
+                    change._parked(jobs, "boot")
+            owners.return_value = {77}
+            active["issuer"] = "running"
+            with self.assertRaises(Refused):
+                change._parked(jobs, "boot")
+            del active["issuer"]
+            active["supervisor"] = data.replace("runs = 2", "runs = 1")
+            with self.assertRaises(Refused):
+                change._parked(jobs, "boot")
+            active["supervisor"] = data
+            (Path(tmp) / "run" / "boot").mkdir(parents=True)
+            with self.assertRaises(RuntimeError):
+                change._parked(jobs, "boot")
+
     def test_listener_refuses_a_pending_connection(self):
         address = change.service.HOST + "." + str(change.service.PORT)
         listing = "Active connections\nProto process:pid\n" + f"tcp4 0 0 {address} *.* LISTEN" + " 0" * 14

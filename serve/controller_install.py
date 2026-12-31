@@ -60,7 +60,10 @@ def verified():
                 out.write(text.encode())
         sys.path.append(folder)
         import controller_install
-        if "upgrade" in request:
+        if "recover" in request:
+            import controller_upgrade
+            controller_upgrade.recover(login, request)
+        elif "upgrade" in request:
             import controller_upgrade
             controller_upgrade.apply(Path(folder), login, request)
         else:

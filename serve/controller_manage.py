@@ -105,13 +105,21 @@ def _state():
         ready = _present(exchange / "ready")
         draining = _present(exchange / "draining")
         retired = _present(exchange / "retired")
+        if _present(exchange / "recovered"):
+            previous, recovered = record("recovered")
+            require(not (ready or draining or retired or _present(exchange / "reserved"))
+                    and recovered == seal and re.fullmatch("[a-f0-9]{32}", previous) and previous != boot)
+            return waiting._replace(stage="pending restart")
         if not retired:
             job = launch._print(owner.name)
             require(launch._field(job, "path") == str(owner.path))
             runs = launch._field(job, "runs")
             if runs == "0" and not _present(exchange):
                 return waiting
-            require(runs == "1")
+            if runs != "1" or not re.search(r"^\s*pid = ", job, re.M):
+                require(re.fullmatch("[1-9][0-9]*", runs) and launch._field(job, "last exit code") == "43"
+                        and not _present(exchange))
+                return waiting._replace(stage="stopped")
             supervisor = int(launch._field(job, "pid"))
             require(supervisor > 1)
         if not _present(exchange / "reserved"):
@@ -176,7 +184,11 @@ def status():
     if not installed():
         print("Automatic startup is not installed.")
         return
-    print("Automatic startup is " + _state().stage + ".")
+    stage = _state().stage
+    if stage == "stopped":
+        raise ValueError("Automatic startup stopped before recording this boot. "
+                         "Run ./deep-mountain recover for an administrator check.")
+    print("Automatic startup is " + stage + ".")
 
 
 def wait_ready():

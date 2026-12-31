@@ -368,3 +368,86 @@ def apply(folder, login, request):
         except Exception:
             print("Selection completed but the offline check failed. Stop before restarting.", flush=True)
             raise
+
+
+def request_recovery():
+    """Only the serving login can request review of a stopped installation."""
+    import controller_manage
+
+    if not controller_manage.installed() or controller_manage._state().stage != "stopped":
+        raise ValueError("Recovery requires a stopped supervisor with no reservation for this boot.")
+    current, seal = _current()
+    require(installed_seal(current) == seal)
+    request = dict(recover=site.boot(), seal=seal)
+    print("Approve checks for an interrupted previous boot. Recovery leaves the service stopped.", flush=True)
+    install.authorize(install.encode(install.sources(service.ROOT)[0], request))
+    print("Recovery verified. Restart the Mac and sign in.")
+
+
+def _parked(jobs, boot):
+    """Socket demand may wake the supervisor, but must never give it another start."""
+    owner = jobs["supervisor"]
+    data = launch._print(owner.name)
+    require(launch._field(data, "path") == str(owner.path) and launch._field(data, "last exit code") == "43")
+    runs = int(launch._field(data, "runs"))
+    expected = {1}
+    if re.search(r"^\s*pid = ", data, re.M):
+        require(runs > 1)
+        expected = {owner.pid()}
+    require(runs >= 1)
+    for role in ("issuer", "holder"):
+        require(launch._print(jobs[role].name, 113) is None)
+    # The next boot discards queued requests. Never accept them, unload the
+    # socket owner, or require a client to connect to test the reservation.
+    owners = site.processes("/usr/sbin/lsof", "-b", "-w", "-nP", "-t", "-iTCP:" + str(service.PORT),
+                            "-sTCP:LISTEN")
+    require(expected <= owners <= expected | {1})
+    try:
+        (site.CONTROL / "run" / boot).lstat()
+    except FileNotFoundError:
+        return
+    raise RuntimeError("boot already reserved")
+
+
+def recover(login, request):
+    """Review one older ready boot under exclusion. Do not grant a start on this boot."""
+    import controller_recovery
+
+    require(sys.platform == "darwin" and not any((os.getuid(), os.geteuid(), os.getgid(), os.getegid())))
+    _directory(site.CONTROL, 0, 0o755)
+    _directory(STATE, 0, 0o700)
+    _directory(site.CONTROL / "run", 0, 0o711)
+    config, seal = _current()
+    boot = site.boot()
+    require(request == dict(recover=boot, seal=seal) and login == (config["login_uid"], config["login_gid"]))
+    uid = config["service_uid"]
+    account = site.account(uid)
+    definitions = controller_launch.supervised(account, login[0], config["tag"], rehearsal=False)
+    plan = site.startup.Installation(account, *login, config["tag"], config["enrollment"],
+                                     config["release"], False, definitions)
+    jobs = launch.definitions(plan)
+    previous = controller_recovery.incident(boot, seal, plan)
+    require(previous is not None)
+
+    def check():
+        require(_current() == (config, seal))
+        require(site.read(site.CONTROL / "mode") == ("1 hold " + plan.enrollment + "\n").encode())
+        for job in jobs.values():
+            job.verify()
+        require(launch.session(plan) is not None)
+        _parked(jobs, boot)
+        if config["identity"] is not None:
+            require(controller_transport.discover() == config["identity"])
+
+    folder = site.CONTROL / "run" / boot
+
+    def reserve():
+        # Consume this boot before unlink, even if recording success later fails.
+        folder.mkdir(mode=0o700)
+        folder.chmod(0o711)
+        site.sync_directory(folder.parent)
+
+    controller_recovery.recover(previous, boot, seal, plan, check, reserve=reserve)
+    require(controller_recovery.incident(boot, seal, plan) is None)
+    site.put(folder / "recovered", [previous.boot, seal])
+    site.sync_directory(folder.parent)
