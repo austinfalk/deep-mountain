@@ -161,17 +161,22 @@ def existing(folder, requested, identity):
     return inspect_existing(folder, requested, identity)[0]["plan"]
 
 
-def upgrade_assets(root, work, config):
-    """Use the login's last signed packs, or the existing packs on a migrated installation."""
-    record = config["receipt"]
+def signed_slot(root, config):
     slot = "current"
     if "previous" in config:
         if not re.fullmatch("[0-9a-f]{64}", config["prepared"]):
             raise ValueError("invalid prepared app reference")
         slot = "upgrade-" + config["prepared"]
-    if not os.path.lexists(root / slot):
+    return private(root / slot) if os.path.lexists(root / slot) else None
+
+
+def upgrade_assets(root, work, config):
+    """Use the login's last signed packs, or the existing packs on a migrated installation."""
+    record = config["receipt"]
+    slot = signed_slot(root, config)
+    if slot is None or not os.path.lexists(slot / APP):
         return Path.home(), app_assets.reuse_packs(Path.home(), record)
-    source = app_plan.assets(private(root / slot) / APP)
+    source = app_plan.assets(slot / APP)
     files, links = record["sha256"], record["links"]
     app_assets._tree(source, files, links)
     # Reuse the ordinary recipe checks on physical files. No downloads or model conversion.
@@ -188,6 +193,28 @@ def upgrade_assets(root, work, config):
 def prepare_upgrade(root, folder, config):
     models = list(config["receipt"]["plan"]["models"])
     identity, team = config["signer"]
+    source = signed_slot(root, config)
+    old = config["receipt"]
+    inputs = {"recipe_engine": app_build.BASE_SHA256, "additional_patch": app_build.PATCH}
+    # A controller-only upgrade can verify the same signed bytes without
+    # unlocking the signing key. Leave the old source and its bindings intact.
+    if (source and old["inputs"] == inputs and old["plan"] == app_plan.plan(models)
+            and os.path.lexists(source / APP) and os.path.lexists(source / "build.json")):
+        print("Verifying the existing signed app and preparing the new controller…", flush=True)
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            output = private(Path(tmp) / "signed", create=True)
+            private(source / APP)
+            shutil.copytree(source / APP, output / APP, symlinks=True, copy_function=app_assets._clonefile)
+            app_assets._clonefile(source / "build.json", output / "build.json")
+            asset_copy._check_mode(output / "build.json", stat.S_IFREG | 0o600)
+            checked = app_plan.inspect(output / APP, identity, team, old["sha256"], old["links"], models)
+            if checked != old or list(checked["plan"]["models"]) != models:
+                raise ValueError("signed app differs from the installed inspection")
+            for name, data in (("receipt", checked), ("signer", config["signer"])):
+                (output / (name + ".json")).write_text(json.dumps(data))
+            binding = bindings(output, models, create=True)
+            asset_copy._publish(output, folder)
+            return checked, [identity, team], binding
     if signing_identity(identity) != (identity, team):
         raise ValueError("the installed signing identity is unavailable")
     default = models[0]
@@ -218,8 +245,8 @@ def upgrade(root, action):
     if action == "rollback":
         return change.request_rollback()
     state = manage._state()
-    if state.stage != "retired" or manage.site.engines():
-        raise ValueError("upgrade requires a clean retirement for this boot")
+    if state.stage not in ("retired", "legacy failure", "failed") or manage.site.engines():
+        raise ValueError("Check ./deep-mountain status and stop the server before upgrading.")
     config = state.config
     seal = change.installed_seal(config)
     models = list(config["receipt"]["plan"]["models"])
@@ -227,7 +254,7 @@ def upgrade(root, action):
     change.same_selection(config["receipt"], plan)
     prepared = install.upgrade_id(seal, (ROOT / "docs/controller.json").read_bytes())
     folder = root / ("upgrade-" + prepared)
-    if action == "prepare" and not os.path.lexists(folder):
+    if action != "activate" and not os.path.lexists(folder):
         inspection = prepare_upgrade(root, folder, config)
     elif not os.path.lexists(folder):
         raise ValueError("prepare the upgrade first")
@@ -240,7 +267,7 @@ def upgrade(root, action):
         print("Signed upgrade prepared. The installed service is unchanged.")
         return
     install.authorize(data)
-    print("Offline checks passed. Restart normally when ready.")
+    manage.wait_ready(after=state.exchange)
 
 
 def setup(root, catalog, requested, identity):
@@ -348,7 +375,7 @@ def main():
     for name, help_text in (("plan", "show the fresh selection offline"),
                             ("build", "prepare and verify a signed local app"),
                             ("install", "install automatic startup on a fresh Mac"),
-                            ("start", "build if needed and serve until Ctrl-C")):
+                            ("start", "start the installed server, or serve in the foreground if unenrolled")):
         cmd = commands.add_parser(name, help=help_text)
         group = cmd.add_mutually_exclusive_group()
         group.add_argument("--model", choices=sorted(set(catalog["models"]) - {catalog["app_default"]}),
@@ -360,11 +387,12 @@ def main():
             cmd.add_argument("--tailscale", action="store_true", help="use a dedicated Tailscale Serve node for HTTPS")
     commands.add_parser("status", help="check the installed after-login service")
     commands.add_parser("recover", help="verify an interrupted previous boot before restarting")
-    commands.add_parser("drain", help="retire the installed worker before a planned restart")
-    change = commands.add_parser("upgrade", allow_abbrev=False, help="upgrade a retired signed installation")
-    mode = change.add_mutually_exclusive_group(required=True)
+    commands.add_parser("stop", aliases=["drain"], help="drain requests and stop the installed worker")
+    commands.add_parser("restart", help="drain and restart the installed server")
+    change = commands.add_parser("upgrade", allow_abbrev=False, help="prepare, activate and start a stopped installation")
+    mode = change.add_mutually_exclusive_group()
     for action, description in (("prepare", "build or verify a separate signed app"),
-                                ("activate", "select the prepared release for the next boot"),
+                                ("activate", "activate and start the prepared release"),
                                 ("rollback", "restore the last protected release")):
         mode.add_argument("--" + action, dest="operation", action="store_const", const=action, help=description)
     ask = commands.add_parser("ask", help="ask the running server one question")
@@ -379,9 +407,19 @@ def main():
         if args.action == "client" and not args.command:
             cli.error("client requires a command")
         return client(path, args)
-    if args.action in ("status", "drain"):
+    if args.action in ("status", "start", "stop", "drain", "restart"):
         import controller_manage
-        return controller_manage.status() if args.action == "status" else controller_manage.drain()
+        if args.action == "status":
+            return controller_manage.status()
+        if controller_manage.installed():
+            if args.action in ("drain", "stop"):
+                return controller_manage.drain()
+            if args.action == "start" and (args.model or args.all or args.identity is not None):
+                cli.error("the installed server uses its enrolled model selection and signing identity")
+            check_inputs()
+            return controller_manage.start(restart=args.action == "restart")
+        if args.action != "start":
+            raise ValueError("Automatic startup is not installed. Use Ctrl-C to stop a foreground server.")
     # A terminal closing during preparation must unwind the same locks as Ctrl-C.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGHUP, signal.default_int_handler)

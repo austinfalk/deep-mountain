@@ -65,7 +65,12 @@ variants without downloading Inkling.
 
 ## Start and verify
 
-Run `./deep-mountain start`. Wait for `Ready` before connecting a client.
+If you installed [automatic startup](controller.md#manage-the-service),
+`./deep-mountain start` manages the installed service. It uses the enrolled
+models and asks for administrator approval when resuming a stopped worker.
+
+For a foreground session on an unenrolled Mac, run `./deep-mountain start`.
+Wait for `Ready` before connecting a client.
 The controller checks the worker, sandbox, authentication, model IDs,
 loaded default and context. It does not generate an answer at startup.
 In another terminal, run `./deep-mountain ask "What is 3 + 3? Reply with one digit."`

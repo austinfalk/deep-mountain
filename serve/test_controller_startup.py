@@ -89,8 +89,11 @@ class Jobs(unittest.TestCase):
 
         def pause(_):
             self.assertEqual(issued, [])
-            logged_in.side_effect = None
-            logged_in.return_value = LOGIN.audit_session
+            if logged_in.call_count == 1:
+                logged_in.side_effect = [None]
+            else:
+                logged_in.side_effect = None
+                logged_in.return_value = LOGIN.audit_session
 
         with self.role("supervisor"), patch.object(controller_login.sys, "platform", "darwin"), \
                 patch.object(controller_login, "os", startup.os), patch.object(controller_login._Job, "verify"), \
@@ -102,6 +105,7 @@ class Jobs(unittest.TestCase):
             registered = LOGIN.audit_session
             jobs = controller_login.Jobs(plan, inspector, "/interpreter")
             reserve = Mock(return_value=None)
+            logged_in.side_effect = [TimeoutError]
             session, pids = jobs.start(reserve, lambda: None)
             self.assertEqual((session, pids["holder"]), (LOGIN.audit_session, LOGIN.holder.pid))
             self.assertEqual(issued, ["issuer", "holder"])
@@ -189,13 +193,13 @@ class Jobs(unittest.TestCase):
         self.site.wait_login.side_effect = Refused
         with self.role("supervisor"), patch.object(controller_launch, "activate_system", return_value=nullcontext()):
             with self.assertRaises(Refused):
-                startup.supervisor(self.site)
+                startup.supervisor(self.site, None)
             self.site.rendezvous.assert_not_called()
             self.site.wait_login.side_effect = None
             self.site.wait_login.return_value = None
             self.site.jobs.return_value = self.site.jobs.return_value[:-1]
             with self.assertRaises(ValueError):
-                startup.supervisor(self.site)
+                startup.supervisor(self.site, None)
         self.site.owner_channels.assert_not_called()
 
     @contextmanager
@@ -225,32 +229,11 @@ class Jobs(unittest.TestCase):
 
             with patch.object(site, "CONTROL", control), patch.object(Path, "lstat", owned), \
                     patch.object(site.asset_copy, "_no_acl"), patch.object(os, "chown"), \
-                    patch.object(controller_login, "_print", return_value="runs = 1") as job:
+                    patch.object(controller_login, "_print", return_value="runs = 1") as job, \
+                    patch.object(site.controller_attempt, "reserve", return_value=owner.exchange):
+                owner.exchange.mkdir()
+                site.put(owner.exchange / "reserved", [os.getpid(), owner.seal])
                 yield owner, owner.state / "active", job
-
-    def test_socket_demand_parks_on_a_guard_or_consumed_boot_without_rearming(self):
-        with self.boot_site() as (owner, guard, job), patch.object(site.signal, "pause", create=True) as pause:
-            job.return_value = "runs = 2"
-            guard.write_bytes(b"unfinished")
-            pause.side_effect = [None, InterruptedError]
-            with self.assertRaises(InterruptedError):
-                owner.reserve()
-            self.assertEqual(guard.read_bytes(), b"unfinished")
-            self.assertFalse(owner.exchange.exists())
-            job.return_value = "runs = 1"
-            with self.assertRaises(Refused):
-                owner.reserve()
-            guard.unlink()
-            owner.reserve()
-            with self.assertRaises(FileExistsError):
-                owner.reserve()
-            job.return_value = "runs = 317"
-            record = owner.exchange / "reserved"
-            stamp = record.stat()
-            pause.side_effect = [None, InterruptedError]
-            with self.assertRaises(InterruptedError):
-                owner.reserve()
-            self.assertEqual(record.stat(), stamp)
 
     def test_previous_ready_worker_can_recover_only_before_user_jobs(self):
         for failure in (None, "marker", "route", "issuer", "session", "reservation", "gate"):

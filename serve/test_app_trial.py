@@ -119,7 +119,8 @@ class Admission(Fixture):
         self.review = self.use(patch.object(app_plan, "receipt", return_value=self.record))
         self.execute = trial.run
         self.run_trial = self.use(patch.object(trial, "run"))
-        self.use(patch.object(sys, "platform", "darwin"))
+        # Simulate CLI admission only. Atomic publication needs the host's libc.
+        self.use(patch.object(trial, "sys", Mock(wraps=sys, platform="darwin")))
         self.use(patch.object(os, "geteuid", return_value=501))
         self.use(patch.object(os, "umask"))
 
@@ -185,7 +186,7 @@ class Admission(Fixture):
                      ("--catalog",), ("--smoke",)):
             with self.subTest(args=args), self.assertRaises(SystemExit):
                 self.invoke(*args)
-        for stop in (patch.object(os, "geteuid", return_value=0), patch.object(sys, "platform", "linux")):
+        for stop in (patch.object(os, "geteuid", return_value=0), patch.object(trial.sys, "platform", "linux")):
             with stop, self.assertRaises(SystemExit):
                 self.invoke("--inspect")
         self.review.assert_not_called()
@@ -237,6 +238,14 @@ class Isolation(Fixture):
             raise RuntimeError("interrupted")
         self.assertFalse(self.settings.exists())
         self.assertEqual(self.normal.read_text(), "unchanged")
+
+    def test_interrupted_write_does_not_publish_partial_settings(self):
+        with patch.object(os, "fsync", side_effect=OSError), self.assertRaises(OSError), \
+                trial.model_settings(self.data, {"demo": {}}):
+            self.fail("offered uncommitted settings")
+        self.assertEqual(list(self.settings.parent.iterdir()), [])
+        with trial.model_settings(self.data, {}) as check:
+            check()
 
     def test_preserves_preexisting_and_replaced_settings(self):
         self.settings.parent.mkdir(mode=0o700)

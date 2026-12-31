@@ -161,7 +161,8 @@ def _verify(grant, plan, check, token, timeout):
             _require(response == _WARMING)
             consecutive = 0
         if consecutive < 2:
-            _require(_remaining(end) > 0.5)
+            if end - time.monotonic() <= 0.5:
+                raise Warming
             time.sleep(0.5)
 
     headers = ("Authorization: Bearer ", "X-Api-Key: ")
@@ -189,7 +190,9 @@ def verify(grant, plan, check, token, *, timeout=READY_TIMEOUT):
     """
     try:
         return _verify(grant, plan, check, token, timeout)
+    except Warming:
+        failure = Warming("anonymous health did not become ready in time")
     except Exception:
-        # Never propagate an exception containing an address, response or credential.
-        pass
-    raise Refused("local service readiness unconfirmed")
+        failure = Refused("local service readiness unconfirmed")
+    # Never attach an exception containing an address, response or credential.
+    raise failure

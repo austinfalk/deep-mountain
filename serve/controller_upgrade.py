@@ -1,4 +1,5 @@
-"""Select a signed replacement after retirement. The current boot never gets a second grant."""
+"""Select a signed release or request a fresh attempt under administrative exclusion."""
+from contextlib import contextmanager, ExitStack
 import ctypes
 import fcntl
 import json
@@ -7,14 +8,18 @@ from pathlib import Path
 import plistlib
 import pwd
 import re
+import secrets
 import stat
 import subprocess
 import sys
+import time
+from typing import NamedTuple
 
 import app_background
 import app_protected
 import app_reservation
 import asset_copy
+import controller_attempt
 import controller_install as install
 import controller_launch
 import controller_link
@@ -56,13 +61,27 @@ def same_selection(receipt, plan):
     require({**old, "build": plan["build"]} == plan and list(old["models"]) == list(plan["models"]))
 
 
+def request_start():
+    """Bind administrator approval to one stopped attempt on this boot."""
+    config, seal = _current()
+    require(installed_seal(config) == seal)
+    if "controller_attempt.py" not in config["files"]:
+        raise ValueError("Upgrade the installed controller before starting again on this boot.")
+    boot = site.boot()
+    request = dict(start=boot, seal=seal, attempt=controller_attempt.current(boot).name)
+    print("Approve a fresh start of the installed service in this terminal.", flush=True)
+    install.authorize(install.encode(install.sources(service.ROOT)[0], request))
+
+
 def request_rollback():
     # The first exchange can already have happened without a completed status record.
     config, target = _current()
     require(installed_seal(config) == target and re.fullmatch("[0-9a-f]{64}", config.get("previous", "")))
-    request = dict(upgrade="rollback", previous=config["previous"], target=target)
+    boot = site.boot()
+    request = dict(upgrade="rollback", previous=config["previous"], target=target,
+                   boot=boot, attempt=controller_attempt.current(boot).name)
     install.authorize(install.encode(install.sources(service.ROOT)[0], request))
-    print("Offline checks passed. The service remains retired.")
+    print("Previous release selected. The service remains offline.")
 
 
 def _directory(path, group, mode, owner=0):
@@ -105,7 +124,8 @@ def _release(path, group, seal, *, initialized, hash_app):
         asset_copy._no_acl([path / "events"])
         app = path / APP
         metadata = site.AppMetadata(app, group, seal, supervisor=True, upgraded="previous" in config)
-        require((metadata.pinned is not None) == initialized)
+        if initialized is not None:
+            require((metadata.pinned is not None) == initialized)
         files, links = app_protected.installed_inventory(config["receipt"])
         app_protected._physical(app, files, links, group, root_macl_sha256=metadata.before[-1])
         if hash_app:
@@ -113,27 +133,108 @@ def _release(path, group, seal, *, initialized, hash_app):
     return config
 
 
-def _retirement(plan, boot):
-    directory = site.CONTROL / "run" / boot
-    for path in (directory.parent, directory):
+class _Outcome(NamedTuple):
+    directory: Path
+    seal: str
+    kind: str
+    ready: bool
+
+
+def _outcome(plan, boot):
+    """Legacy failure is admissible only after attestation and before the first worker."""
+    directory = controller_attempt.current(boot)
+    root = site.CONTROL / "run" / boot
+    for path in (root.parent, root):
         _directory(path, 0, 0o711)
+    legacy = directory == root
 
     def record(name):
         asset_copy._no_acl([directory / name])
         return json.loads(_read(directory / name))
 
+    def present(name):
+        return os.path.lexists(directory / name)
+
     pid, seal = record("reserved")
+    require(type(pid) is int and 1 < pid < 2**31 and re.fullmatch("[a-f0-9]{64}", seal))
+    require(not present("blocked"))
+    for name in ("ready", "draining", "retired", "failed", "blocked"):
+        require(not present(name + ".writing"))
+    ready = present("ready")
+    if present("failed"):
+        stage_name, = record("failed")
+        require(not legacy and stage_name in controller_attempt.STAGES)
+        kind = "failed"
+    elif present("retry"):
+        require(not legacy)
+        controller_attempt.retry_record(record("retry"))
+        kind = "failed"
+    elif legacy and not ready:
+        kind = "legacy failure"
+    else:
+        require(ready)
+        kind = "retired"
+    if kind != "retired":
+        require(not present("draining") and not present("retired"))
+    result = _Outcome(directory, seal, kind, ready)
+    audit = launch.session(plan)
+    require(audit is not None)
+    early = kind == "failed" and not ready and not present("identities")
+    if early and not present("attested"):
+        return result
     facts = record("attested")
+    pids = facts["pids"]
+    require(facts["seal"] == seal and facts["boot"] == boot and facts["asid"] == audit
+            and set(pids) == set(site.ROLES) and pids["supervisor"] == pid
+            and all(type(n) is int and 1 < n < 2**31 for n in pids.values()) and len(set(pids.values())) == 3)
+    if early:
+        return result
     *peers, generation = record("identities")
-    login = controller_link.Login(boot, plan.enrollment, plan.release, facts["asid"],
+    login = controller_link.Login(boot, plan.enrollment, plan.release, audit,
                                   *(controller_peer.Peer(*p) for p in peers), generation, False)
-    plan.verify(login, plan.definitions, boot=boot, audit_session=launch.session(plan))
-    require(facts["seal"] == seal and facts["boot"] == boot and pid == login.owner.pid
-            and facts["pids"] == dict(supervisor=pid, issuer=login.issuer.pid, holder=login.holder.pid))
-    worker, listener = record("ready")
-    require(type(worker) is int and 1 < worker < 2**31 and worker not in facts["pids"].values()
-            and listener == generation and record("draining") == record("retired") == worker)
-    return seal
+    plan.verify(login, plan.definitions, boot=boot, audit_session=audit)
+    require(pids == dict(supervisor=login.owner.pid, issuer=login.issuer.pid, holder=login.holder.pid))
+    if ready:
+        worker, listener = record("ready")
+        require(type(worker) is int and 1 < worker < 2**31 and worker not in pids.values()
+                and type(listener) is int and listener == generation)
+        if kind == "retired":
+            require(record("draining") == record("retired") == worker)
+    return result
+
+
+def _inactive(plan, result, *, resume=None):
+    legacy = result.directory.parent == site.CONTROL / "run"
+    # A previously approved start may have removed the exited companions
+    # before publishing the new attempt. Never infer this from missing jobs.
+    pending = result.directory / "requested"
+    handoff = resume is not None and os.path.lexists(pending)
+    if handoff:
+        boot = result.directory.name if legacy else result.directory.parent.name
+        asset_copy._no_acl([pending])
+        require(json.loads(_read(pending)) == [boot, resume])
+        if result.seal != resume:
+            _proof(boot, result, resume)
+        else:
+            require(not legacy)
+    for role, job in launch.definitions(plan).items():
+        job.verify()
+        data = launch._print(job.name, 113)
+        if data is None:
+            require(role != "supervisor" and (handoff or result.kind == "failed"))
+            continue
+        require(launch._field(data, "path") == str(job.path) and not re.search(r"^\s*pid = ", data, re.M))
+        runs = launch._field(data, "runs")
+        if role == "supervisor" and (not legacy or handoff):
+            # A crash after durable retirement or retry may have a terminating signal
+            # instead of an exit code. The verified outcome and idle listener are required.
+            require(re.fullmatch("[1-9][0-9]*", runs))
+            continue
+        code = launch._field(data, "last exit code")
+        if result.kind == "failed":
+            require(runs == "1" and code in ("0", "43", "75"))
+        else:
+            require(runs == "1" and code == ("43" if result.kind == "legacy failure" else "0"))
 
 
 def _listener():
@@ -155,7 +256,7 @@ def _listener():
     require(len(pending) == 2 and re.fullmatch(r"0/0/[1-9][0-9]*", pending[0]))
 
 
-def _offline(config, plan, boot, gate):
+def _offline(config, plan, boot, gate, *, resume=None):
     require(site.boot() == boot and not os.path.lexists(STATE / "active") and not site.engines())
     uid = config["service_uid"]
     require(os.path.samestat(os.fstat(gate), app_reservation.GATE.lstat()))
@@ -174,11 +275,8 @@ def _offline(config, plan, boot, gate):
     require(st.st_mode == stat.S_IFREG | 0o600 and st.st_dev == site.CONTROL.stat().st_dev
             and [controller_volume.volume_uuid(site.CONTROL, site.CONTROL.stat()), st.st_ino,
                  st.st_mtime_ns, st.st_size, 0o600] == config["key_metadata"])
-    for job in launch.definitions(plan).values():
-        job.verify()
-        data = launch._print(job.name)
-        require(launch._field(data, "path") == str(job.path) and launch._field(data, "runs") == "1"
-                and not re.search(r"^\s*pid = ", data, re.M) and launch._field(data, "last exit code") == "0")
+    result = _outcome(plan, boot)
+    _inactive(plan, result, resume=resume)
     for name in (f"gui/{plan.login_uid}/{service.LABEL}", f"gui/{plan.login_uid}/{service.HEALTH_LABEL}",
                  "system/" + service.LABEL, f"user/{uid}/{service.LABEL}-trial",
                  f"user/{uid}/{service.LABEL}-controller", f"user/{uid}/{service.LABEL}-controller-rehearsal"):
@@ -186,7 +284,7 @@ def _offline(config, plan, boot, gate):
     if config["identity"] is not None:
         require(controller_transport.discover() == config["identity"])
     _listener()
-    return _retirement(plan, boot)
+    return result
 
 
 def _swap(live, saved):
@@ -225,15 +323,18 @@ def _switch(pairs, previous, target, *, rollback):
         require(_position(pairs, previous, target) == (index if rollback else index + 1))
 
 
-def _proof(folder, boot, retired, chosen):
-    path = site.CONTROL / ("upgrade-" + boot + "-" + chosen)
-    value = json.dumps([retired, chosen], separators=(",", ":")).encode()
-    if not os.path.lexists(path):
+def _proof(boot, outcome, chosen, folder=None):
+    if outcome.directory.name == boot:
+        path = site.CONTROL / ("upgrade-" + boot + "-" + chosen)
+    else:
+        path = outcome.directory / ("upgrade-" + chosen)
+    value = json.dumps([outcome.seal, chosen], separators=(",", ":")).encode()
+    if folder is not None and not os.path.lexists(path):
         stage.put(folder / "proof", value, 0, 0, 0o444)
         asset_copy._publish(folder / "proof", path)
+        site.sync_directory(path.parent)
     require(_read(path) == value)
     asset_copy._no_acl([path])
-    site.sync_directory(site.CONTROL)
 
 
 def _stage(folder, home, config, payload):
@@ -267,14 +368,17 @@ def _matching(old, new, previous):
             {k: v for k, v in new.items() if k not in changed})
 
 
-def _check_pair(pairs, uid, previous, target, retired, rollback):
+def _check_pair(pairs, uid, previous, target, outcome, *, staged):
     count = _position(pairs, previous, target)
     for index, group in enumerate((0, uid)):
         live, saved = pairs[index]
         before, after = (saved, live) if index < count else (live, saved)
         old = _release(before, group, previous, initialized=True, hash_app=True)
         # The protected copy just hashed every cloned file on activation.
-        new = _release(after, group, target, initialized=(retired == target), hash_app=rollback)
+        # A first start can fail on either side of the sandbox identity check.
+        # AppMetadata still requires both matching pins or neither.
+        initialized = False if staged else (True if outcome.ready and outcome.seal == target else None)
+        new = _release(after, group, target, initialized=initialized, hash_app=not staged)
         if not group:
             _matching(old, new, previous)
     return old, new
@@ -294,44 +398,108 @@ assert not os.path.lexists(site.CONTAINER / 'Data/.mlx-serve/model-settings.json
                    timeout=20, stdin=subprocess.DEVNULL, capture_output=True, check=True)
 
 
+@contextmanager
+def _exclusive(login, *, resume=False):
+    require(sys.platform == "darwin" and not any((os.getuid(), os.geteuid(), os.getgid(), os.getegid())))
+    print("Checking the installed jobs and waiting for the supervisor to exit…", flush=True)
+    _directory(site.CONTROL, 0, 0o755)
+    _directory(STATE, 0, 0o700)
+    _directory(site.CONTROL / "releases", 0, 0o755)
+    with ExitStack() as stack:
+        end = time.monotonic() + 5
+        while True:
+            try:
+                stack.enter_context(controller_attempt.administrative_lock())
+                break
+            except BlockingIOError:
+                require(time.monotonic() < end)
+                time.sleep(.1)
+        boot = site.boot()
+        current, seal = _current()
+        uid, tag = current["service_uid"], current["tag"]
+        user = pwd.getpwuid(login[0])
+        require(login == (current["login_uid"], current["login_gid"]) and user.pw_gid == login[1] > 0)
+        _directory(site.BASE, uid, 0o750)
+        _directory(site.BASE / "releases", uid, 0o750)
+        account = site.account(uid)
+        jobs = controller_launch.supervised(account, login[0], tag, rehearsal=False)
+        plan = site.startup.Installation(account, *login, tag, current["enrollment"], current["release"], False, jobs)
+        require(current["image"] == install.tools())
+        asset_copy._no_acl([app_reservation.GATE, STATE / "enabled", site.CONTROL / "mode"])
+        owner = launch.definitions(plan)["supervisor"]
+        owner.verify()
+        while True:
+            data = launch._print(owner.name)
+            require(launch._field(data, "path") == str(owner.path))
+            if not re.search(r"^\s*pid = ", data, re.M):
+                break
+            require(time.monotonic() < end)
+            time.sleep(.1)
+        fd = os.open(app_reservation.GATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as lock:
+            gate = lock.fileno()
+            info = os.fstat(gate)
+            require((info.st_uid, info.st_gid, info.st_mode, info.st_nlink) == (0, uid, stat.S_IFREG | 0o640, 1))
+            fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            require(_current() == (current, seal))
+            print("Checking the stopped attempt, login, worker lock and reserved listener…", flush=True)
+            outcome = _offline(current, plan, boot, gate, resume=seal if resume else None)
+            yield current, seal, plan, boot, gate, outcome
+
+
+def _kickstart(plan):
+    owner = launch.definitions(plan)["supervisor"]
+    owner.verify()
+    print("Starting the selected controller on the reserved listener…", flush=True)
+    try:
+        launch._call("/bin/launchctl", "kickstart", owner.name)
+    except Exception:
+        print("Start requested. Check status and retry ./deep-mountain start if still stopped.", flush=True)
+        raise
+
+
+def start(login, request):
+    with _exclusive(login, resume=True) as (current, seal, plan, boot, gate, outcome):
+        require(request == dict(start=boot, seal=seal, attempt=outcome.directory.name)
+                and "controller_attempt.py" in current["files"])
+        require(_read(STATE / "enabled", mode=0o600) == (seal + "\n").encode())
+        if outcome.seal != seal:
+            _proof(boot, outcome, seal)
+        else:
+            require(outcome.kind != "legacy failure")
+        for root, group in ((site.CONTROL, 0), (site.BASE, current["service_uid"])):
+            slot = root / "releases" / plan.tag
+            initialized = True if outcome.seal == seal and outcome.ready else None
+            require(_release(slot, group, seal, initialized=initialized, hash_app=False) == current)
+        require(_offline(current, plan, boot, gate, resume=seal) == outcome)
+        controller_attempt.request(boot, seal)
+    _kickstart(plan)
+
+
 def apply(folder, login, request):
     require(sys.platform == "darwin" and not any((os.getuid(), os.geteuid(), os.getgid(), os.getegid()))
             and folder.parent == site.BASE.parent and folder.resolve(strict=True) == folder)
     require(request["upgrade"] in ("activate", "rollback"))
     rollback = request["upgrade"] == "rollback"
     fields = {"target"} if rollback else {"receipt", "signer", "controller", "prepared"}
-    require(set(request) == {"upgrade", "previous", *fields} and re.fullmatch("[a-f0-9]{64}", request["previous"]))
-    previous, boot = request["previous"], site.boot()
-    _directory(site.CONTROL, 0, 0o755)
-    _directory(STATE, 0, 0o700)
-    _directory(site.CONTROL / "releases", 0, 0o755)
-    current, seal = _current()
-    uid, tag = current["service_uid"], current["tag"]
-    user = pwd.getpwuid(login[0])
-    require(login == (current["login_uid"], current["login_gid"]) and user.pw_gid == login[1] > 0)
-    _directory(site.BASE, uid, 0o750)
-    _directory(site.BASE / "releases", uid, 0o750)
-    common, holder = (root / "releases" / tag for root in (site.CONTROL, site.BASE))
-    account = site.account(uid)
-    jobs = controller_launch.supervised(account, login[0], tag, rehearsal=False)
-    plan = site.startup.Installation(account, *login, tag, current["enrollment"], current["release"], False, jobs)
-    require(current["image"] == install.tools())
-    asset_copy._no_acl([app_reservation.GATE, STATE / "enabled", site.CONTROL / "mode"])
-    with os.fdopen(os.open(app_reservation.GATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as lock:
-        gate = lock.fileno()
-        info = os.fstat(gate)
-        require((info.st_uid, info.st_gid, info.st_mode, info.st_nlink) == (0, uid, stat.S_IFREG | 0o640, 1))
-        fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(_current() == (current, seal))
-        retired = _offline(current, plan, boot, gate)
+    require(set(request) == {"upgrade", "previous", "boot", "attempt", *fields}
+            and re.fullmatch("[a-f0-9]{64}", request["previous"]))
+    previous = request["previous"]
+    with _exclusive(login) as (current, seal, plan, boot, gate, outcome):
+        require(request["boot"] == boot and request["attempt"] == outcome.directory.name)
+        uid, tag = current["service_uid"], current["tag"]
+        common, holder = (root / "releases" / tag for root in (site.CONTROL, site.BASE))
         print("Checking protected releases and rollback material…", flush=True)
+        pending = outcome.directory / "requested"
+        require(rollback or not os.path.lexists(pending))
+        staged = False
         if rollback:
             target = request["target"]
-            require(target == seal and retired in (previous, target))
+            require(target == seal and outcome.seal in (previous, target))
             saved = STATE / ("upgrade-" + target)
             _directory(saved, 0, 0o700)
         else:
-            require(previous == seal == retired and _read(STATE / "enabled", mode=0o600) == (seal + "\n").encode())
+            require(previous == seal == outcome.seal and _read(STATE / "enabled", mode=0o600) == (seal + "\n").encode())
             require(all(re.fullmatch("[a-f0-9]{64}", request[k]) for k in ("controller", "prepared"))
                     and request["signer"] == current["signer"])
             base = {k: v for k, v in current.items() if k not in ("files", "release")}
@@ -339,35 +507,47 @@ def apply(folder, login, request):
                         prepared=request["prepared"])
             app_protected.inventory(base["receipt"])
             _matching(current, base, previous)
-            payload = install.release(folder, account, base, install.observer(folder))
+            payload = install.release(folder, plan.account, base, install.observer(folder))
             new = json.loads(payload["pinned.json"])
             target = install.digest(payload["pinned.json"])
-            saved = _stage(folder, Path(user.pw_dir), new, payload)
+            saved = STATE / ("upgrade-" + target)
+            if os.path.lexists(saved):
+                # An interrupted selection may have published its bank before the first swap.
+                _directory(saved, 0, 0o700)
+            else:
+                saved = _stage(folder, Path(pwd.getpwuid(login[0]).pw_dir), new, payload)
+                staged = True
         pairs = ((common, saved / "control"), (holder, saved / "holder"), (STATE / "enabled", saved / "enabled"))
-        old, new = _check_pair(pairs, uid, previous, target, retired, rollback)
+        old, new = _check_pair(pairs, uid, previous, target, outcome, staged=staged)
         _container(holder, uid)
-        if not rollback:
+        if staged:
             bank = STATE / ("upgrade-" + target)
             asset_copy._publish(saved, bank)
             site.sync_directory(STATE)
             pairs = tuple((live, bank / path.name) for live, path in pairs)
-        require(_offline(current, plan, boot, gate) == retired)
+        require(_offline(current, plan, boot, gate) == outcome)
         chosen = previous if rollback else target
-        # Rollback restores control last. Its proof must survive a stop after
-        # that rename, when the previous config can no longer name the target.
-        if rollback and chosen != retired:
-            _proof(folder, boot, retired, chosen)
-        print("Selecting the verified release for the next boot…", flush=True)
+        if chosen != outcome.seal:
+            _proof(boot, outcome, chosen, folder)
+        if os.path.lexists(pending):
+            require(rollback and json.loads(_read(pending)) == [boot, target])
+            asset_copy._no_acl([pending])
+            asset_copy._publish(pending, outcome.directory / ("cancelled-" + secrets.token_hex(8)))
+            site.sync_directory(outcome.directory)
+        print("Selecting the verified release…", flush=True)
         _switch(pairs, previous, target, rollback=rollback)
         require(_current() == ((old if rollback else new), chosen))
-        if not rollback:
-            _proof(folder, boot, retired, chosen)
         print("Previous release restored." if rollback else "Upgrade selected.", flush=True)
         try:
-            require(_offline(current, plan, boot, gate) == retired)
+            require(_offline(current, plan, boot, gate) == outcome)
         except Exception:
             print("Selection completed but the offline check failed. Stop before restarting.", flush=True)
             raise
+        if rollback:
+            return
+        require("controller_attempt.py" in new["files"])
+        controller_attempt.request(boot, chosen)
+    _kickstart(plan)
 
 
 def request_recovery():

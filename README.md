@@ -37,8 +37,10 @@ and key. [Connect a client](serve/clients.md) without copying the key.
 On a fresh Mac, run `./deep-mountain install` from the serving login.
 It prepares the same signed app, asks for administrator approval and
 installs a restricted service. After `Ready` you can close the terminal.
-Use `./deep-mountain status` to check it and `./deep-mountain drain`
-before a planned restart.
+Check it with `./deep-mountain status`. Use `./deep-mountain restart` to
+drain requests and replace the worker without rebooting. To pause
+service until a manual start or the next boot, use `./deep-mountain stop` and
+resume with `./deep-mountain start` from the same login.
 
 Read the [installation guide](serve/controller.md) first. The service
 uses loopback by default. Private HTTPS is optional. The installer

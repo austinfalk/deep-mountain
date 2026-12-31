@@ -68,12 +68,21 @@ def main():
     require(check.returncode == 0 and not check.stderr and len(check.stdout.splitlines()) == len(paths))
     sys.path.insert(0, str(ROOT))
     import controller_site
-    controller_site.run(ROLE, spec)
+    from controller_health import Warming
+    from controller_worker import WorkerExited
+    try:
+        controller_site.run(ROLE, spec)
+    except (WorkerExited, Warming):
+        return 75
 
 
 if __name__ == "__main__":
     try:
-        main()
+        status = main()
+    except (TimeoutError, BlockingIOError, subprocess.TimeoutExpired):
+        # Only a known transient result may invite a bounded setup retry.
+        raise SystemExit(75) from None
     except BaseException:
         # Never expose credentials, frames, paths or response bodies through diagnostics.
         raise SystemExit(43) from None
+    raise SystemExit(status)

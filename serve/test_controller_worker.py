@@ -321,7 +321,7 @@ class Flow(unittest.TestCase):
 
     def test_engine_loss_is_terminal_even_if_inspector_said_ready(self):
         fixture = Fixture(self.grant)
-        with self.assertRaises(protocol.Refused):
+        with self.assertRaises(runner.WorkerExited):
             with self.session(fixture) as (child, check, _):
                 self.assertTrue(fixture.ready.wait(2))
                 (self.home / "leave").touch()

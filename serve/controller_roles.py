@@ -45,7 +45,7 @@ def hold(login, decisions, *, owner, direct, loan, inspector, gate, settings, ap
 
 
 @contextmanager
-def issue(login, decisions, *, owner, direct, plan, source, drain, spawn_lock, startup=1500):
+def issue(login, decisions, *, owner, direct, plan, source, drain, spawn_lock, startup=1500, restart=None):
     """Aqua job. Yield a live PID and check only after independent approval.
 
     Keep checking during service. On ordinary stop withdraw before draining
@@ -67,6 +67,6 @@ def issue(login, decisions, *, owner, direct, plan, source, drain, spawn_lock, s
             control.request(b"A", pid)
             check()
             yield pid, check
-            control.request(b"W", pid)
+            control.request(b"R" if restart and restart() else b"W", pid)
             require(drain(pid, check) is None)
         control.finish(pid, startup)

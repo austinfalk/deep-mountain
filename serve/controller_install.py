@@ -63,6 +63,9 @@ def verified():
         if "recover" in request:
             import controller_upgrade
             controller_upgrade.recover(login, request)
+        elif "start" in request:
+            import controller_upgrade
+            controller_upgrade.start(login, request)
         elif "upgrade" in request:
             import controller_upgrade
             controller_upgrade.apply(Path(folder), login, request)
@@ -71,8 +74,17 @@ def verified():
 
 try:
     verified()
-except BaseException:
-    sys.exit('Automatic setup stopped. Check the last step and see serve/controller.md.')
+except BaseException as exc:
+    # Only report a source location in the reviewed package. Never print exception
+    # messages, arguments, file paths, stack frames or subprocess output.
+    where = ""
+    frame = exc.__traceback__
+    while frame:
+        name = Path(frame.tb_frame.f_code.co_filename).name
+        if name in ("controller_upgrade.py", "controller_install.py", "controller_stage.py", "controller_attempt.py"):
+            where = f" at {name} line {frame.tb_lineno}"
+        frame = frame.tb_next
+    sys.exit(f'Automatic setup stopped{where}. Check the last step and see serve/controller.md.')
 """
 
 
@@ -187,7 +199,10 @@ def package(folder, plan, tailscale, *, previous=None, inspection=None):
     else:
         prepared = upgrade_id(previous, manifest)
         require(folder.name == "upgrade-" + prepared and binding == inspected_binding)
-        request.update(upgrade="activate", previous=previous, prepared=prepared)
+        import controller_attempt
+        boot = site.boot()
+        request.update(upgrade="activate", previous=previous, prepared=prepared,
+                       boot=boot, attempt=controller_attempt.current(boot).name)
     return encode(selected, request)
 
 

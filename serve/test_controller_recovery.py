@@ -76,6 +76,123 @@ class Recovery(unittest.TestCase):
         path.write_text(json.dumps(value))
         path.chmod(0o444)
 
+    def attempt(self, *, ready=True):
+        root = self.old
+        self.old = root / "1234abcd"
+        self.old.mkdir(mode=0o711)
+        self.old.chmod(0o711)
+        for path in ("reserved", "attested", "identities", "ready"):
+            (root / path).rename(self.old / path)
+        if not ready:
+            (self.old / "ready").unlink()
+        self.active.write_bytes(f"2 {OLD} 1234abcd\n".encode())
+        ownership = patch.object(recovery.controller_attempt, "_ROOT", (os.getuid(), os.getgid()))
+        self.addCleanup(ownership.stop)
+        ownership.start()
+        pointer = root / "current"
+        pointer.write_text(json.dumps(self.old.name))
+        pointer.chmod(0o444)
+        return pointer
+
+    def test_supervised_recovery_requires_the_exact_current_attempt(self):
+        with self.assertRaises(Refused):
+            recovery.incident(OLD, SEAL, self.plan, same_boot=True)
+        current = self.attempt()
+        with self.assertRaises(Refused):
+            recovery.incident(OLD, SEAL, self.plan)
+        with self.assertRaises(Refused):
+            recovery.incident(NOW, SEAL, self.plan, same_boot=True)
+        self.assertEqual(recovery.incident(NOW, SEAL, self.plan).worker, 15)
+        before = recovery.incident(OLD, SEAL, self.plan, same_boot=True)
+        self.assertEqual((before.attempt, before.worker, before.generation), ("1234abcd", 15, 7))
+        with patch.object(recovery.site, "boot", return_value=OLD):
+            with self.assertRaises(Refused):
+                recovery.recover(before, OLD, SEAL, self.plan, self.check)
+
+            def rotate(*args):
+                other = self.old.parent / "abcdef12"
+                other.mkdir(mode=0o711)
+                other.chmod(0o711)
+                current.rename(current.with_name("prior"))
+                current.write_text(json.dumps(other.name))
+                current.chmod(0o444)
+
+            self.cleanup.side_effect = rotate
+            with self.assertRaises(Refused):
+                recovery.recover(before, OLD, SEAL, self.plan, self.check, same_boot=True)
+            self.assertTrue(self.active.exists())
+            current.with_name("prior").replace(current)
+            self.cleanup.side_effect = None
+            recovery.recover(before, OLD, SEAL, self.plan, self.check, same_boot=True)
+            self.assertFalse(self.active.exists())
+
+    def test_marker_version_and_identity_must_match_the_recorded_attempt(self):
+        self.attempt()
+        for marker in (f"1 {OLD} 1234abcd", f"2 {OLD}", f"1 {OLD}", f"2 {OLD} abcd1234"):
+            self.active.write_text(marker + "\n")
+            with self.subTest(marker=marker), self.assertRaises(Refused):
+                recovery.incident(NOW, SEAL, self.plan)
+        self.active.write_bytes(f"2 {OLD} 1234abcd\n".encode())
+        for supervisor in (12.0, 13):
+            self.record("reserved", [supervisor, SEAL])
+            with self.assertRaises(Refused):
+                recovery.incident(NOW, SEAL, self.plan)
+        self.record("reserved", [12, SEAL])
+        self.record("attested", dict(boot=OLD, seal=SEAL, asid=55, pids=dict(supervisor=12, issuer=13.0, holder=14)))
+        with self.assertRaises(Refused):
+            recovery.incident(NOW, SEAL, self.plan)
+        self.assertTrue(self.active.exists())
+
+    def test_late_block_during_final_observation_keeps_the_marker(self):
+        self.attempt()
+        expected = recovery.incident(OLD, SEAL, self.plan, same_boot=True)
+
+        def after_cleanup(*args):
+            self.check.side_effect = lambda: self.record("blocked", ["route"])
+
+        self.cleanup.side_effect = after_cleanup
+        with patch.object(recovery.site, "boot", return_value=OLD), self.assertRaises(Refused):
+            recovery.recover(expected, OLD, SEAL, self.plan, self.check, same_boot=True)
+        self.assertTrue(self.active.exists())
+
+    def test_attempt_before_readiness_recovers_only_with_complete_job_evidence(self):
+        self.attempt(ready=False)
+        before = recovery.incident(NOW, SEAL, self.plan)
+        self.assertIsNone(before.worker)
+        self.assertEqual(recovery.incident(OLD, SEAL, self.plan, same_boot=True), before)
+        self.record("identities", [[12, 0, 0, 1], [13, 101, 20, 3], [14, 451, 451, 3], 7])
+        with self.assertRaises(Refused):
+            recovery.recover(before, NOW, SEAL, self.plan, self.check)
+        self.assertTrue(self.active.exists())
+        self.cleanup.assert_not_called()
+        self.record("identities", [[12, 0, 0, 1], [13, 101, 20, 2], [14, 451, 451, 3], 7])
+        self.record("draining", 15)
+        with self.assertRaises(Refused):
+            recovery.incident(NOW, SEAL, self.plan)
+        (self.old / "draining").unlink()
+        recovery.recover(before, NOW, SEAL, self.plan, self.check)
+        self.assertFalse(self.active.exists())
+
+    def test_failed_or_interrupted_stop_does_not_grant_a_retry(self):
+        self.attempt()
+        for name in ("blocked", "draining", "retired", "restart", "draining.writing"):
+            self.record(name, 15)
+            with self.subTest(name=name), self.assertRaises(Refused):
+                recovery.incident(OLD, SEAL, self.plan, same_boot=True)
+            (self.old / name).unlink()
+        self.record("draining", 16)
+        with self.assertRaises(Refused):
+            recovery.incident(NOW, SEAL, self.plan)
+        self.record("draining", 15)
+        incident = recovery.incident(NOW, SEAL, self.plan)
+        self.record("retired", 15)
+        with self.assertRaises(Refused):
+            recovery.recover(incident, NOW, SEAL, self.plan, self.check)
+        self.assertTrue(self.active.exists())
+        (self.old / "retired").unlink()
+        recovery.recover(incident, NOW, SEAL, self.plan, self.check)
+        self.assertFalse(self.active.exists())
+
     def test_prior_boot_only_after_readiness(self):
         self.assertIsNotNone(recovery.incident(NOW, SEAL, self.plan))
         for boot, seal in ((OLD, SEAL), (NOW, "e" * 64)):

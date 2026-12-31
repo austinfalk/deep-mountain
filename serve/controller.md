@@ -40,7 +40,27 @@ ask the default model a question from the serving login.
 
 Expect `ready` and `6`. The [client wrapper](clients.md) also works
 after login. Locking the screen preserves the login. Signing out ends
-authorization. The system allows one startup attempt per boot.
+authorization.
+
+## Manage the service
+
+Run these commands in a local or remote terminal as the serving login.
+Keep the desktop session signed in. Pause clients and automatic retries
+before stopping or restarting. Wait for `ready` before sending requests.
+
+| Command | Effect |
+|---|---|
+| `./deep-mountain status` | Check the current attempt and its worker. |
+| `./deep-mountain restart` | Withdraw HTTPS, drain the ready worker and start a fresh one on the same port. |
+| `./deep-mountain stop` | Drain requests and keep the service off until an explicit start or a new boot. The older `drain` command also works. |
+| `./deep-mountain start` | Resume a stopped installation with administrator approval in the terminal. A ready server stays running. |
+| `./deep-mountain upgrade` | Prepare, select and start an approved replacement from a stopped installation. |
+
+The system job keeps its listener registered throughout. A queued
+connection cannot cancel a stop. Each [attempt](controller_attempt.py)
+has separate records, a fresh login check and a new authorization.
+The existing login key and model selection stay in place. If no service
+is installed, `start` still opens a [foreground session](README.md).
 
 ## Private HTTPS
 
@@ -86,9 +106,11 @@ ends the attempt. No outage permits a second worker.
 ## Manual restarts and software updates
 
 After a restart, sign in to the same desktop account. A controller installed
-with this revision can recover an interrupted **ready** worker automatically.
-It requires the same protected release, a different boot, matching startup
-records, a free worker lock, and no running worker. If you use private HTTPS,
+with this revision checks for an interrupted worker before issuing a new
+authorization. Recovery requires the same protected release, matching
+startup records, an exclusive worker lock and no remaining worker.
+New records identify the exact attempt even if readiness was interrupted.
+Older markers require a ready worker from a previous boot. If you use private HTTPS,
 it waits for the enrolled node and verifies the route is empty first.
 An ordinary restart can still interrupt a request.
 
@@ -112,67 +134,69 @@ checkout alone leaves the installed jobs unchanged.
    `Automatic server retired.` The supervisor withdraws its HTTPS route
    if present, allows requests to finish and confirms the worker exited.
 3. Check `./deep-mountain status` for `retired` before restarting the Mac.
-   The system job keeps the port reserved. Draining ends service for
-   this boot.
+   The system job keeps the port reserved. If you cancel the Mac restart,
+   run `./deep-mountain start` to resume service.
 4. Restart normally, unlock FileVault and sign in to the same desktop
    account. Check `status` and repeat the question above before resuming
    clients.
 
 ## Upgrade
 
-Use a reviewed checkout on the enrolled Mac. This procedure keeps the
-signing identity, exact model files and settings, login key, service
-account, listener and HTTPS enrollment. It requires a clean retirement
-and a quiet listener. Keep all clients and monitoring probes paused.
+Use a reviewed checkout on the enrolled Mac. Keep the serving desktop
+signed in. Pause client requests and retries. The upgrade preserves the
+signing identity, model files, settings, login key, service account,
+listener and private HTTPS enrollment.
 
-1. Follow the [planned restart](#planned-restart) through step 3. Stay
-   signed in. Leave the Mac running on this boot.
-2. Run `./deep-mountain upgrade --prepare` as the serving login. This
-   builds the pinned engine and signs a separate app using the existing
-   packs. It can take several minutes. Repeating it on the same revision
-   verifies the prepared app. The installed service stays unchanged.
-3. To select that build, run `./deep-mountain upgrade --activate` from
-   the same checkout and approve the administrator prompt. With HTTPS
-   enrolled, the same online node must have an empty Serve configuration.
-   Wait for the offline checks to pass and confirm `pending restart` with
-   `./deep-mountain status`.
-4. Restart normally and complete step 4 of the planned restart. Verify
-   the catalog, anonymous denial and an authenticated answer locally and
-   on any enrolled HTTPS route before resuming clients.
+1. Run `./deep-mountain status`. If ready, run `./deep-mountain stop`
+   and wait for `retired`. If status reports that the previous controller
+   failed before readiness and recommends an upgrade, go to step 2.
+2. Run `./deep-mountain upgrade`. Approve the administrator prompt in
+   the terminal. For separate preparation and activation, use
+   `./deep-mountain upgrade --prepare` followed by
+   `./deep-mountain upgrade --activate`.
+3. Wait for `Ready`. Check the catalog, anonymous denial and an
+   authenticated answer on loopback and any enrolled HTTPS route before
+   resuming clients. No Mac restart is required for activation.
 
-The [upgrade command](controller_upgrade.py) retains the previous
-protected release. It exchanges the two release directories, then the
-startup digest. A mismatch blocks startup. No step starts a worker,
-clears an active marker or modifies a registration.
+Preparation reuses a verified copy of the signed app when its engine,
+inspection and model plan still match. Otherwise it builds and signs
+the replacement. Activation checks the protected releases, worker lock,
+login, empty route and quiet listener. An older failed startup qualifies
+only if all three jobs exited once with code 43, the reservation and
+identities match, and there is no active marker or readiness record.
+A new controller can also upgrade after a verified failed attempt.
 
-To undo selection, use `./deep-mountain upgrade --rollback` before
-restarting, or after a clean retirement of the new release on a later
-boot. Verify the result before restarting. An interrupted exchange can
-be reversed on the same quiet, retired boot. If a client wakes the job,
-a check fails after selection, or the Mac restarts mid-exchange, stop
-and preserve both releases for administrative inspection. A failed
-first start requires [separate recovery](#if-startup-stops).
+The [upgrade command](controller_upgrade.py) retains the previous protected
+release. It swaps the controller and holder directories before selecting
+the new digest. A mixed installation cannot start. If selection completed
+but startup was interrupted, check status and use `./deep-mountain start`
+when prompted. To undo selection on a verified inactive installation,
+run `./deep-mountain upgrade --rollback`. Rollback leaves the service
+offline. A previous controller that allowed one start per boot still
+requires a Mac restart.
 
 ## If startup stops
 
-- **Waiting** — The supervisor needs the serving user's completed desktop
-  login and the restricted account's Background domain. It checks again
-  while waiting. With HTTPS configured it waits for the enrolled
-  daemon and network map before starting local inference.
-- **Verifying** — The holder checks the signed app and weights, prepares
-  the sandbox container and starts the worker. Check `status` again.
-  A listening port alone does not mean the service is ready.
-- **Incomplete installation** — Stop before retrying. Have an administrator
-  inspect the account, group and directories below. An interrupted install
-  can leave protected state before the system job exists. Setup refuses
-  to adopt or overwrite it. Keep the original app and login key private.
-- **Stopped before recording this boot**. A prior controller may have
-  left an [active marker](controller_guard.py) when the Mac restarted.
-  Use the recovery procedure below.
-- **Other failed starts**. A first start interrupted before readiness,
-  an interrupted drain, and a failure on the current boot require separate
-  inspection. Keep the port reserved. Never delete the marker, unload the
-  supervisor, or replace a key to force startup.
+- **Waiting**. Confirm the serving desktop login, the restricted account's
+  Background domain and the enrolled HTTPS node are available.
+- **Verifying**. The holder checks the signed app, model files and sandbox.
+  These checks can take several minutes.
+- **Retrying**. The supervisor confirmed a worker exit or transient startup
+  failure and checked the old jobs, listener, gate and route. It retries
+  after 5, 20 and 60 seconds. Five minutes of stable service resets this
+  budget. No retry reuses a previous worker authorization.
+- **Failed**. Status names the stage. Check the login, app and installed
+  jobs before running `./deep-mountain start` to request another attempt.
+- **Blocked**. The controller could not prove safe recovery. Check the
+  reported stage and inspect the protected state. An uncertain HTTPS
+  change or interrupted drain prevents automatic replacement on this boot.
+- **Incomplete installation**. Inspect the account, group and protected
+  directories before retrying. Setup refuses to overwrite an installation.
+- **Stopped before recording this boot**. An older installation may have
+  an interrupted ready worker. Follow the recovery procedure below.
+
+Never remove a marker, unload the system listener or replace the key
+to force startup. A listening port alone cannot establish readiness.
 
 ## Recover an older installation
 

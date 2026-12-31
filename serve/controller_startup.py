@@ -70,22 +70,15 @@ def _authorized(site, role):
     return login
 
 
-def supervisor(site):
-    """One system job owns the listener before login and through retirement.
-
-    wait_login blocks on a fresh verified login or an attended request.
-    The job remains registered on failure. The host must preserve the
-    reservation even if this process is lost.
-    """
-    plan = site.installation
-    require(type(plan) is Installation)
-    with controller_launch.activate_system(site.inspector, rehearsal=plan.rehearsal) as listener:
-        require(site.wait_login(listener) is None)
-        login = _authorized(site, "supervisor")
-        with site.endpoint(login) as endpoint, site.owner_channels(login) as (loan, holder, issuer):
-            return controller_supervisor.serve(
-                site, login, site.state, endpoint, listener=listener, inspector=site.inspector,
-                loan=loan, holder=holder, issuer=issuer, spawn_lock=site.spawn_lock)
+def supervisor(site, listener):
+    """Admit one login using the descriptor kept open by the supervising loop."""
+    require(type(site.installation) is Installation)
+    require(site.wait_login(listener) is None)
+    login = _authorized(site, "supervisor")
+    with site.endpoint(login) as endpoint, site.owner_channels(login) as (loan, holder, issuer):
+        return controller_supervisor.serve(
+            site, login, site.state, endpoint, listener=listener, inspector=site.inspector,
+            loan=loan, holder=holder, issuer=issuer, spawn_lock=site.spawn_lock)
 
 
 def holder(site):
@@ -110,7 +103,7 @@ def issuer(site):
     with site.issuer_channels(login) as (owner, direct):
         require(not stop.is_set() and site.current() == login)
         with controller_roles.issue(login, controller_session.Decisions(), owner=owner, direct=direct,
-                                    plan=site.plan, source=source, drain=site.drain,
+                                    plan=site.plan, source=source, drain=site.drain, restart=site.restart.is_set,
                                     spawn_lock=site.spawn_lock) as (pid, check):
             check()
             require(not stop.is_set() and site.ready(pid) is None)
