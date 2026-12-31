@@ -92,6 +92,13 @@ records, a free worker lock, and no running worker. If you use private HTTPS,
 it waits for the enrolled node and verifies the route is empty first.
 An ordinary restart can still interrupt a request.
 
+The signed worker uses a temporary `model-settings.json` for per-model
+buffer limits. A clean shutdown removes it. If shutdown interrupted cleanup,
+the restricted account can remove the file on the next verified start.
+It must be a private, single-link file in the dedicated sandbox and match
+the installed settings byte for byte. A mismatch stops startup and leaves
+the file in place. Foreground sessions keep their existing settings checks.
+
 The [worker lock](app_reservation.py) prevents a second worker. Multiple
 clients can use the same worker. Benchmark runs use a separate window lock.
 
@@ -182,7 +189,8 @@ Run recovery only when status reports that startup stopped before recording
 this boot. Approve the administrator prompt. The command verifies the prior
 ready worker, the protected installation, the stopped jobs, the reserved
 listener, and the absence of a worker or published route. It holds the
-worker lock while retiring the prior marker. It leaves the listener in place
+worker lock while checking for leftover sandbox settings and retiring the
+prior marker. It leaves the listener in place
 and grants no start on this boot.
 
 If status reports `pending restart`, restart the Mac and sign in. Verify

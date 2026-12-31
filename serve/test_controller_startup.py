@@ -167,11 +167,20 @@ class Jobs(unittest.TestCase):
                     patch.object(site.app_trial, "initialize", initialize):
                 app.return_value.snapshot.return_value = app.return_value.before
                 initialize(self.site.app)
-                with site.Site.container(self.site, LOGIN) as (_, verify):
+                settings = data / ".mlx-serve/model-settings.json"
+                settings.parent.mkdir(mode=0o700)
+                settings.write_bytes(b"{}")
+                settings.chmod(0o600)
+                with patch.object(site, "engines", return_value={17}), self.assertRaises(Refused), \
+                        site.Site.container(self.site, LOGIN):
+                    self.fail("cleaned settings beside a running engine")
+                self.assertEqual(settings.read_bytes(), b"{}")
+                with patch.object(site, "engines", return_value=set()), site.Site.container(self.site, LOGIN) as (_, verify):
                     verify()
                     initialize(self.site.app)
                     with self.assertRaises(Refused):
                         verify()
+                self.assertFalse(settings.exists())
                 metadata["MCMMetadataUUID"] = "11234567-89AB-CDEF-0123-456789ABCDEF"
                 with self.assertRaises(Refused), site.Site.container(self.site, LOGIN):
                     self.fail("accepted a different container UUID")
