@@ -1,5 +1,5 @@
 """Check boot and login admission without contacting launchd."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -189,18 +189,23 @@ class Jobs(unittest.TestCase):
                 startup.supervisor(self.site)
         self.site.owner_channels.assert_not_called()
 
-    def test_socket_demand_parks_on_a_guard_or_consumed_boot_without_rearming(self):
+    @contextmanager
+    def boot_site(self):
         with tempfile.TemporaryDirectory() as tmp:
-            control = Path(tmp)
-            self.site.state = control / "state"
-            self.site.exchange = control / "run" / LOGIN.boot
-            self.site.pair = self.site.exchange / "pair"
-            self.site.seal = LOGIN.release
-            protected = {control: 0o755, self.site.state: 0o700, self.site.exchange.parent: 0o711}
+            control = Path(tmp).resolve()
+            owner = site.Site.__new__(site.Site)
+            owner.role, owner.nonce, owner.seal = "supervisor", LOGIN.boot, LOGIN.release
+            owner.state = control / "state"
+            owner.exchange = control / "run" / LOGIN.boot
+            owner.pair = owner.exchange / "pair"
+            owner.uid, owner.installation = LOGIN.holder.uid, self.site.installation
+            owner.enabled = Mock()
+            owner.live = Mock(asid=LOGIN.audit_session)
+            owner.live.jobs = {role: Mock() for role in site.ROLES}
+            protected = {control: 0o755, owner.state: 0o700, owner.exchange.parent: 0o711}
             for path, mode in protected.items():
                 path.mkdir(exist_ok=True)
                 path.chmod(mode)
-            self.site.live.jobs = {"supervisor": Mock()}
             original = Path.lstat
 
             def owned(path):
@@ -209,31 +214,111 @@ class Jobs(unittest.TestCase):
                     return SimpleNamespace(st_uid=0, st_gid=0, st_mode=st.st_mode)
                 return st
 
-            guard = self.site.state / "active"
             with patch.object(site, "CONTROL", control), patch.object(Path, "lstat", owned), \
                     patch.object(site.asset_copy, "_no_acl"), patch.object(os, "chown"), \
-                    patch.object(controller_login, "_print", return_value="runs = 2") as job, \
-                    patch.object(site.signal, "pause", create=True) as pause:
-                guard.write_bytes(b"unfinished")
-                pause.side_effect = [None, InterruptedError]
-                with self.assertRaises(InterruptedError):
-                    site.Site.reserve(self.site)
-                self.assertEqual(guard.read_bytes(), b"unfinished")
-                self.assertFalse(self.site.exchange.exists())
-                job.return_value = "runs = 1"
-                with self.assertRaises(Refused):
-                    site.Site.reserve(self.site)
-                guard.unlink()
-                site.Site.reserve(self.site)
-                with self.assertRaises(FileExistsError):
-                    site.Site.reserve(self.site)
-                job.return_value = "runs = 317"
-                record = self.site.exchange / "reserved"
-                stamp = record.stat()
-                pause.side_effect = [None, InterruptedError]
-                with self.assertRaises(InterruptedError):
-                    site.Site.reserve(self.site)
-                self.assertEqual(record.stat(), stamp)
+                    patch.object(controller_login, "_print", return_value="runs = 1") as job:
+                yield owner, owner.state / "active", job
+
+    def test_socket_demand_parks_on_a_guard_or_consumed_boot_without_rearming(self):
+        with self.boot_site() as (owner, guard, job), patch.object(site.signal, "pause", create=True) as pause:
+            job.return_value = "runs = 2"
+            guard.write_bytes(b"unfinished")
+            pause.side_effect = [None, InterruptedError]
+            with self.assertRaises(InterruptedError):
+                owner.reserve()
+            self.assertEqual(guard.read_bytes(), b"unfinished")
+            self.assertFalse(owner.exchange.exists())
+            job.return_value = "runs = 1"
+            with self.assertRaises(Refused):
+                owner.reserve()
+            guard.unlink()
+            owner.reserve()
+            with self.assertRaises(FileExistsError):
+                owner.reserve()
+            job.return_value = "runs = 317"
+            record = owner.exchange / "reserved"
+            stamp = record.stat()
+            pause.side_effect = [None, InterruptedError]
+            with self.assertRaises(InterruptedError):
+                owner.reserve()
+            self.assertEqual(record.stat(), stamp)
+
+    def test_previous_ready_worker_can_recover_only_before_user_jobs(self):
+        for failure in (None, "marker", "route", "issuer", "session", "reservation", "gate"):
+            with self.subTest(failure=failure), self.boot_site() as (owner, guard, job), \
+                    patch.object(site, "controller_recovery", create=True) as recovery, \
+                    patch.object(site, "AppMetadata"), patch.object(site, "groups"), \
+                    patch.object(site, "engines", return_value=set()), patch.object(site, "gate") as gate, \
+                    patch.object(site, "account", return_value=owner.installation.account), \
+                    patch.object(site, "read", Path.read_bytes), patch.object(site.time, "sleep") as sleep, \
+                    patch.object(controller_login, "session", return_value=LOGIN.audit_session) as session:
+                owner.config, owner.app, owner.inspector = {"groups": []}, Mock(), Mock()
+                owner.live.jobs["supervisor"].pid.return_value = os.getpid()
+                job.side_effect = lambda name, missing=None: None if missing else "runs = 1"
+                gate_path = owner.state / "gate"
+                gate_path.touch()
+                info = gate_path.stat()
+                gate.return_value = info.st_dev, info.st_ino, info.st_ctime_ns
+                guard.write_bytes(b"previous")
+                recovery.incident.side_effect = lambda boot, seal, plan: guard.read_bytes() if guard.exists() else None
+                route = Mock()
+                route.check.return_value = False
+                started = []
+
+                def online(_):
+                    self.assertTrue(guard.exists())
+                    self.assertFalse(started)
+                    route.check.return_value = True
+
+                sleep.side_effect = online
+
+                def connect():
+                    self.assertTrue(guard.exists())
+                    if failure == "marker":
+                        guard.write_bytes(b"changed")
+                    owner.prelaunch()
+                    return route
+
+                def recover(previous, boot, seal, plan, check):
+                    self.assertEqual((previous, boot, seal, plan), (b"previous", LOGIN.boot, LOGIN.release, owner.installation))
+                    check()
+                    if failure == "route":
+                        route.check.return_value = False
+                    if failure == "issuer":
+                        issuer = owner.live.jobs["issuer"].name
+                        job.side_effect = lambda name, missing=None: "running" if name == issuer else None
+                    if failure == "session":
+                        session.return_value = None
+                    if failure == "reservation":
+                        (owner.exchange / "reserved").write_bytes(b"[]")
+                    if failure == "gate":
+                        gate_path.rename(guard.with_name("old"))
+                        gate_path.touch()
+                    check()
+                    guard.unlink()
+
+                def start(reserve, check):
+                    reserve()
+                    for role in ("issuer", "holder"):
+                        check()
+                        self.assertFalse(guard.exists())
+                        started.append(role)
+                    return LOGIN.audit_session, {name: os.getpid() for name in site.ROLES}
+
+                owner.live.start.side_effect = start
+                owner.wait_route = connect
+                recovery.recover.side_effect = recover
+                with patch.object(site.app_reservation, "GATE", gate_path):
+                    if failure:
+                        with self.assertRaises(Refused):
+                            owner.wait_login(None)
+                        self.assertTrue(guard.exists())
+                        self.assertEqual(started, [])
+                    else:
+                        owner.wait_login(None)
+                        self.assertEqual(started, ["issuer", "holder"])
+                        self.assertEqual(recovery.recover.call_count, 1)
+                        sleep.assert_called_once()
 
     def test_listener_owners_are_checked_even_when_mounts_stall(self):
         self.site.login = LOGIN

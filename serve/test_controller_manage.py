@@ -44,7 +44,7 @@ class Manage(unittest.TestCase):
         mock(site, "boot", return_value=boot)
         mock(site, "read", side_effect=self.files.__getitem__)
         mock(site, "account", return_value=account)
-        mock(manage, "_present", side_effect=lambda p: p in self.files)
+        mock(manage, "_present", side_effect=lambda p: p in self.files or any(f.parent == p for f in self.files))
         mock(Path, "lstat", return_value=SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o711))
         mock(manage.asset_copy, "_no_acl")
         mock(manage.launch._Job, "verify")
@@ -69,6 +69,44 @@ class Manage(unittest.TestCase):
             manage.session()
         self.files[manage.site.HOME] = None
         with self.assertRaisesRegex(ValueError, "incomplete"):
+            manage.status()
+        self.key.assert_not_called()
+
+    def test_failed_start_before_reservation_points_to_recovery_without_granting_access(self):
+        owner = "system/" + manage.service.LABEL + "-controller"
+        for path in list(self.files):
+            if path.parent == self.x:
+                del self.files[path]
+        for job in ("runs = 1", "runs = 2\npid = 19"):
+            with self.subTest(job=job):
+                self.jobs[owner] = f"path = {manage.DAEMON}\n{job}\nlast exit code = 43"
+                with self.assertRaisesRegex(ValueError, r"stopped.*\./deep-mountain recover"):
+                    manage.status()
+                with self.assertRaises(ValueError):
+                    manage.session()
+                with self.assertRaises(ValueError):
+                    manage.drain()
+        self.key.assert_not_called()
+        self.call.assert_not_called()
+
+    def test_prior_boot_recovery_only_reports_pending_restart(self):
+        _, seal = json.loads(self.files[self.x / "reserved"])
+        for path in list(self.files):
+            if path.parent == self.x:
+                del self.files[path]
+        self.files[self.x / "recovered"] = json.dumps(["a" * 32, seal]).encode()
+        self.assertEqual(manage._state().stage, "pending restart")
+        with self.assertRaises(ValueError):
+            manage.session()
+        self.key.assert_not_called()
+        self.files[self.x / "reserved"] = json.dumps([11, seal]).encode()
+        with self.assertRaises(ValueError):
+            manage.status()
+
+    def test_relaunch_after_reservation_does_not_suggest_prior_boot_recovery(self):
+        owner = "system/" + manage.service.LABEL + "-controller"
+        self.jobs[owner] = f"path = {manage.DAEMON}\nruns = 2\npid = 19\nlast exit code = 43"
+        with self.assertRaisesRegex(ValueError, "Cannot verify"):
             manage.status()
         self.key.assert_not_called()
 

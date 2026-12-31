@@ -31,6 +31,7 @@ import controller_login
 import controller_observe
 import controller_peer
 from controller_protocol import Refused, _read, _remaining, require
+import controller_recovery
 import controller_startup as startup
 import controller_supervisor
 import controller_volume
@@ -308,7 +309,7 @@ class Site:
             while True:
                 signal.pause()
 
-        require(not os.path.lexists(self.state / "active"))
+        self.interrupted = controller_recovery.incident(self.nonce, self.seal, self.installation)
         # Re-registration cannot bypass this boot's durable reservation.
         self.exchange.mkdir(mode=0o700)
         self.exchange.chmod(0o711)
@@ -325,7 +326,7 @@ class Site:
     def prelaunch(self):
         self.enabled()
         self.original_absent()
-        require(not os.path.lexists(self.state / "active") and not engines())
+        require(controller_recovery.incident(self.nonce, self.seal, self.installation) == self.interrupted and not engines())
         require(gate(self.uid, free=True) == self.baseline and account(self.uid) == self.installation.account)
 
     def wait_route(self):
@@ -389,6 +390,29 @@ class Site:
         self.route = self._watch(self.watch.reopen(end))
         return self.route
 
+    def recover_previous(self, listener):
+        while not self.route.check(False):
+            self.prelaunch()
+            require(controller_login.session(self.installation) == self.live.asid)
+            time.sleep(2)
+
+        def check():
+            self.enabled()
+            self.original_absent()
+            self.metadata.check_files()
+            require(self.inspector.generation(listener) == self.generation)
+            require(self.live.jobs["supervisor"].pid() == os.getpid())
+            require(json.loads(read(self.exchange / "reserved")) == [os.getpid(), self.seal])
+            require(controller_login.session(self.installation) == self.live.asid)
+            for role in ("issuer", "holder"):
+                require(controller_login._print(self.live.jobs[role].name, 113) is None)
+            st = app_reservation.GATE.lstat()
+            require((st.st_dev, st.st_ino, st.st_ctime_ns) == self.baseline)
+            require(self.route.check(False))
+
+        controller_recovery.recover(self.interrupted, self.nonce, self.seal, self.installation, check)
+        self.interrupted = None
+
     def wait_login(self, listener):
         self.generation = self.inspector.generation(listener)
 
@@ -404,6 +428,8 @@ class Site:
                 self.metadata = AppMetadata(self.app, self.uid, self.seal, supervisor=True,
                                             upgraded="previous" in self.config)
                 self.route = self.wait_route()
+                if self.interrupted is not None:
+                    self.recover_previous(listener)
             self.prelaunch()
             self.route.check(False)
 

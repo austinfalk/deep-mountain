@@ -359,6 +359,7 @@ def main():
         if name == "install":
             cmd.add_argument("--tailscale", action="store_true", help="use a dedicated Tailscale Serve node for HTTPS")
     commands.add_parser("status", help="check the installed after-login service")
+    commands.add_parser("recover", help="verify an interrupted previous boot before restarting")
     commands.add_parser("drain", help="retire the installed worker before a planned restart")
     change = commands.add_parser("upgrade", allow_abbrev=False, help="upgrade a retired signed installation")
     mode = change.add_mutually_exclusive_group(required=True)
@@ -384,6 +385,10 @@ def main():
     # A terminal closing during preparation must unwind the same locks as Ctrl-C.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGHUP, signal.default_int_handler)
+    if args.action == "recover":
+        import controller_upgrade
+        check_inputs()
+        return controller_upgrade.request_recovery()
     if args.action == "upgrade":
         check_inputs()
         return upgrade(root, args.operation)

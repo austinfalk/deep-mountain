@@ -83,6 +83,21 @@ authorization again and publishes through a fresh session. A changed
 identity, malformed notification, unconfirmed write or failed withdrawal
 ends the attempt. No outage permits a second worker.
 
+## Manual restarts and software updates
+
+After a restart, sign in to the same desktop account. A controller installed
+with this revision can recover an interrupted **ready** worker automatically.
+It requires the same protected release, a different boot, matching startup
+records, a free worker lock, and no running worker. If you use private HTTPS,
+it waits for the enrolled node and verifies the route is empty first.
+An ordinary restart can still interrupt a request.
+
+The [worker lock](app_reservation.py) prevents a second worker. Multiple
+clients can use the same worker. Benchmark runs use a separate window lock.
+
+Installing this behavior requires an [upgrade](#upgrade). Updating a
+checkout alone leaves the installed jobs unchanged.
+
 ## Planned restart
 
 1. Pause client requests and automatic retries.
@@ -144,13 +159,36 @@ first start requires [separate recovery](#if-startup-stops).
   inspect the account, group and directories below. An interrupted install
   can leave protected state before the system job exists. Setup refuses
   to adopt or overwrite it. Keep the original app and login key private.
-- **Failed or interrupted startup** — A crash or power loss can leave an
-  [active marker](controller_guard.py) that blocks another start, even
-  across a reboot. Keep the listener reserved. Socket demand can wake
-  the supervisor once after exit. It then waits without accepting any
-  requests or attempting another launch. Before any administrative
-  recovery, verify the route is absent, the worker has exited and the
-  GPU gate is free. Never clear a marker or replace a key to force startup.
+- **Stopped before recording this boot**. A prior controller may have
+  left an [active marker](controller_guard.py) when the Mac restarted.
+  Use the recovery procedure below.
+- **Other failed starts**. A first start interrupted before readiness,
+  an interrupted drain, and a failure on the current boot require separate
+  inspection. Keep the port reserved. Never delete the marker, unload the
+  supervisor, or replace a key to force startup.
+
+## Recover an older installation
+
+Pause client retries. Use a reviewed checkout with the recovery command.
+Sign in as the serving user and run these commands in a terminal.
+
+```sh
+./deep-mountain status
+./deep-mountain recover
+./deep-mountain status
+```
+
+Run recovery only when status reports that startup stopped before recording
+this boot. Approve the administrator prompt. The command verifies the prior
+ready worker, the protected installation, the stopped jobs, the reserved
+listener, and the absence of a worker or published route. It holds the
+worker lock while retiring the prior marker. It leaves the listener in place
+and grants no start on this boot.
+
+If status reports `pending restart`, restart the Mac and sign in. Verify
+`ready` and the authenticated answer as in [Install](#install). Follow
+[Upgrade](#upgrade) to install automatic recovery for future restarts.
+If any check fails, stop and preserve the installation for inspection.
 
 ## Installation contract
 
