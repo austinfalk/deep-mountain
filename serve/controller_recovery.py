@@ -1,11 +1,16 @@
 """Retire one interrupted, previously ready worker after a verified change of boot."""
 import fcntl
+import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import stat
+import subprocess
 from typing import NamedTuple
 
+import app_background
+import app_plan
 import app_reservation
 import asset_copy
 import controller_guard
@@ -65,6 +70,24 @@ def incident(boot, seal, plan):
     return Incident(previous, stamp, worker, generation)
 
 
+def clear_settings(plan, seal):
+    """The older installed holder cannot clean up for an attended recovery."""
+    raw = site.read(site.CONTROL / "releases" / plan.tag / "pinned.json")
+    require(hashlib.sha256(raw).hexdigest() == seal)
+    config = json.loads(raw)
+    uid = plan.account.pw_uid
+    require(config["tag"] == plan.tag and config["service_uid"] == uid and config["release"] == plan.release)
+    app = site.BASE / "releases" / plan.tag / "DeepMountain.app"
+    expected = app_plan.settings(app, config["receipt"]["plan"])
+    # Both the administrator staging directory and the supervisor slot contain
+    # the digest-checked helper. The restricted account cannot read the former.
+    source = site.read(Path(__file__).with_name("controller_settings.py"))
+    subprocess.run([app_background.INTERPRETER, "-IBS", "-c", source, site.HOME, str(uid)],
+                   input=json.dumps(expected, sort_keys=True).encode(), cwd="/", timeout=20, check=True,
+                   user=uid, group=uid, extra_groups=[], capture_output=True,
+                   env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(site.HOME), "LC_ALL": "C"})
+
+
 def recover(expected, boot, seal, plan, check, *, reserve=None):
     """Hold the independent GPU gate across the guard's own lock and last identity check."""
     require(type(expected) is Incident)
@@ -85,6 +108,8 @@ def recover(expected, boot, seal, plan, check, *, reserve=None):
             asset_copy._no_acl([gate, state / "enabled"])
 
         def finalize():
+            retired()
+            clear_settings(plan, seal)
             retired()
             if reserve is not None:
                 require(reserve() is None)

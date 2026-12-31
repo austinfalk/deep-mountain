@@ -32,6 +32,7 @@ import controller_observe
 import controller_peer
 from controller_protocol import Refused, _read, _remaining, require
 import controller_recovery
+import controller_settings
 import controller_startup as startup
 import controller_supervisor
 import controller_volume
@@ -535,7 +536,13 @@ class Site:
         data = app_trial.initialize(self.app)
         identity = container_id(self.uid)
         require(data == CONTAINER / "Data" and (previous is None or previous[0] == identity[0]))
-        with app_trial.model_settings(data, app_plan.settings(self.app, self.plan)) as settings:
+        expected = app_plan.settings(self.app, self.plan)
+        # A shutdown between writing settings and claiming the active marker
+        # leaves no incident for the supervisor. The holder owns the gate here.
+        if previous is not None and os.path.lexists(data / ".mlx-serve/model-settings.json"):
+            require(self.current() == login and not engines())
+            controller_settings.clear(HOME, json.dumps(expected, sort_keys=True).encode(), self.uid)
+        with app_trial.model_settings(data, expected) as settings:
             def verified():
                 self.metadata.check()
                 require(container_id(self.uid) == identity and settings() is None)
